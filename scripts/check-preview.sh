@@ -1339,7 +1339,10 @@ test -x "$work/package/usr/bin/all-os-openedr-ima"
 test -x "$work/package/usr/bin/all-os-openedr-launch"
 test -x "$work/package/usr/bin/all-os-openedr-run"
 test -f "$work/package/usr/share/applications/all-os-openedr-contain-download.desktop"
+grep -Fxq 'Exec=/usr/lib/all-os-openedr/all-os-openedr-desktop-download %f' \
+    "$work/package/usr/share/applications/all-os-openedr-contain-download.desktop"
 grep -q 'text/x-python;' "$work/package/usr/share/applications/all-os-openedr-contain-download.desktop"
+test -x "$work/package/usr/lib/all-os-openedr/all-os-openedr-desktop-download"
 test -x "$work/package/usr/lib/all-os-openedr/all-os-openedr-launch-broker"
 test -x "$work/package/usr/lib/all-os-openedr/all-os-openedr-containment-audit"
 cmp packaging/debian/containment-decisions.bt \

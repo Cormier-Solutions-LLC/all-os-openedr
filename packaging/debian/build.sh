@@ -47,7 +47,8 @@ install -m 0750 "$root/integrations/wazuh/all-os-openedr-response" "$stage/usr/s
 install -m 0644 "$root/packaging/debian/all-os-openedr-contain-download.desktop" "$stage/usr/share/applications/"
 install -m 0755 "$root/packaging/debian/all-os-openedr-ima-audit" \
     "$root/packaging/debian/all-os-openedr-containment-audit" \
-    "$root/packaging/debian/all-os-openedr-launch-broker" "$stage/usr/lib/all-os-openedr/"
+    "$root/packaging/debian/all-os-openedr-launch-broker" \
+    "$root/packaging/debian/all-os-openedr-desktop-download" "$stage/usr/lib/all-os-openedr/"
 install -m 0644 "$root/packaging/debian/containment-decisions.bt" \
     "$stage/usr/share/all-os-openedr/containment/decisions.bt"
 install -m 0644 "$root/packaging/debian/removable-copies.bt" "$stage/usr/share/all-os-openedr/storage/"
