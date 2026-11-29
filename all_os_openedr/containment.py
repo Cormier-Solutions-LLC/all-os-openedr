@@ -14,7 +14,7 @@ import sys
 import threading
 import time
 import uuid
-from contextlib import suppress
+from contextlib import ExitStack, suppress
 from datetime import datetime, timezone
 from pathlib import Path
 
@@ -22,6 +22,7 @@ from .apparmor_policy import trusted_file
 from .executable import file_version, inspect_descriptor, read_catalog
 from .file_provenance import visible_text
 from .ima_policy import IMA_ATTRIBUTE, IMA_SHA256_PREFIX, select_filesystem
+from .nested_display import connect_display
 
 
 BUBBLEWRAP = "/usr/bin/bwrap"
@@ -269,7 +270,7 @@ def sandbox(snapshot, arguments, timeout, script, on_created, *, streams=None, d
     if fcntl.fcntl(fd, fcntl.F_GET_SEALS) & IMMUTABLE_SEALS != IMMUTABLE_SEALS:
         fcntl.fcntl(fd, fcntl.F_ADD_SEALS, IMMUTABLE_SEALS)
     status_fd = os.memfd_create("openedr-sandbox-status", os.MFD_CLOEXEC | MEMFD_NOEXEC)
-    with os.fdopen(status_fd, "rb") as status, os.fdopen(
+    with ExitStack() as session, os.fdopen(status_fd, "rb") as status, os.fdopen(
         os.memfd_create("openedr-sandbox-filter", os.MFD_CLOEXEC | MEMFD_NOEXEC), "w+b",
     ) as filter_file:
         try:
@@ -311,7 +312,11 @@ def sandbox(snapshot, arguments, timeout, script, on_created, *, streams=None, d
         if display is not None:
             # Bubblewrap preserves standard input across exec. The application gets
             # only this connected Wayland stream, with no display or session mounts.
-            streams = (display, subprocess.DEVNULL)
+            try:
+                descriptor, cancelled = session.enter_context(connect_display(*display, cancelled=cancelled))
+            except (OSError, ValueError):
+                return LAUNCH_FAILED, "graphical_display_unavailable", None
+            streams = (descriptor, subprocess.DEVNULL)
             bindings.extend(("--setenv", "WAYLAND_SOCKET", "0", "--perms", "0700", "--dir", "/tmp/runtime",
                              "--setenv", "XDG_RUNTIME_DIR", "/tmp/runtime"))
         command = [

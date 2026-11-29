@@ -30,7 +30,7 @@ from .download_intake import clear_ambient, intake_snapshot
 from .executable import MAX_EXECUTABLE_SIZE, file_version, read_catalog
 from .ima_policy import select_filesystem
 from .ima_probe import check_ima
-from .nested_display import START_TIMEOUT, connect_display, validate_display
+from .nested_display import COOKIE_SIZE, XAUTH_LIMIT, display_number, xauthority_cookie
 from .sandbox_audit import start_audit_session
 
 
@@ -162,26 +162,17 @@ def save_export(connection, path, size):
 
 
 @contextmanager
-def receive_descriptors(connection, tag, count, timeout=3):
+def receive_pipes(connection):
     descriptors = array.array("i")
-    space = socket.CMSG_SPACE(count * descriptors.itemsize)
-    connection.settimeout(timeout)
+    space = socket.CMSG_SPACE(2 * descriptors.itemsize)
+    connection.settimeout(3)
     data, ancillary, flags, _ = connection.recvmsg(1, space, socket.MSG_CMSG_CLOEXEC)
     try:
         for level, kind, value in ancillary:
             if (level, kind) == (socket.SOL_SOCKET, socket.SCM_RIGHTS):
                 descriptors.frombytes(value[:len(value) - len(value) % descriptors.itemsize])
-        if data != tag or flags & socket.MSG_CTRUNC or len(ancillary) != 1 or len(descriptors) != count:
-            raise ValueError("Invalid launch descriptors")
-        yield tuple(descriptors)
-    finally:
-        for fd in descriptors:
-            os.close(fd)
-
-
-@contextmanager
-def receive_pipes(connection):
-    with receive_descriptors(connection, b"I", 2) as descriptors:
+        if data != b"I" or flags & socket.MSG_CTRUNC or len(ancillary) != 1 or len(descriptors) != 2:
+            raise ValueError("Expected a pair of anonymous pipes")
         identities = []
         for fd, mode in zip(descriptors, (os.O_RDONLY, os.O_WRONLY), strict=True):
             info = os.fstat(fd)
@@ -192,7 +183,10 @@ def receive_pipes(connection):
             identities.append((info.st_dev, info.st_ino))
         if identities[0] == identities[1]:
             raise ValueError("Expected separate input and output pipes")
-        yield descriptors
+        yield tuple(descriptors)
+    finally:
+        for fd in descriptors:
+            os.close(fd)
 
 
 def valid_uids(uids):
@@ -318,7 +312,7 @@ def probe_broker():
 
 
 def service(connection, *, intake_only=False):
-    pid, uid, _ = PEER.unpack(connection.getsockopt(socket.SOL_SOCKET, socket.SO_PEERCRED, PEER.size))
+    _, uid, _ = PEER.unpack(connection.getsockopt(socket.SOL_SOCKET, socket.SO_PEERCRED, PEER.size))
     event = launch_event()
     event["openedr_requester_uid"] = uid
     reply = {"event_id": event["openedr_event_id"]}
@@ -356,10 +350,16 @@ def service(connection, *, intake_only=False):
     else:
         valid = (request.keys() <= {"application", *IO_OPTIONS} and isinstance(name, str)
                  and APPLICATION.fullmatch(name))
-    if (not valid or any(request.get(key, True) is not True for key in IO_OPTIONS)
+    if (not valid or any(request.get(key, True) is not True for key in ("interactive", "document", "export"))
             or {"interactive", "graphical"} <= request.keys()):
         block("invalid_request")
         return
+    if "graphical" in request:
+        try:
+            display_number(request["graphical"])
+        except ValueError:
+            block("invalid_request")
+            return
     try:
         filesystem, volume, catalog, applications, download_app = read_policy()
     except (OSError, ValueError, RuntimeError):
@@ -388,7 +388,6 @@ def service(connection, *, intake_only=False):
     exported = None
     with ExitStack() as stack:
         launch_io = {"libraries": app.get("libraries", ())}
-        display = None
         if intake_only:
             try:
                 snapshot = stack.enter_context(intake_snapshot(filesystem, volume, intake, intake_path, uid))
@@ -405,7 +404,7 @@ def service(connection, *, intake_only=False):
 
             # EOF or additional control data ends the session. Input EOF arrives on the pipe.
             def cancelled():
-                return bool((display is not None and display.poll(0)) or select.select([connection], [], [], 0)[0])
+                return bool(select.select([connection], [], [], 0)[0])
 
             launch_io["cancelled"] = cancelled
         if download and not intake_only:
@@ -433,9 +432,8 @@ def service(connection, *, intake_only=False):
                 return
         if "graphical" in requested:
             try:
-                fd, = stack.enter_context(receive_descriptors(connection, b"W", 1, timeout=START_TIMEOUT + 3))
-                display = validate_display(fd, pid, uid)
-                launch_io["display"] = fd
+                cookie = b"".join(receive_chunks(connection, COOKIE_SIZE, time.monotonic() + 3))
+                launch_io["display"] = request["graphical"], cookie
             except (OSError, ValueError):
                 block("invalid_graphical_display")
                 return
@@ -579,7 +577,7 @@ def client_main():
             except (OSError, ValueError):
                 print("Could not read a regular document up to 8 MiB", file=sys.stderr)
                 return LAUNCH_FAILED
-        with ExitStack() as stack, socket.socket(socket.AF_UNIX, socket.SOCK_STREAM) as connection:
+        with socket.socket(socket.AF_UNIX, socket.SOCK_STREAM) as connection:
             connection.settimeout(3)
             connection.connect(INTAKE_SOCKET_PATH if intake_path is not None else SOCKET_PATH)
             request = {"download": True} if options.download is not None else {"application": options.application}
@@ -588,7 +586,12 @@ def client_main():
             if options.interactive:
                 request["interactive"] = True
             if options.graphical:
-                request["graphical"] = True
+                request["graphical"] = os.environ.get("DISPLAY", "")
+                try:
+                    number = display_number(request["graphical"])
+                except ValueError as exc:
+                    print(str(exc), file=sys.stderr)
+                    return LAUNCH_FAILED
             if document is not None:
                 request["document"] = True
             if options.export is not None:
@@ -602,13 +605,12 @@ def client_main():
                     send_snapshot(connection, document, 3)
                 if options.graphical:
                     try:
-                        display = stack.enter_context(connect_display())
-                        descriptors = array.array("i", (display.fileno(),))
-                        if connection.sendmsg([b"W"], [(socket.SOL_SOCKET, socket.SCM_RIGHTS, descriptors)]) != 1:
-                            raise OSError("Could not send nested display")
-                        display.close()
+                        authority = Path(os.environ.get("XAUTHORITY") or Path.home() / ".Xauthority")
+                        cookie = xauthority_cookie(read_local_file(authority, XAUTH_LIMIT), number)
+                        connection.settimeout(3)
+                        connection.sendall(cookie)
                     except (OSError, ValueError):
-                        print("Could not open a nested Weston window in the local X11 session", file=sys.stderr)
+                        print("Could not read X11 authorization for the local display", file=sys.stderr)
                         return LAUNCH_FAILED
                 if options.interactive and not exchange_pipes(connection):
                     print("Contained application exceeded the 256 KiB output limit", file=sys.stderr)
