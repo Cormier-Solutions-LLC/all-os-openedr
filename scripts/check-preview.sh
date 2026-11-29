@@ -143,6 +143,38 @@ with TemporaryDirectory() as temporary:
          patch("all_os_openedr.containment.emit") as decision:
         assert launch(configured, event) == LAUNCH_FAILED
         decision.assert_called_once_with(event, "blocked", "execution_volume_mismatch")
+    staged = Path(temporary) / "staged"
+    staged_elf = b"\x7fELF" + bytes(60)
+    staged.write_bytes(staged_elf)
+    staged.chmod(0o755)
+    configured.program = staged
+    configured.catalog = catalog
+    configured.arguments = []
+    configured.timeout = 1
+    staged_digest = hashlib.sha256(staged_elf).hexdigest()
+    with patch("all_os_openedr.containment.select_filesystem",
+               return_value=(Path(temporary), staged.stat().st_dev, execution_uuid)) as select_volume, \
+         patch("all_os_openedr.containment.trusted_location", return_value=True), \
+         patch("all_os_openedr.containment.load_launch_catalog", return_value={staged_digest: "trusted"}), \
+         patch("all_os_openedr.containment.os.fstatvfs", return_value=SimpleNamespace(f_flag=os.ST_NOEXEC)) as mount, \
+         patch("all_os_openedr.containment.os.execve") as native, \
+         patch("all_os_openedr.containment.sandbox", return_value=(0, "isolated", 123)) as isolated, \
+         patch("all_os_openedr.containment.emit") as decision:
+        assert launch(configured, {}) == LAUNCH_FAILED
+        assert decision.call_args.args[1:] == ("blocked", "file_not_executable")
+        isolated.assert_not_called()
+        configured.contain_only = True
+        assert launch(configured, {}) == 0
+        assert decision.call_args.args[1:] == ("isolated", "containment_required")
+        select_volume.assert_called_with(temporary, require_filesystem_root=True)
+        staged.chmod(0o644)
+        assert launch(configured, {}) == LAUNCH_FAILED
+        assert decision.call_args.args[1:] == ("blocked", "file_not_executable")
+        isolated.assert_called_once()
+        staged.chmod(0o755)
+        mount.return_value = SimpleNamespace(f_flag=0)
+        assert launch(configured, {}) == 0
+        native.assert_not_called()
     candidate.write_bytes(content)
     with candidate.open("rb") as opened:
         fd = opened.fileno()
@@ -989,6 +1021,8 @@ policy = {
 }
 empty_download = {"uids": [], "libraries": [], "python": False, "interactive": True, "arguments": ()}
 assert parse_policy(policy) == (policy["filesystem"], policy["uuid"], policy["catalog"], policy["applications"], empty_download)
+contained_policy = {**policy, "applications": {"fixture": {**policy["applications"]["fixture"], "contain_only": True}}}
+assert parse_policy(contained_policy)[3]["fixture"]["contain_only"] is True
 download_policy = {"schema": 1, "catalog": "/etc/verdicts.json", "download_uids": [1000]}
 assert parse_policy(download_policy) == (None, None, "/etc/verdicts.json", {}, {**empty_download, "uids": [1000]})
 library = "/usr/lib/x86_64-linux-gnu/libjq.so.1"
@@ -1027,7 +1061,7 @@ for invalid in ({"download_uids": [True]}, {"download_uids": [0]}, {"filesystem"
         pass
     else:
         raise AssertionError("Accepted invalid download policy")
-for fields in ({"program": "../outside"}, {"program": "/bin/sh"}, {"uids": [True]},
+for fields in ({"program": "../outside"}, {"program": "/bin/sh"}, {"uids": [True]}, {"contain_only": "true"},
                {"arguments": ["x" * 257]}, {"interactive": 1}, {"document": "yes"}, {"export": 1}, {"python": 1},
                {"libraries": ["/usr/lib/x86_64-linux-gnu/../x86_64-linux-gnu/libjq.so.1"]},
                {"libraries": ["libjq.so.1"]}, {"libraries": ["/usr/lib/x86_64-linux-gnu"]},

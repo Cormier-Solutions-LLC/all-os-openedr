@@ -441,6 +441,8 @@ def contain_snapshot(snapshot, options, event, report, *, delegated, streams=Non
         details["openedr_containment_pid"] = pid
         if event["openedr_executable_verdict"] == "unknown":
             reason = "catalog_unknown"
+        elif getattr(options, "contain_only", False):
+            reason = "containment_required"
         elif delegated:
             reason = "delegated_launch"
         else:
@@ -473,14 +475,16 @@ def launch(options, event, *, delegated=False, reporter=None, streams=None, docu
            libraries=(), display=None):
     report = reporter or emit
     volume_device = None
-    if delegated and options.execution_volume is None:
+    contain_only = getattr(options, "contain_only", False)
+    staged = delegated or contain_only
+    if staged and options.execution_volume is None:
         report(event, "blocked", "execution_volume_unavailable")
         return LAUNCH_FAILED
     if options.execution_volume is not None:
         mount, expected = options.execution_volume
         event["openedr_executable_volume_uuid"] = expected
         try:
-            root, device, identity = select_filesystem(mount)
+            root, device, identity = select_filesystem(mount, require_filesystem_root=contain_only)
         except (OSError, RuntimeError, ValueError, subprocess.SubprocessError):
             report(event, "blocked", "execution_volume_unavailable")
             return LAUNCH_FAILED
@@ -495,7 +499,7 @@ def launch(options, event, *, delegated=False, reporter=None, streams=None, docu
     if volume_device is not None and not path.is_relative_to(root):
         report(event, "blocked", "execution_volume_mismatch")
         return LAUNCH_FAILED
-    if delegated and (path != options.program or not path.is_file() or not trusted_location(path, path.stat())):
+    if staged and (path != options.program or not path.is_file() or not trusted_location(path, path.stat())):
         report(event, "blocked", "unmanaged_location")
         return LAUNCH_FAILED
     flags = os.O_RDONLY | os.O_CLOEXEC | os.O_NOFOLLOW | os.O_NONBLOCK
@@ -505,19 +509,26 @@ def launch(options, event, *, delegated=False, reporter=None, streams=None, docu
         if volume_device is not None and metadata.st_dev != volume_device:
             report(event, "blocked", "execution_volume_mismatch")
             return LAUNCH_FAILED
-        if delegated and not trusted_location(path, metadata):
+        if staged and not trusted_location(path, metadata):
             report(event, "blocked", "unmanaged_location")
             return LAUNCH_FAILED
+        noexec = bool(os.fstatvfs(fd).f_flag & os.ST_NOEXEC)
         if (not stat.S_ISREG(metadata.st_mode) or metadata.st_mode & (stat.S_ISUID | stat.S_ISGID)
-                or os.fstatvfs(fd).f_flag & os.ST_NOEXEC):
+                or (noexec and not contain_only)):
             report(event, "blocked", "file_not_executable")
             return LAUNCH_FAILED
         copy_fd = os.memfd_create("openedr-program", os.MFD_CLOEXEC | os.MFD_ALLOW_SEALING | MEMFD_NOEXEC)
         with os.fdopen(copy_fd, "w+b") as snapshot:
             event.update(inspect_descriptor(fd, snapshot=snapshot))
-            if not check_verdict(event, verdicts, report, path=path):
+            # access(X_OK) also tests the mount. On a noexec volume the root
+            # owner's execute bit identifies a staged ELF eligible for copying.
+            if (noexec and event.get("openedr_executable_format") == "elf"
+                    and not metadata.st_mode & stat.S_IXUSR):
+                report(event, "blocked", "file_not_executable")
                 return LAUNCH_FAILED
-            if (not delegated and document is None and export is None and display is None
+            if not check_verdict(event, verdicts, report, path=None if noexec else path):
+                return LAUNCH_FAILED
+            if (not staged and document is None and export is None and display is None
                     and event["openedr_executable_format"] == "elf"
                     and event["openedr_executable_verdict"] == "trusted"
                     and trusted_location(path, metadata)
@@ -560,6 +571,8 @@ def main():
     parser.add_argument("--catalog", required=True, help="administrator-owned SHA-256 verdict catalog")
     parser.add_argument("--execution-volume", nargs=2, metavar=("MOUNT", "UUID"),
                         help="bind launches to a dedicated ext4 execution volume and require IMA approval for native execution")
+    parser.add_argument("--contain-only", action="store_true",
+                        help="require containment for a staged program, including on a noexec execution volume")
     parser.add_argument("--timeout", type=int, metavar="SECONDS", default=30)
     parser.add_argument("--allow-python", action="store_true", help="allow contained Debian Python 3.13 scripts")
     parser.add_argument("program", type=Path)
@@ -569,6 +582,8 @@ def main():
         parser.error("Run under a dedicated unprivileged account")
     if not options.program.is_absolute() or not Path(options.catalog).is_absolute():
         parser.error("Use absolute paths for the program and catalog")
+    if options.contain_only and options.execution_volume is None:
+        parser.error("--contain-only requires --execution-volume")
     if options.execution_volume is not None:
         mount, identity = options.execution_volume
         if not Path(mount).is_absolute():
