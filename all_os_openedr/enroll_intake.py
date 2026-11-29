@@ -20,7 +20,7 @@ from .endpoint_health import broker_health, intake_health
 from .executable import read_catalog, unique_fields
 from .ima_policy import policy_rules, select_filesystem
 from .ima_probe import PROBE_DIR, check_native, prepare_probes, verify_probes
-from .launch_broker import MAX_POLICY, POLICY_PATH, parse_policy, read_policy
+from .launch_broker import MAX_POLICY, POLICY_PATH, parse_policy
 
 
 BOOT_POLICY = Path("/etc/ima/ima-policy")
@@ -193,6 +193,7 @@ def stage(account, mount, graphical, libraries, *, protect_native=False, additio
     policy = {
         "schema": 1, "filesystem": str(root), "uuid": str(identity), "catalog": str(CATALOG), "applications": {},
         "download_uids": uids, "download_intakes": {str(uid): f"intake-{uid}" for uid in uids},
+        "download_pending_uids": uids,
         "download_graphical": graphical, "download_libraries": libraries,
     }
     expected = parse_policy(policy)
@@ -223,6 +224,7 @@ def stage(account, mount, graphical, libraries, *, protect_native=False, additio
                 policy["download_python_uids"] = grants
             policy["download_uids"] = uids
             policy["download_intakes"] = {str(uid): f"intake-{uid}" for uid in uids}
+            policy["download_pending_uids"] = sorted(set(downloads.get("pending_uids", ())) | (set(uids) - set(previous_uids)))
     parse_policy(policy)
     updated = (json.dumps(policy, indent=2) + "\n").encode("utf-8")
     if len(updated) > MAX_POLICY:
@@ -275,7 +277,8 @@ def stage(account, mount, graphical, libraries, *, protect_native=False, additio
 
 
 def activate(account):
-    filesystem, volume, catalog, _, downloads = read_policy()
+    contents, policy = stored_policy()
+    filesystem, volume, catalog, _, downloads = parse_policy(policy)
     if filesystem is None or catalog != str(CATALOG) or read_catalog(CATALOG)[0] is None:
         raise ValueError("Stage a valid intake launch policy and catalog before activation")
     uids = sorted(map(int, downloads.get("intakes", {})))
@@ -305,6 +308,11 @@ def activate(account):
             report["native_execution"] = native
         reports[user.pw_name] = report
     activate_sockets()
+    if "download_pending_uids" in policy:
+        del policy["download_pending_uids"]
+        updated = (json.dumps(policy, indent=2) + "\n").encode("utf-8")
+        published_file(POLICY_PATH, 0o640, gid=broker.pw_gid, read_group=group,
+                       contents=updated, replace_contents=contents)
     result = {**reports[account.pw_name], "broker": "ready"}
     if len(reports) > 1:
         result["accounts"] = reports
@@ -327,6 +335,7 @@ def desktop_downloads(account, folder, *, allow_python=False):
     filesystem, volume, catalog, _, downloads = parse_policy(policy)
     uid = str(account.pw_uid)
     if (filesystem is None or catalog != str(CATALOG) or uid not in downloads.get("intakes", {})
+            or account.pw_uid in downloads.get("pending_uids", ())
             or not downloads.get("graphical") or path.is_relative_to(filesystem)):
         raise ValueError("Stage and activate a graphical protected intake before adding an ordinary folder")
     published_file(BOOT_POLICY, 0o600)

@@ -207,8 +207,8 @@ def valid_uids(uids):
 def parse_policy(value):
     base = {"schema", "catalog"}
     staged = {"filesystem", "uuid", "applications"}
-    download_settings = {"download_uids", "download_libraries", "download_python", "download_python_uids", "download_intakes",
-                         "download_graphical", "download_graphical_folders"}
+    download_settings = {"download_uids", "download_libraries", "download_python", "download_python_uids",
+                         "download_intakes", "download_pending_uids", "download_graphical", "download_graphical_folders"}
     if (not isinstance(value, dict) or not base <= value.keys() <= base | staged | download_settings
             or type(value["schema"]) is not int or value["schema"] != 1):
         raise ValueError("Invalid launch policy schema")
@@ -251,6 +251,12 @@ def parse_policy(value):
         if not staged <= value.keys():
             raise ValueError("Download intakes require a managed execution volume")
         download_app["intakes"] = intakes
+    if "download_pending_uids" in value:
+        pending = value["download_pending_uids"]
+        if (not valid_uids(pending) or len(set(pending)) != len(pending)
+                or any(str(uid) not in intakes for uid in pending)):
+            raise ValueError("Pending accounts require an enrolled intake")
+        download_app["pending_uids"] = pending
     folders = value.get("download_graphical_folders", {})
     if not isinstance(folders, dict) or len(folders) > 256:
         raise ValueError("Invalid graphical download folder mapping")
@@ -343,7 +349,8 @@ def probe_broker():
 def graphical_intake_directory(uid, policy=None):
     filesystem, _, _, _, download = read_policy() if policy is None else policy
     intake = download.get("intakes", {}).get(str(uid))
-    if filesystem is not None and intake is not None and download.get("graphical"):
+    if (filesystem is not None and intake is not None and download.get("graphical")
+            and uid not in download.get("pending_uids", ())):
         return str(Path(filesystem) / intake)
     return None
 
@@ -417,6 +424,8 @@ def match_graphical_intake(path, *, ordinary=False, scripts=False):
         uid = os.getuid()
         if ordinary:
             policy = read_policy()
+            if uid in policy[-1].get("pending_uids", ()):
+                return INTAKE_NOT_ENROLLED
             directory = graphical_intake_directory(uid, policy)
             folder = policy[-1].get("folders", {}).get(str(uid))
         else:
@@ -449,8 +458,9 @@ def match_graphical_intake(path, *, ordinary=False, scripts=False):
 
 def read_graphical_download(path, *, route=ORDINARY_GRAPHICAL_DOWNLOAD):
     _, _, _, _, downloads = read_policy()
-    folder = downloads.get("folders", {}).get(str(os.getuid()))
-    if folder is None:
+    uid = os.getuid()
+    folder = downloads.get("folders", {}).get(str(uid))
+    if folder is None or uid in downloads.get("pending_uids", ()):
         raise ValueError("The account has no graphical downloads folder")
     relative = relative_intake_path(folder, ".", path)
     with open_graphical_download(folder, relative) as stream:
@@ -522,7 +532,7 @@ def service(connection, *, intake_only=False):
         block("launch_policy_unavailable")
         return
     app = download_app if download else applications.get(name)
-    if app is None or uid == os.getuid() or uid not in app["uids"]:
+    if app is None or uid == os.getuid() or uid not in app["uids"] or uid in app.get("pending_uids", ()):
         block("request_not_authorized")
         return
     intake = app.get("intakes", {}).get(str(uid)) if intake_only else None

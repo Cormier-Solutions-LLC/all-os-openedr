@@ -1054,6 +1054,14 @@ for override in ({"download_python": True}, {"download_python_uids": [1002]},
 assert parse_policy({**download_policy, "download_graphical": True})[-1]["graphical"] is True
 intake_policy = {**policy, "download_uids": [1000], "download_intakes": {"1000": "downloads/alex"}}
 assert parse_policy(intake_policy)[-1]["intakes"] == {"1000": "downloads/alex"}
+assert parse_policy({**intake_policy, "download_pending_uids": [1000]})[-1]["pending_uids"] == [1000]
+for pending in ([1001], [1000, 1000], [True], "1000"):
+    try:
+        parse_policy({**intake_policy, "download_pending_uids": pending})
+    except ValueError:
+        pass
+    else:
+        raise AssertionError("Accepted invalid pending intake enrollment")
 for invalid in ({"1001": "downloads/alex"}, {"1000": "../alex"}, {"1000": "/alex"},
                 {"1000": "downloads//alex"}, {1000: "downloads/alex"}):
     try:
@@ -1716,11 +1724,13 @@ baseline = enrollment.boot_contents(volume, broker)
 native = enrollment.boot_contents(volume, broker, (account.pw_uid, second.pw_uid))
 assert native.startswith(baseline) and b"euid=1000 fowner>0 appraise_type=imasig" in native
 assert b"euid=1001 fowner>0 appraise_type=imasig" in native
-downloads = {"intakes": {"1000": "intake-1000", "1001": "intake-1001"}}
+policy = {"schema": 1, "filesystem": "/srv/intake", "uuid": volume, "catalog": str(enrollment.CATALOG),
+          "applications": {}, "download_uids": [1000, 1001],
+          "download_intakes": {"1000": "intake-1000", "1001": "intake-1001"}, "download_pending_uids": [1001]}
 with (patch.object(enrollment, "broker_ids", return_value=(broker, 901)),
       patch.object(enrollment, "accounts_for_uids", return_value=[account, second]),
       patch.object(enrollment, "published_file"),
-      patch.object(enrollment, "read_policy", return_value=("/srv/intake", volume, str(enrollment.CATALOG), {}, downloads)),
+      patch.object(enrollment, "stored_policy", return_value=(b"sample-policy", policy)),
       patch.object(enrollment, "read_catalog", return_value=("catalog", {})),
       patch.object(enrollment, "read_contents", return_value=native),
       patch.object(enrollment.os, "getgrouplist", return_value=[901]),
@@ -1734,6 +1744,7 @@ with (patch.object(enrollment, "broker_ids", return_value=(broker, 901)),
     else:
         raise AssertionError("activation succeeded without the staged native protection")
     sockets.assert_not_called()
+    assert policy["download_pending_uids"] == [1001]
     assert check.call_args_list == [call(account, broker), call(second, broker)]
 PY
 for unit in all-os-openedr-health.service all-os-openedr-health.timer all-os-openedr-removable-storage.service \
