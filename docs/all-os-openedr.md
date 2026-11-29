@@ -238,6 +238,14 @@ For account-only appraisal on a host without an enrolled volume, omit `--filesys
 
 When IMA rejects an executable after Linux has started replacing the calling process, the caller may report `SIGSEGV`. Check the matching kernel integrity denial to identify the policy decision. [Linux execve failure behavior](https://manpages.debian.org/trixie/manpages-dev/execve.2.en.html)
 
+On a disposable Debian 13 endpoint, load the tested account policy and stop Wazuh before running the qualification fixture. Provide an enrolled non-root account, a second non-root account outside the policy, and a disposable directory on a mount that allows native execution.
+
+```sh
+sudo sh scripts/qualify-debian-account-ima.sh enrolled-user control-user /srv/ima-fixture
+```
+
+The fixture checks that the enrolled user can read an unsigned file for submission to containment and run an administrator-owned tool. It checks that the same user is denied direct execution and executable mapping of user-owned unsigned files. The second account runs and maps the same files as a positive control. [Account IMA qualification fixture](../scripts/qualify-debian-account-ima.sh)
+
 For Wazuh alerts, install the packaged Audit dispatcher configuration and the separate JSON input. This keeps each IMA appraisal failure searchable even when the original Audit log groups it with syscall records for another Wazuh rule. The dispatcher records appraisal failures and IMA denials of changes to executable file mappings. It includes the raw record, path, failure cause, process ID, and login UID. Kernel appraisal mode determines whether an appraisal failure denies the operation. [Debian Audit plugins](https://manpages.debian.org/trixie/auditd/auditd-plugins.5.en.html)
 
 ```sh
