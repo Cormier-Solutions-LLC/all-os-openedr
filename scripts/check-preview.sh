@@ -1597,20 +1597,37 @@ test -x "$work/package/usr/lib/all-os-openedr/all-os-openedr-desktop-download"
 cat > "$work/script-client" <<'SH'
 #!/bin/sh
 if [ "${OPENEDR_TEST_LARGE:-0}" = 1 ]; then
-    head -c 1100000 /dev/zero | tr '\000' A
+    head -c 1052671 /dev/zero | tr '\000' A
+    printf '\303\251more output\n'
 else
     printf '%s\n' 'Example contained output'
 fi
 exit 125
 SH
 chmod 0755 "$work/script-client"
-sed "s|/usr/bin/all-os-openedr-run|$work/script-client|g" \
-    "$work/package/usr/lib/all-os-openedr/all-os-openedr-desktop-download" > "$work/script-desktop"
-sh "$work/script-desktop" --graphical --ordinary-script fixture > "$work/script-result"
-grep -Fxq 'Example contained output' "$work/script-result"
-grep -Fxq 'Script exit status 125' "$work/script-result"
-OPENEDR_TEST_LARGE=1 sh "$work/script-desktop" --graphical --ordinary-script fixture > "$work/script-result"
-test "$(wc -c < "$work/script-result")" -eq 1048576
+test -f "$work/package/usr/lib/all-os-openedr/all_os_openedr/desktop_script.py"
+python3 - "$work/script-client" <<'PY'
+import os
+import sys
+from contextlib import redirect_stdout
+from io import StringIO
+from unittest.mock import patch
+
+from all_os_openedr import desktop_script
+
+with patch.object(desktop_script, "CLIENT", sys.argv[1]), redirect_stdout(StringIO()) as output:
+    assert desktop_script.main("fixture") == 0
+    assert "Example contained output\n" in output.getvalue()
+    assert "Script exit status 125\n" in output.getvalue()
+with (patch.object(desktop_script, "CLIENT", sys.argv[1]),
+      patch.dict(os.environ, {"OPENEDR_TEST_LARGE": "1"}), redirect_stdout(StringIO()) as output):
+    assert desktop_script.main("fixture") == 0
+    result = output.getvalue()
+    assert result.startswith("A" * (desktop_script.CAPTURE_LIMIT - 1) + "\ufffd\n")
+    assert "desktop capture stopped" in result
+    assert "Script client exit status " in result
+    assert "more output" not in result
+PY
 test -x "$work/package/usr/lib/all-os-openedr/all-os-openedr-launch-broker"
 test -x "$work/package/usr/lib/all-os-openedr/all-os-openedr-containment-audit"
 cmp packaging/debian/containment-decisions.bt \
