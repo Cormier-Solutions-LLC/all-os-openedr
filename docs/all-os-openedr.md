@@ -526,7 +526,7 @@ sudo all-os-openedr-health
 sudo systemctl enable --now all-os-openedr-health.timer
 ```
 
-For a protected `noexec` intake, prepare the same probes and run `sudo all-os-openedr-health --check-intake USER` after boot. Use an account enrolled in `download_intakes`. The check verifies the enrolled volume, the mount flag, the approved read for the selected account, the unsigned read denial for that account, and the dedicated broker account's read exception. It reports the individual results as JSON and exits with status 1 if they show degraded protection. It runs locally without relying on the broker sockets or Wazuh.
+For a protected `noexec` intake, prepare the same probes and run `sudo all-os-openedr-health --check-intake USER` after boot. Use an account enrolled in `download_intakes`. The check verifies the actual intake directory on the enrolled volume, the mount flag, the approved read for the selected account, the unsigned read denial for that account, and the dedicated broker account's read exception. Keep the probe files at their prepared Unix modes without file ACLs. The check reports the individual results as JSON and exits with status 1 if they show degraded protection. It runs locally without relying on the broker sockets or Wazuh.
 
 The root-only check asks the unprivileged broker to run the approved script directly, confirm that IMA denies the unsigned copy, and run a separate script in the actual sandbox. The sandbox probe requires a private writable `/tmp` and verifies that the host's `/etc/passwd` is absent. The IMA result covers direct execution on the configured volume. An account-only download policy reports `execution_volume_unconfigured`. The expected kernel denial references `.openedr-health/unsigned` on the configured mount.
 

@@ -1342,11 +1342,11 @@ with patch("all_os_openedr.endpoint_health.broker_health", return_value=("ready"
     assert degraded["openedr_health_status"] == "degraded" and degraded["openedr_health_ima"] == "enforcing"
     assert sample()["openedr_health_status"] == "ready"
 with patch("all_os_openedr.endpoint_health.pwd.getpwnam", side_effect=lambda name: SimpleNamespace(
-        pw_uid={"tester": 1000, "openedr-broker": 999, "outside": 1001}[name])), \
+        pw_uid={"tester": 1000, "openedr-broker": 999, "outside": 1001}[name])) as users, \
         patch("all_os_openedr.endpoint_health.read_policy", return_value=(
             "/srv/execution", "uuid", None, {}, {"intakes": {"1000": "downloads"}})), \
         patch("all_os_openedr.endpoint_health.select_filesystem", return_value=(Path("/srv/execution"), 2, "uuid")) as fs, \
-        patch("all_os_openedr.endpoint_health.os.statvfs", return_value=SimpleNamespace(f_flag=os.ST_NOEXEC)) as mount, \
+        patch("all_os_openedr.endpoint_health.intake_mount_flags", return_value=os.ST_NOEXEC) as mount, \
         patch("all_os_openedr.endpoint_health.verify_probes", return_value=Path("/srv/execution/.openedr-health")) as probes, \
         patch("all_os_openedr.endpoint_health.observe_read") as read:
     read.side_effect = ("allowed", "denied", "allowed")
@@ -1359,14 +1359,21 @@ with patch("all_os_openedr.endpoint_health.pwd.getpwnam", side_effect=lambda nam
     assert intake_health("tester")["status"] == "degraded"
     read.side_effect = ("allowed", "denied", "denied")
     assert intake_health("tester")["status"] == "degraded"
-    mount.return_value.f_flag = 0
+    mount.assert_called_with(Path("/srv/execution"), 2, "downloads")
+    mount.return_value = 0
     read.side_effect = ("allowed", "denied", "allowed")
     assert intake_health("tester")["status"] == "degraded"
     probes.side_effect = FileNotFoundError
     missing = intake_health("tester")
     assert missing["status"] == "degraded" and missing["probe_status"] == "probes_unavailable"
     assert missing["account_unsigned_read"] == "not_checked"
+    mount.side_effect = OSError
+    assert intake_health("tester")["probe_status"] == "intake_unavailable"
+    mount.side_effect = None
+    users.side_effect = (SimpleNamespace(pw_uid=1000), KeyError("openedr-broker"))
+    assert intake_health("tester")["probe_status"] == "broker_unavailable"
     fs.side_effect = ValueError
+    users.side_effect = (SimpleNamespace(pw_uid=1000), SimpleNamespace(pw_uid=1001))
     assert intake_health("tester")["probe_status"] == "volume_unavailable"
     try:
         intake_health("outside")

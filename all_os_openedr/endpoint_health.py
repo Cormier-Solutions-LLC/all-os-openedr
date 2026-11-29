@@ -11,6 +11,7 @@ import time
 import uuid
 from datetime import datetime, timezone
 
+from .download_intake import intake_mount_flags
 from .ima_policy import select_filesystem
 from .ima_probe import IMA_RESULTS, observe_read, prepare_probes, verify_probes
 from .launch_broker import HEALTH_RESULTS, PEER, SOCKET_PATH, read_policy, receive_message, send_message
@@ -86,11 +87,9 @@ def sample():
 
 def intake_health(username):
     account = pwd.getpwnam(username)
-    broker = pwd.getpwnam("openedr-broker")
     filesystem, volume, _, _, downloads = read_policy()
-    if not filesystem or not account.pw_uid or not broker.pw_uid or account.pw_uid == broker.pw_uid:
-        raise ValueError("Select an ordinary account and a separate non-root intake broker")
-    if str(account.pw_uid) not in downloads.get("intakes", {}):
+    intake = downloads.get("intakes", {}).get(str(account.pw_uid))
+    if not filesystem or not account.pw_uid or intake is None:
         raise ValueError("Select an ordinary account enrolled in the protected intake")
     report = {
         "status": "degraded",
@@ -102,16 +101,28 @@ def intake_health(username):
     }
     try:
         root, device, identity = select_filesystem(filesystem, require_filesystem_root=True)
-        noexec = bool(os.statvfs(root).f_flag & os.ST_NOEXEC)
     except (OSError, ValueError, RuntimeError, subprocess.SubprocessError):
         return report
     if str(root) != filesystem or str(identity) != volume:
         report["probe_status"] = "volume_mismatch"
         return report
 
+    try:
+        noexec = bool(intake_mount_flags(root, device, intake) & os.ST_NOEXEC)
+    except (OSError, ValueError, RuntimeError):
+        report["probe_status"] = "intake_unavailable"
+        return report
     report["noexec"] = noexec
     try:
-        directory = verify_probes(root, device)
+        broker = pwd.getpwnam("openedr-broker")
+    except KeyError:
+        report["probe_status"] = "broker_unavailable"
+        return report
+    if not broker.pw_uid or broker.pw_uid == account.pw_uid:
+        report["probe_status"] = "broker_invalid"
+        return report
+    try:
+        directory = verify_probes(root, device, plain_permissions=True)
     except (OSError, ValueError, RuntimeError):
         report["probe_status"] = "probes_unavailable"
         return report

@@ -84,12 +84,14 @@ def prepare_probes(path):
                 raise ValueError("The unsigned IMA probe has an approval")
 
 
-def verify_probes(root, device):
+def verify_probes(root, device, *, plain_permissions=False):
     directory = root / PROBE_DIR
     for name, expected in (("approved", IMA_SHA256_PREFIX + PROBE_DIGEST), ("unsigned", None)):
         with open_probe(root, device, directory / name) as (descriptor, _):
             if approval_attribute(descriptor) != expected:
                 raise ValueError("The IMA probe approval does not match its expected state")
+            if plain_permissions and "system.posix_acl_access" in os.listxattr(descriptor):
+                raise ValueError("Read probes must use their fixed Unix permissions without ACLs")
     return directory
 
 
