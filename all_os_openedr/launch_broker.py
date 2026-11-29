@@ -663,7 +663,7 @@ def print_output(text):
     sys.stdout.flush()
 
 
-def exchange_pipes(connection):
+def exchange_pipes(connection, *, input_enabled=True):
     with ExitStack() as stack:
         input_read, input_write = os.pipe2(os.O_CLOEXEC)
         stack.callback(os.close, input_write)
@@ -678,9 +678,12 @@ def exchange_pipes(connection):
                 os.close(output_write)
         finally:
             os.close(input_read)
-        # The input thread owns the write end so it can signal EOF while output is still active.
-        worker = threading.Thread(target=forward_input, args=(input_write,), daemon=True)
-        worker.start()
+        if input_enabled:
+            # The input thread owns the write end and can signal EOF while output is still active.
+            worker = threading.Thread(target=forward_input, args=(input_write,), daemon=True)
+            worker.start()
+        else:
+            os.close(input_write)
         stack.pop_all()
         try:
             decoder = codecs.getincrementaldecoder("utf-8")(errors="replace")
@@ -712,8 +715,9 @@ def validate_reply(reply, export_requested):
         raise ValueError("Invalid export size")
 
 
-def client_main():
-    args = sys.argv[1:]
+def client_main(args=None, *, input_enabled=True):
+    if args is None:
+        args = sys.argv[1:]
     if len(args) == 2 and args[0] == "--match-graphical-intake":
         return match_graphical_intake(args[1])
     if len(args) == 2 and args[0] == "--match-graphical-open":
@@ -742,7 +746,7 @@ def client_main():
     display_mode.add_argument("--graphical", action="store_true", help="open a nested window in a local Wayland session")
     parser.add_argument("--document", type=Path, help="provide a read-only copy of a selected local file")
     parser.add_argument("--export", type=Path, help="save a successful export as a new local file")
-    options = parser.parse_args()
+    options = parser.parse_args(args)
     if (options.application is None) == (options.download is None):
         parser.error("Choose an enrolled application or use --download FILE")
     if options.intake_only and options.download is None:
@@ -814,7 +818,7 @@ def client_main():
                     except (OSError, ValueError):
                         print("Could not connect to the local Wayland session display", file=sys.stderr)
                         return LAUNCH_FAILED
-                if options.interactive and not exchange_pipes(connection):
+                if options.interactive and not exchange_pipes(connection, input_enabled=input_enabled):
                     print("Contained application exceeded the 256 KiB output limit", file=sys.stderr)
                     return LAUNCH_FAILED
                 reply = receive_message(connection, LAUNCH_TIMEOUT + 10)

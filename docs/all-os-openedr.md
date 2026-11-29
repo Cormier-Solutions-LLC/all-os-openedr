@@ -525,11 +525,13 @@ The command checks native and intake kernel protection before adding the folder.
 
 This desktop route covers local ELF executables and executable shebang scripts. The account's kernel policy also covers direct unsigned user-owned native launches. Launcher files, symlink selections, and other desktop environments require separate qualification. Restore the saved launch policy before withdrawing the native execution boot policy.
 
-In the matching `+allosedr4` Nautilus bundle, OpenEDR checks each eligible file in a selection before any selected item opens. Matching applications enter containment and ordinary documents keep their registered applications. The existing confirmation dialog includes the contained applications when Nautilus asks whether to open a large selection. A policy check failure stops the selection and shows an error.
+In the matching Nautilus bundle, OpenEDR checks each eligible file in a selection before any selected item opens. Matching applications enter containment and ordinary documents keep their registered applications. The existing confirmation dialog includes the contained applications when Nautilus asks whether to open a large selection. A policy check failure stops the selection and shows an error.
 
 #### Automatically contain executable scripts opened from Downloads
 
 Use the same enrolled folder and the matching Nautilus bundle. A local file with a shebang and execute permission opens through the broker. Dash and Bash use the existing sandboxed runtime. Scripts without execute permission use their existing document handlers. Nautilus displays the script filename, bounded plain-text output, and the broker's decision after the script finishes. For a script that expects input, use the interactive terminal action. The broker denies unsupported shebang interpreters. [Debian interpreter scripts](https://manpages.debian.org/trixie/manpages-dev/execve.2.en.html#Interpreter_scripts)
+
+With the matching `+allosedr5` bundle, choose **Cancel** when Nautilus shows the waiting dialog for a running script. The local broker stops the script and its sandbox processes when the client disconnects. This works with Wazuh offline, and the broker records the reason as `client_disconnected`.
 
 An administrator can grant an enrolled account the isolated Debian Python 3.13 runtime. The grant applies to that account's ordinary Downloads launches and explicit broker download requests. Each other account needs its own grant. Manual policies can list granted UIDs in `download_python_uids`. Older policies using `download_python: true` keep their existing grants when an enrollment expands, and new accounts start without a grant.
 
@@ -556,7 +558,7 @@ sha256sum --check SHA256SUMS
 sudo apt install ./packages/*.deb
 ```
 
-The bundle includes corresponding Debian source and license notices. Publication omits the bundle if the build fails or Debian offers a newer Nautilus version than the one this patch targets. The `+allosedr4` revision covers multi-file selections and sorts before Debian's `+deb13u` security revisions. Allow Debian updates normally. Keep the root-owned IMA volume and broker configuration in place while switching Nautilus packages.
+The bundle includes corresponding Debian source and license notices. Publication omits the bundle if the build fails or Debian offers a newer Nautilus version than the one this patch targets. The `+allosedr5` revision supports canceling contained scripts and sorts before Debian's `+deb13u` security revisions. Allow Debian updates normally. Keep the root-owned IMA volume and broker configuration in place while switching Nautilus packages.
 
 To build from the All OS OpenEDR source archive, run these commands on a Debian 13 build host with authenticated `deb-src` entries for trixie.
 

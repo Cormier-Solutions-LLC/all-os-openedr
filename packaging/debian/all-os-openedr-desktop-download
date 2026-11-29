@@ -4,7 +4,7 @@ if [ "${1-}" = --graphical ] && [ "${2-}" = --ordinary-script ]; then
         printf '%s\n' 'Select one script to open in All OS OpenEDR containment.'
         exit 2
     fi
-    exec /usr/bin/python3 -IB -c 'import sys; sys.path.insert(0, "/usr/lib/all-os-openedr"); from all_os_openedr.desktop_script import main; raise SystemExit(main(sys.argv[1]))' "$3"
+    exec /usr/bin/python3 -IB -X utf8 -c 'import sys; sys.path.insert(0, "/usr/lib/all-os-openedr"); from all_os_openedr.desktop_script import main; raise SystemExit(main(sys.argv[1]))' "$3"
 fi
 
 if [ "${1-}" = --graphical ]; then

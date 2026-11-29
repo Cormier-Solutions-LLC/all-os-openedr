@@ -90,7 +90,7 @@ License: LGPL-2.0-or-later
      }
  }
 
-@@ -1557,7 +1575,110 @@
+@@ -1557,7 +1575,115 @@
      }
      else
      {
@@ -127,7 +127,12 @@ License: LGPL-2.0-or-later
 +    gboolean received = g_subprocess_communicate_utf8_finish (G_SUBPROCESS (source), result,
 +                                                               &output, NULL, NULL);
 +
-+    if (!g_cancellable_is_cancelled (parameters->cancellable))
++    if (g_cancellable_is_cancelled (parameters->cancellable))
++    {
++        /* The script client owns its broker connection. Closing it stops the sandbox. */
++        g_subprocess_force_exit (G_SUBPROCESS (source));
++    }
++    else
 +    {
 +        if (received && g_subprocess_get_successful (G_SUBPROCESS (source)))
 +        {
@@ -202,7 +207,7 @@ License: LGPL-2.0-or-later
      }
  }
 
-@@ -1588,6 +1709,12 @@
+@@ -1588,6 +1714,12 @@
              continue;
          }
 
@@ -215,7 +220,7 @@ License: LGPL-2.0-or-later
          action = get_activation_action (file);
 
          switch (action)
-@@ -1690,6 +1817,15 @@
+@@ -1690,6 +1822,15 @@
      {
          old_working_dir = g_get_current_dir ();
          g_chdir (parameters->activation_directory);
@@ -231,7 +236,7 @@ License: LGPL-2.0-or-later
      }
 
      display = gtk_widget_get_display (GTK_WIDGET (parameters->parent_window));
-@@ -1823,7 +1959,7 @@
+@@ -1823,7 +1964,7 @@
          }
      }
 
@@ -240,7 +245,7 @@ License: LGPL-2.0-or-later
  }
 
  static void
-@@ -1904,7 +2040,7 @@
+@@ -1904,7 +2045,7 @@
 
      if (parameters->locations == NULL)
      {
@@ -249,7 +254,7 @@ License: LGPL-2.0-or-later
          return;
      }
 
-@@ -1927,6 +2063,126 @@
+@@ -1927,6 +2068,126 @@
      nautilus_file_list_free (files);
  }
 
@@ -376,7 +381,7 @@ License: LGPL-2.0-or-later
 
  static void
  activate_callback (GList    *files,
-@@ -1973,6 +2229,11 @@
+@@ -1973,6 +2234,11 @@
      {
          activation_mount_not_mounted (parameters);
      }
@@ -388,7 +393,7 @@ License: LGPL-2.0-or-later
      else
      {
          activate_files (parameters);
-@@ -2026,7 +2287,7 @@
+@@ -2026,7 +2292,7 @@
 
      if (parameters->locations == NULL)
      {
@@ -397,7 +402,7 @@ License: LGPL-2.0-or-later
          return;
      }
 
-@@ -2081,7 +2342,7 @@
+@@ -2081,7 +2347,7 @@
 
      if (parameters->locations == NULL)
      {
@@ -406,7 +411,7 @@ License: LGPL-2.0-or-later
          return;
      }
 
-@@ -2153,7 +2414,7 @@
+@@ -2153,7 +2419,7 @@
 
          if (error->code == G_IO_ERROR_CANCELLED)
          {
@@ -415,7 +420,7 @@ License: LGPL-2.0-or-later
              return;
          }
      }
-@@ -2244,7 +2505,7 @@
+@@ -2244,7 +2510,7 @@
 
          if (error->code == G_IO_ERROR_CANCELLED)
          {
@@ -424,7 +429,7 @@ License: LGPL-2.0-or-later
              return;
          }
      }
-@@ -2312,6 +2573,7 @@
+@@ -2312,6 +2578,7 @@
      nautilus_file_list_debug (files);
 
      parameters = g_new0 (ActivateParameters, 1);
