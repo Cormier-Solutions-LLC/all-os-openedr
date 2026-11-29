@@ -521,7 +521,19 @@ sudo all-os-openedr-enroll-intake desktop-downloads alex /home/alex/Downloads
 
 The command checks native and intake kernel protection before adding the folder. From a local Nautilus Wayland session, open a single regular ELF app from the folder or a subdirectory on the same mount. The selector uses the file header and works for an extensionless executable. Nautilus sends the application to the containment broker. The broker checks the actual file bytes against its local catalog and runs eligible apps inside containment. Broker or policy errors show a launch error. Ordinary documents use their existing handlers. The dedicated read-protected intake keeps its existing path through the separate intake socket.
 
-This desktop route covers local ELF executables. The account's kernel policy also covers direct unsigned user-owned native launches. Scripts, launcher files, symlink selections, multi-file activation, and other desktop environments require separate qualification. Restore the saved launch policy before withdrawing the native execution boot policy.
+This desktop route covers local ELF executables and executable shebang scripts. The account's kernel policy also covers direct unsigned user-owned native launches. Launcher files, symlink selections, multi-file activation, and other desktop environments require separate qualification. Restore the saved launch policy before withdrawing the native execution boot policy.
+
+#### Automatically contain executable scripts opened from Downloads
+
+Use the same enrolled folder and the `+allosedr3` Nautilus bundle. A local file with a shebang and execute permission opens through the broker. Dash and Bash use the existing sandboxed runtime. Scripts without execute permission use their existing document handlers. Nautilus displays bounded plain-text output and the broker's decision after the script finishes. For a script that expects input, use the interactive terminal action. The broker denies unsupported shebang interpreters. [Debian interpreter scripts](https://manpages.debian.org/trixie/manpages-dev/execve.2.en.html#Interpreter_scripts)
+
+An administrator can grant the single enrolled download account the existing isolated Debian Python 3.13 runtime. This grant also applies to that account's explicit broker download requests.
+
+```sh
+sudo all-os-openedr-enroll-intake desktop-downloads alex /home/alex/Downloads --allow-python
+```
+
+The desktop action covers a script selected from the enrolled folder. Explicit reads by host interpreters from ordinary filesystems require separate protection. Use the read-protected intake when the kernel must deny ordinary users access to unsigned script contents.
 
 #### Configure a protected Downloads directory manually
 
@@ -540,7 +552,7 @@ sha256sum --check SHA256SUMS
 sudo apt install ./packages/*.deb
 ```
 
-The bundle includes corresponding Debian source and license notices. Publication omits the bundle if the build fails or Debian offers a newer Nautilus version than the one this patch targets. The `+allosedr2` revision adds ordinary Downloads routing and sorts before Debian's `+deb13u` security revisions. Allow Debian updates normally. Keep the root-owned IMA volume and broker configuration in place while switching Nautilus packages.
+The bundle includes corresponding Debian source and license notices. Publication omits the bundle if the build fails or Debian offers a newer Nautilus version than the one this patch targets. The `+allosedr3` revision adds executable script routing and sorts before Debian's `+deb13u` security revisions. Allow Debian updates normally. Keep the root-owned IMA volume and broker configuration in place while switching Nautilus packages.
 
 To build from the All OS OpenEDR source archive, run these commands on a Debian 13 build host with authenticated `deb-src` entries for trixie.
 

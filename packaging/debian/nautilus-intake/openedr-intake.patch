@@ -11,7 +11,7 @@ License: LGPL-2.0-or-later
  #include <glib.h>
  #include <glib/gi18n.h>
  #include <glib/gstdio.h>
-@@ -1931,4 +1933,151 @@
+@@ -1931,4 +1933,203 @@
  static void
 +show_openedr_intake_error (ActivateParameters *parameters,
 +                           const char         *message)
@@ -20,6 +20,42 @@ License: LGPL-2.0-or-later
 +        _("Could not open the file with All OS OpenEDR"), message));
 +    adw_alert_dialog_add_response (dialog, "close", _("_Close"));
 +    adw_dialog_present (ADW_DIALOG (dialog), GTK_WIDGET (parameters->parent_window));
++}
++
++static void
++openedr_script_finished (GObject      *source,
++                         GAsyncResult *result,
++                         gpointer      user_data)
++{
++    ActivateParameters *parameters = user_data;
++    g_autofree char *output = NULL;
++    gboolean received = g_subprocess_communicate_utf8_finish (G_SUBPROCESS (source), result,
++                                                               &output, NULL, NULL);
++    if (!g_cancellable_is_cancelled (parameters->cancellable))
++    {
++        if (received && g_subprocess_get_successful (G_SUBPROCESS (source)))
++        {
++            AdwAlertDialog *dialog = ADW_ALERT_DIALOG (adw_alert_dialog_new (
++                _("All OS OpenEDR script output"), NULL));
++            GtkWidget *scroll = gtk_scrolled_window_new ();
++            GtkWidget *view = gtk_text_view_new ();
++            gtk_scrolled_window_set_min_content_width (GTK_SCROLLED_WINDOW (scroll), 480);
++            gtk_scrolled_window_set_min_content_height (GTK_SCROLLED_WINDOW (scroll), 240);
++            gtk_text_view_set_editable (GTK_TEXT_VIEW (view), FALSE);
++            gtk_text_view_set_monospace (GTK_TEXT_VIEW (view), TRUE);
++            gtk_text_view_set_wrap_mode (GTK_TEXT_VIEW (view), GTK_WRAP_WORD_CHAR);
++            gtk_text_buffer_set_text (gtk_text_view_get_buffer (GTK_TEXT_VIEW (view)), output, -1);
++            gtk_scrolled_window_set_child (GTK_SCROLLED_WINDOW (scroll), view);
++            adw_alert_dialog_set_extra_child (dialog, scroll);
++            adw_alert_dialog_add_response (dialog, "close", _("_Close"));
++            adw_dialog_present (ADW_DIALOG (dialog), GTK_WIDGET (parameters->parent_window));
++        }
++        else
++        {
++            show_openedr_intake_error (parameters, _("Could not read the contained script result."));
++        }
++    }
++    activation_parameters_free (parameters);
 +}
 +
 +static void
@@ -32,6 +68,7 @@ License: LGPL-2.0-or-later
 +    g_autoptr (GError) error = NULL;
 +    gboolean enrolled = g_subprocess_wait_check_finish (check, result, &error);
 +    gboolean ordinary_download = g_error_matches (error, G_SPAWN_EXIT_ERROR, 4);
++    gboolean ordinary_script = g_error_matches (error, G_SPAWN_EXIT_ERROR, 5);
 +
 +    if (g_cancellable_is_cancelled (parameters->cancellable))
 +    {
@@ -39,7 +76,7 @@ License: LGPL-2.0-or-later
 +        return;
 +    }
 +
-+    if (!enrolled && !ordinary_download)
++    if (!enrolled && !ordinary_download && !ordinary_script)
 +    {
 +        /* The selector reserves exit 3 for a definite non-match. */
 +        if (g_error_matches (error, G_SPAWN_EXIT_ERROR, 3))
@@ -55,14 +92,29 @@ License: LGPL-2.0-or-later
 +
 +    const char *path = g_object_get_data (source, "openedr-intake-path");
 +    g_clear_error (&error);
++    const char *launch_source = "--intake-only";
++    if (ordinary_script)
++    {
++        launch_source = "--ordinary-script";
++    }
++    else if (ordinary_download)
++    {
++        launch_source = "--ordinary-download";
++    }
++    GSubprocessFlags flags = ordinary_script ? G_SUBPROCESS_FLAGS_STDOUT_PIPE : G_SUBPROCESS_FLAGS_NONE;
 +    g_autoptr (GSubprocess) launcher =
-+        g_subprocess_new (G_SUBPROCESS_FLAGS_NONE, &error,
++        g_subprocess_new (flags, &error,
 +                          "/usr/lib/all-os-openedr/all-os-openedr-desktop-download",
-+                          "--graphical", ordinary_download ? "--ordinary-download" : "--intake-only",
-+                          path, NULL);
++                          "--graphical", launch_source, path, NULL);
 +    if (launcher == NULL)
 +    {
 +        show_openedr_intake_error (parameters, error->message);
++    }
++    else if (ordinary_script)
++    {
++        g_subprocess_communicate_utf8_async (launcher, NULL, parameters->cancellable,
++                                            openedr_script_finished, parameters);
++        return;
 +    }
 +
 +    activation_parameters_free (parameters);
@@ -140,7 +192,7 @@ License: LGPL-2.0-or-later
 +    g_autoptr (GError) error = NULL;
 +    g_autoptr (GSubprocess) check =
 +        g_subprocess_new (G_SUBPROCESS_FLAGS_STDOUT_SILENCE | G_SUBPROCESS_FLAGS_STDERR_SILENCE,
-+                          &error, "/usr/bin/all-os-openedr-run", "--match-graphical-open", path, NULL);
++                          &error, "/usr/bin/all-os-openedr-run", "--match-desktop-open", path, NULL);
 +    if (check == NULL)
 +    {
 +        /* The selector normally checks the group before inspecting policy. */
@@ -163,7 +215,7 @@ License: LGPL-2.0-or-later
  activate_callback (GList    *files,
                     gpointer  callback_data)
  {
-@@ -1973,7 +2122,7 @@
+@@ -1973,7 +2174,7 @@
      {
          activation_mount_not_mounted (parameters);
      }

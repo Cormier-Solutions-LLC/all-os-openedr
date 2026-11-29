@@ -14,7 +14,7 @@ import tempfile
 from pathlib import Path
 
 from .apparmor_policy import trusted_file
-from .containment import runtime_library_bindings
+from .containment import python_runtime_bindings, runtime_library_bindings
 from .download_intake import intake_mount_flags
 from .endpoint_health import broker_health, intake_health
 from .executable import read_catalog, unique_fields
@@ -176,7 +176,9 @@ def stage(account, mount, graphical, libraries, *, protect_native=False):
     boot_exists = os.path.lexists(BOOT_POLICY)
     if launch_exists:
         *current, downloads = read_policy()
-        downloads.pop("folders", None)  # The desktop scope is configured after activation.
+        folders = downloads.pop("folders", {})  # Desktop options are configured after activation.
+        if str(account.pw_uid) in folders:
+            downloads["python"] = False
         if (*current, downloads) != expected:
             raise ValueError(f"Existing {POLICY_PATH} differs from the requested launch policy")
     broker, group = broker_ids(account, create=not (launch_exists or boot_exists))
@@ -244,7 +246,7 @@ def activate(account):
     print(json.dumps({**report, "broker": "ready"}))
 
 
-def desktop_downloads(account, folder):
+def desktop_downloads(account, folder, *, allow_python=False):
     home = Path(account.pw_dir).resolve(strict=True)
     path = Path(folder)
     if (folder != str(path) or not path.is_absolute() or path.resolve(strict=True) != path
@@ -271,16 +273,23 @@ def desktop_downloads(account, folder):
         raise ValueError("The native and intake kernel protections must be active. Reboot and activate the enrollment")
 
     folders = policy.setdefault("download_graphical_folders", {})
-    if uid not in folders:
+    if folders.get(uid, folder) != folder:
+        raise ValueError("The account already has a different configured graphical downloads directory")
+    if allow_python and downloads["uids"] != [account.pw_uid]:
+        raise ValueError("Use a single-account download policy to grant Python through desktop enrollment")
+    enable_python = allow_python and not downloads["python"]
+    if enable_python:
+        python_runtime_bindings()
+        policy["download_python"] = True
+    if uid not in folders or enable_python:
         folders[uid] = folder
         updated = (json.dumps(policy, indent=2) + "\n").encode("utf-8")
         if len(updated) > MAX_POLICY:
             raise ValueError("Adding the directory would exceed the launch policy size limit")
         published_file(POLICY_PATH, 0o640, gid=broker.pw_gid, read_group=group,
                        contents=updated, replace_contents=contents)
-    elif folders[uid] != folder:
-        raise ValueError("The account already has a different configured graphical downloads directory")
-    print(json.dumps({"status": "ready", "desktop_downloads": folder}))
+    print(json.dumps({"status": "ready", "desktop_downloads": folder,
+                      "download_python": enable_python or downloads["python"]}))
 
 
 def activate_sockets():
@@ -329,6 +338,7 @@ def main():
     desktop = commands.add_parser("desktop-downloads", help="Enable automatic graphical ELF containment in one folder")
     desktop.add_argument("user")
     desktop.add_argument("folder")
+    desktop.add_argument("--allow-python", action="store_true", help="allow sandboxed Python for the enrolled download account")
     args = parser.parse_args()
     try:
         if os.geteuid() != 0 or platform.machine() != "x86_64":
@@ -349,7 +359,7 @@ def main():
             elif args.command == "activate":
                 activate(account)
             else:
-                desktop_downloads(account, args.folder)
+                desktop_downloads(account, args.folder, allow_python=args.allow_python)
     except (KeyError, OSError, ValueError, RuntimeError, subprocess.SubprocessError) as error:
         parser.exit(1, f"all-os-openedr-enroll-intake: {error}\n")
     return 0

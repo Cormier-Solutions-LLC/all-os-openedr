@@ -1054,7 +1054,7 @@ for invalid in ({"1001": "downloads/alex"}, {"1000": "../alex"}, {"1000": "/alex
         raise AssertionError("Accepted invalid intake authorization")
 from all_os_openedr.download_intake import relative_intake_path
 from all_os_openedr.launch_broker import (
-    INTAKE_NOT_ENROLLED, INTAKE_SOCKET_PATH, LAUNCH_FAILED, ORDINARY_GRAPHICAL_DOWNLOAD,
+    INTAKE_NOT_ENROLLED, INTAKE_SOCKET_PATH, LAUNCH_FAILED, ORDINARY_DESKTOP_SCRIPT, ORDINARY_GRAPHICAL_DOWNLOAD,
     client_main, graphical_intake_directory, match_graphical_intake, read_graphical_download,
 )
 from tempfile import TemporaryDirectory
@@ -1105,6 +1105,9 @@ with TemporaryDirectory() as temporary:
     executable.write_bytes(Path("/usr/bin/true").read_bytes())
     document = folder / "document.txt"
     document.write_text("sample text\n", encoding="utf-8")
+    script = folder / "Shell download"
+    script.write_bytes(b"#!/bin/sh\nprintf 'sandboxed output\\n'\n")
+    script.chmod(0o700)
     alias = folder / "app alias"
     alias.symlink_to(executable)
     selected_policy = parse_policy({**intake_policy, "download_graphical": True,
@@ -1121,6 +1124,19 @@ with TemporaryDirectory() as temporary:
         assert match_graphical_intake(str(alias), ordinary=True) == LAUNCH_FAILED
         assert match_graphical_intake("/srv/execution/downloads/alex/Protected app", ordinary=True) == 0
         assert read_graphical_download(str(executable)) == executable.read_bytes()
+        assert match_graphical_intake(str(script), ordinary=True) == INTAKE_NOT_ENROLLED
+        assert match_graphical_intake(str(script), ordinary=True, scripts=True) == ORDINARY_DESKTOP_SCRIPT
+        assert read_graphical_download(str(script), route=ORDINARY_DESKTOP_SCRIPT) == script.read_bytes()
+        with patch("all_os_openedr.launch_broker.os.access", return_value=False):
+            assert match_graphical_intake(str(script), ordinary=True, scripts=True) == INTAKE_NOT_ENROLLED
+        script.chmod(0o600)
+        assert match_graphical_intake(str(script), ordinary=True, scripts=True) == INTAKE_NOT_ENROLLED
+        try:
+            read_graphical_download(str(script), route=ORDINARY_DESKTOP_SCRIPT)
+        except ValueError:
+            pass
+        else:
+            raise AssertionError("Ran a script after its executable mode was removed")
         for invalid in (alias, document, folder.parent / "other"):
             try:
                 read_graphical_download(str(invalid))
@@ -1545,7 +1561,7 @@ fi
 sh packaging/debian/build.sh 0.1.0-ci "$work"
 package="$work/all-os-openedr_0.1.0-ci_all.deb"
 test "$(dpkg-deb --field "$package" Version)" = '0.1.0~ci'
-test "$(dpkg-deb --field "$package" Provides)" = 'all-os-openedr-graphical-intake-selector (= 2)'
+test "$(dpkg-deb --field "$package" Provides)" = 'all-os-openedr-graphical-intake-selector (= 3)'
 previous=
 for version in 0.1.0-nightly.20260101.gffffffffffff 0.1.0-nightly.20260101.r.9.gffffffffffff \
     0.1.0-nightly.20260101.r.10.g000000000000 0.1.0; do
@@ -1580,6 +1596,40 @@ grep -Fxq 'Terminal=false' "$graphical_desktop"
 grep -Fxq 'MimeType=application/x-executable;application/x-pie-executable;' "$graphical_desktop"
 test -f "$work/package/usr/share/nautilus-python/extensions/all-os-openedr-nautilus.py"
 test -x "$work/package/usr/lib/all-os-openedr/all-os-openedr-desktop-download"
+cat > "$work/script-client" <<'SH'
+#!/bin/sh
+if [ "${OPENEDR_TEST_LARGE:-0}" = 1 ]; then
+    head -c 1052671 /dev/zero | tr '\000' A
+    printf '\303\251more output\n'
+else
+    printf '%s\n' 'Example contained output'
+fi
+exit 125
+SH
+chmod 0755 "$work/script-client"
+test -f "$work/package/usr/lib/all-os-openedr/all_os_openedr/desktop_script.py"
+python3 - "$work/script-client" <<'PY'
+import os
+import sys
+from contextlib import redirect_stdout
+from io import StringIO
+from unittest.mock import patch
+
+from all_os_openedr import desktop_script
+
+with patch.object(desktop_script, "CLIENT", sys.argv[1]), redirect_stdout(StringIO()) as output:
+    assert desktop_script.main("fixture") == 0
+    assert "Example contained output\n" in output.getvalue()
+    assert "Script exit status 125\n" in output.getvalue()
+with (patch.object(desktop_script, "CLIENT", sys.argv[1]),
+      patch.dict(os.environ, {"OPENEDR_TEST_LARGE": "1"}), redirect_stdout(StringIO()) as output):
+    assert desktop_script.main("fixture") == 0
+    result = output.getvalue()
+    assert result.startswith("A" * (desktop_script.CAPTURE_LIMIT - 1) + "\ufffd\n")
+    assert "desktop capture stopped" in result
+    assert "Script client exit status " in result
+    assert "more output" not in result
+PY
 test -x "$work/package/usr/lib/all-os-openedr/all-os-openedr-launch-broker"
 test -x "$work/package/usr/lib/all-os-openedr/all-os-openedr-containment-audit"
 cmp packaging/debian/containment-decisions.bt \
