@@ -478,6 +478,28 @@ gio mime application/x-pie-executable all-os-openedr-contain-graphical-download.
 
 On a GIO-based desktop, set the containment entry as the default for eligible file types for the enrolled account. For example, use `gio mime application/x-pie-executable all-os-openedr-contain-download.desktop` for PIE binaries. Thunar can launch a file with execute permission directly on an executable mount. For a managed Downloads directory, use a `noexec` mount together with the MIME association. On Debian 13, Thunar routed an ELF with execute permission from a `noexec` Downloads mount through containment. Apply the account IMA policy to cover direct native launches from other locations. [GIO application associations](https://manpages.debian.org/trixie/libglib2.0-bin/gio.1.en.html)
 
+#### Enroll a Debian 13 endpoint for offline containment
+
+On a fresh Debian 13 amd64 endpoint with the standard IMA-enabled kernel, install the All OS OpenEDR package, `acl`, `bubblewrap`, and `python3-seccomp`. Give a dedicated ext4 filesystem its own UUID and root-owned mount path, such as `/srv/openedr-intake`. Mount it persistently with `noexec,nodev,nosuid`. Ensure it comes up at boot before the account uses it. Choose an existing local account and keep its normal data on other filesystems.
+
+For a local Wayland desktop, also install `weston` and `zenity`. Use `--graphical` and grant only the shared libraries needed by the contained applications. The following libraries are for a basic Wayland client. For command-line use, omit `--graphical` and its library arguments.
+
+```sh
+sudo all-os-openedr-enroll-intake stage alex /srv/openedr-intake --graphical \
+    --library /usr/lib/x86_64-linux-gnu/libwayland-client.so.0 \
+    --library /usr/lib/x86_64-linux-gnu/libffi.so.8
+sudo reboot
+# After the endpoint comes back up
+sudo all-os-openedr-enroll-intake activate alex
+sudo all-os-openedr-health --check-intake alex
+```
+
+Staging prints the new private directory `intake-UID` on the volume. The command also prepares the locked broker account, adds the selected account to `openedr-launch`, creates a local verdict catalog and fixed canaries, and writes the boot policy. Activation tests kernel reads and a contained broker process before enabling both launch sockets at future boots. Sign in again after staging to pick up the account's launch group. Save applications to the intake after activation succeeds. Wazuh can be offline throughout this procedure.
+
+The command is for one account and a dedicated intake. It accepts the same staging arguments on a retry and preserves existing verdicts. Keep existing site-wide IMA policy or a multi-user broker configuration under operator control and use the manual procedures below. To withdraw the intake, stop and disable both launch sockets. Restore the previous IMA policy or remove the enrollment's `/etc/ima/ima-policy`, then reboot. Keep the volume, local catalog, and launch policy for inspection or reuse. Direct use of the intake through Nautilus requires the matching package described below. For another location, apply the separate account IMA policy as appropriate.
+
+#### Configure a protected Downloads directory manually
+
 For a Downloads directory on an IMA read-protected volume, add a `download_intakes` object to the managed volume launch policy. Map each enrolled UID to its relative intake directory. Keep the account in `download_uids` and configure the existing `filesystem`, `uuid`, and `applications` settings. Enable `all-os-openedr-intake.socket` after setting up the root-owned volume and the broker's existing IMA read exemption. The ordinary `--download` command and desktop action use the intake socket when the client encounters a permission error opening a file.
 
 On Nautilus in a local Wayland session, install `python3-nautilus` and start a new Nautilus process to load the packaged extension. Enable `download_graphical` and keep the standard launch socket available for enrollment lookup. Right-click one local file in the account's enrolled intake directory and choose **Open in All OS OpenEDR Containment**. This action also works when IMA prevents the desktop from identifying an extensionless ELF. It uses the protected intake directly and preserves the existing MIME associations. [Nautilus menu extensions](https://gnome.pages.gitlab.gnome.org/nautilus/iface.MenuProvider.html)

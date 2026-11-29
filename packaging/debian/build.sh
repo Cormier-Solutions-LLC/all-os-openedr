@@ -29,13 +29,14 @@ Architecture: all
 Maintainer: All OS OpenEDR maintainers <all-os-openedr@users.noreply.github.com>
 Depends: python3 (>= 3.10), init-system-helpers
 Provides: all-os-openedr-graphical-intake-selector (= 1)
-Suggests: apparmor, auditd, bpftrace, bubblewrap, nftables, openssh-client, python3-nautilus, python3-pyudev, python3-seccomp, rsyslog, samba, samba-vfs-modules, wazuh-agent, weston, zenity
+Suggests: acl, apparmor, auditd, bpftrace, bubblewrap, nftables, openssh-client, python3-nautilus, python3-pyudev, python3-seccomp, rsyslog, samba, samba-vfs-modules, wazuh-agent, weston, zenity
 Description: OpenEDR endpoint detection and protection preview for Linux
  The unprivileged collector writes local JSON process observations for Wazuh.
  Optional controls include IMA appraisal and managed executable containment.
 EOF
 install -m 0644 "$root"/all_os_openedr/*.py "$stage/usr/lib/all-os-openedr/all_os_openedr/"
 install -m 0755 "$root/packaging/debian/all-os-openedr-audit-rules" \
+    "$root/packaging/debian/all-os-openedr-enroll-intake" \
     "$root/packaging/debian/all-os-openedr-executable-policy" \
     "$root/packaging/debian/all-os-openedr-health" \
     "$root/packaging/debian/all-os-openedr-ima" \

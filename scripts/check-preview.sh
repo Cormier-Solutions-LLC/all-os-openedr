@@ -1566,6 +1566,7 @@ test -x "$work/package/usr/bin/all-os-openedr-executable-policy"
 sed "s|/usr/lib/all-os-openedr|$work/package/usr/lib/all-os-openedr|g" \
     "$work/package/usr/bin/all-os-openedr-executable-policy" | sh -s -- apply --help >/dev/null
 test -x "$work/package/usr/bin/all-os-openedr-health"
+test -x "$work/package/usr/bin/all-os-openedr-enroll-intake"
 for unit in all-os-openedr-health.service all-os-openedr-health.timer all-os-openedr-removable-storage.service \
     all-os-openedr-removable-copies.service all-os-openedr-tcp.service all-os-openedr-dns.service; do
     cmp "packaging/debian/$unit" "$work/package/usr/lib/systemd/system/$unit"

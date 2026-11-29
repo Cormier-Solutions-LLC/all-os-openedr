@@ -1,0 +1,244 @@
+"""Stage and activate offline application containment on Debian 13 amd64."""
+
+import argparse
+import fcntl
+import grp
+import json
+import os
+import platform
+import pwd
+import stat
+import subprocess
+import tempfile
+from pathlib import Path
+
+from .apparmor_policy import trusted_file
+from .containment import runtime_library_bindings
+from .download_intake import intake_mount_flags
+from .endpoint_health import broker_health, intake_health
+from .executable import read_catalog
+from .ima_policy import policy_rules, select_filesystem
+from .ima_probe import PROBE_DIR, prepare_probes, verify_probes
+from .launch_broker import POLICY_PATH, parse_policy, read_policy
+
+
+BOOT_POLICY = Path("/etc/ima/ima-policy")
+CATALOG = Path("/etc/all-os-openedr-intake-verdicts.json")
+LOG_DIR = Path("/var/log/all-os-openedr-containment")
+LOCK = Path("/run/all-os-openedr-intake-enrollment.lock")
+BROKER = "openedr-broker"
+LAUNCH_GROUP = "openedr-launch"
+NOLOGIN = "/usr/sbin/nologin"
+SOCKETS = ("all-os-openedr-launch.socket", "all-os-openedr-intake.socket")
+SYSTEMCTL = "/usr/bin/systemctl"
+
+
+def run(*args, capture=False):
+    return subprocess.run(args, check=True, stdout=subprocess.PIPE if capture else None,
+                          text=True, timeout=45).stdout
+
+
+def local_record(database, name):
+    result = subprocess.run(["/usr/bin/getent", "--service=files", database, name],
+                            capture_output=True, text=True, timeout=10)
+    if result.returncode == 2:
+        return None
+    result.check_returncode()
+    return result.stdout.rstrip("\n").split(":")
+
+
+def enrolled_account(username):
+    account = pwd.getpwnam(username)
+    local = local_record("passwd", account.pw_name)
+    if (account.pw_name != username or not account.pw_uid or not account.pw_gid
+            or local is None or local[2:4] != [str(account.pw_uid), str(account.pw_gid)]):
+        raise ValueError("Select a non-root local account by its exact name")
+    return account
+
+
+def broker_ids(account, *, create=False):
+    if local_record("passwd", BROKER) is None:
+        if not create:
+            raise ValueError("Existing policy requires the local openedr-broker account")
+        run("/usr/sbin/useradd", "--system", "--user-group", "--no-create-home", "--shell", NOLOGIN, BROKER)
+    broker = pwd.getpwnam(BROKER)
+    passwd = local_record("passwd", BROKER)
+    shadow = local_record("shadow", BROKER)
+    private = local_record("group", BROKER)
+    if (broker.pw_uid in (0, account.pw_uid) or not broker.pw_gid or broker.pw_gid == account.pw_gid
+            or broker.pw_shell != NOLOGIN or passwd is None
+            or passwd[2:4] != [str(broker.pw_uid), str(broker.pw_gid)]
+            or shadow is None or not shadow[1].startswith(("!", "*"))
+            or private is None or private[2:] != [str(broker.pw_gid), ""]):
+        raise ValueError("The broker needs a dedicated locked local account and private primary group")
+    if local_record("group", LAUNCH_GROUP) is None and create:
+        run("/usr/sbin/groupadd", "--system", LAUNCH_GROUP)
+    group = grp.getgrnam(LAUNCH_GROUP)
+    local = local_record("group", LAUNCH_GROUP)
+    if group.gr_gid in (0, broker.pw_gid) or local is None or local[2] != str(group.gr_gid):
+        raise ValueError("The launch group needs a separate local group ID")
+    return broker, group.gr_gid
+
+
+def published_file(path, mode, *, gid=0, contents=None, read_group=None):
+    """Create a missing file and validate it without replacing existing content."""
+    trusted_file(path.parent)
+    if contents is not None:
+        with tempfile.NamedTemporaryFile(dir=path.parent) as temporary:
+            temporary.write(contents)
+            temporary.flush()
+            os.fchown(temporary.fileno(), 0, gid)
+            os.fchmod(temporary.fileno(), mode)
+            if read_group is not None:
+                run("/usr/bin/setfacl", "-m", f"g:{read_group}:r--", "--", temporary.name)
+            os.fsync(temporary.fileno())
+            try:
+                os.link(temporary.name, path, follow_symlinks=False)
+            except FileExistsError:
+                require_contents(path, contents)
+    info = path.lstat()
+    if (not stat.S_ISREG(info.st_mode) or info.st_nlink != 1 or (info.st_uid, info.st_gid) != (0, gid)
+            or stat.S_IMODE(info.st_mode) != mode):
+        raise ValueError(f"Unexpected ownership or permissions on {path}")
+    if read_group is not None:
+        acl = run("/usr/bin/getfacl", "-cEnp", "--", path, capture=True).splitlines()
+        expected = ["user::rw-", "group::r--", f"group:{read_group}:r--", "mask::r--", "other::---"]
+        if [entry for entry in acl if entry] != expected:
+            raise ValueError(f"Unexpected ACL on {path}")
+    elif "system.posix_acl_access" in os.listxattr(path):
+        raise ValueError(f"Unexpected ACL on {path}")
+
+
+def require_contents(path, expected):
+    flags = os.O_RDONLY | os.O_NOFOLLOW | os.O_CLOEXEC | os.O_NONBLOCK
+    with os.fdopen(os.open(path, flags), "rb") as stream:
+        if not stat.S_ISREG(os.fstat(stream.fileno()).st_mode) or stream.read(len(expected) + 1) != expected:
+            raise ValueError(f"Existing {path} differs from the requested policy")
+
+
+def directory(path, uid, gid, mode):
+    trusted_file(path.parent)
+    if not os.path.lexists(path):
+        path.mkdir(mode=0o700)
+        os.chmod(path, mode)
+        os.chown(path, uid, gid)
+    info = path.lstat()
+    if (not stat.S_ISDIR(info.st_mode) or (info.st_uid, info.st_gid, stat.S_IMODE(info.st_mode)) != (uid, gid, mode)
+            or any(name.startswith("system.posix_acl_") for name in os.listxattr(path))):
+        raise ValueError(f"Unexpected ownership or permissions on {path}")
+
+
+def boot_contents(identity, broker):
+    return ("\n".join(policy_rules(identity, broker.pw_uid)) + "\n").encode("ascii")
+
+
+def stage(account, mount, graphical, libraries):
+    root, device, identity = select_filesystem(mount, require_filesystem_root=True)
+    if not os.statvfs(root).f_flag & os.ST_NOEXEC:
+        raise ValueError("Mount the dedicated intake volume with noexec before staging")
+    if any(name.startswith("system.posix_acl_") for name in os.listxattr(root)):
+        raise ValueError("The dedicated intake volume root needs plain Unix permissions")
+    intake = f"intake-{account.pw_uid}"
+    policy = {
+        "schema": 1, "filesystem": str(root), "uuid": str(identity), "catalog": str(CATALOG), "applications": {},
+        "download_uids": [account.pw_uid], "download_intakes": {str(account.pw_uid): intake},
+        "download_graphical": graphical, "download_libraries": libraries,
+    }
+    expected = parse_policy(policy)
+    if libraries:
+        runtime_library_bindings(libraries)
+    if not Path("/usr/bin/setfacl").is_file() or not Path("/usr/bin/getfacl").is_file():
+        raise ValueError("Install the Debian acl package before staging")
+    launch_exists = os.path.lexists(POLICY_PATH)
+    boot_exists = os.path.lexists(BOOT_POLICY)
+    if launch_exists and read_policy() != expected:
+        raise ValueError(f"Existing {POLICY_PATH} differs from the requested launch policy")
+    broker, group = broker_ids(account, create=not (launch_exists or boot_exists))
+    boot = boot_contents(identity, broker)
+    if boot_exists:
+        require_contents(BOOT_POLICY, boot)
+        published_file(BOOT_POLICY, 0o600)
+    if launch_exists:
+        published_file(POLICY_PATH, 0o640, gid=broker.pw_gid, read_group=group)
+    directory(BOOT_POLICY.parent, 0, 0, 0o755)
+    directory(LOG_DIR, 0, 0, 0o750)
+    empty_catalog = None if os.path.lexists(CATALOG) else b'{"schema":1,"verdicts":{}}\n'
+    published_file(CATALOG, 0o644, contents=empty_catalog)
+    if read_catalog(CATALOG)[0] is None:
+        raise ValueError(f"Invalid verdict catalog at {CATALOG}")
+    directory(root / intake, account.pw_uid, account.pw_gid, 0o700)
+    if not intake_mount_flags(root, device, intake) & os.ST_NOEXEC:
+        raise ValueError("The account's intake must be on the enrolled noexec mount")
+    directory(root / PROBE_DIR, 0, 0, 0o755)
+    prepare_probes(root)
+    verify_probes(root, device, plain_permissions=True)
+    if not launch_exists:
+        published_file(POLICY_PATH, 0o640, gid=broker.pw_gid, read_group=group,
+                       contents=(json.dumps(policy, indent=2) + "\n").encode("utf-8"))
+    if group not in os.getgrouplist(account.pw_name, account.pw_gid):
+        run("/usr/sbin/usermod", "-aG", LAUNCH_GROUP, "--", account.pw_name)
+    if not boot_exists:
+        published_file(BOOT_POLICY, 0o600, contents=boot)
+    print(json.dumps({"status": "staged", "directory": str(root / intake), "boot_policy": str(BOOT_POLICY)}))
+
+
+def activate(account):
+    broker, group = broker_ids(account)
+    published_file(POLICY_PATH, 0o640, gid=broker.pw_gid, read_group=group)
+    filesystem, volume, catalog, _, _ = read_policy()
+    if filesystem is None or catalog != str(CATALOG) or read_catalog(CATALOG)[0] is None:
+        raise ValueError("Stage a valid intake launch policy and catalog before activation")
+    published_file(BOOT_POLICY, 0o600)
+    require_contents(BOOT_POLICY, boot_contents(volume, broker))
+    if group not in os.getgrouplist(account.pw_name, account.pw_gid):
+        raise ValueError("Stage the selected account's launch group membership before activation")
+    report = intake_health(account.pw_name)
+    if report["status"] != "ready":
+        raise ValueError(f"Intake protection is degraded. Check the boot policy and reboot: {json.dumps(report)}")
+    stopped = [unit for unit in SOCKETS if subprocess.run(
+        [SYSTEMCTL, "is-active", "--quiet", unit], timeout=10).returncode != 0]
+    try:
+        if stopped:
+            run(SYSTEMCTL, "start", *stopped)
+        status, _ = broker_health()
+        if status != "ready":
+            raise ValueError(f"The launch broker returned {status}. Check the installed runtime and retry activation")
+    except (OSError, ValueError, subprocess.SubprocessError):
+        if stopped:
+            run(SYSTEMCTL, "stop", *stopped)
+        raise
+    run(SYSTEMCTL, "enable", *SOCKETS)
+    print(json.dumps({**report, "broker": status}))
+
+
+def main():
+    parser = argparse.ArgumentParser(description=__doc__)
+    commands = parser.add_subparsers(dest="command", required=True)
+    staging = commands.add_parser("stage", help="Prepare the local launch and boot policy for one account")
+    staging.add_argument("user")
+    staging.add_argument("mount")
+    staging.add_argument("--graphical", action="store_true")
+    staging.add_argument("--library", action="append", default=[])
+    commands.add_parser("activate", help="Verify the booted kernel policy and start the launch sockets").add_argument("user")
+    args = parser.parse_args()
+    try:
+        if os.geteuid() != 0 or platform.machine() != "x86_64":
+            raise ValueError("Run this command as root on Debian 13 amd64")
+        release = platform.freedesktop_os_release()
+        if (release.get("ID"), release.get("VERSION_ID")) != ("debian", "13"):
+            raise ValueError("This enrollment workflow requires Debian 13")
+        os.umask(0o077)
+        flags = os.O_CREAT | os.O_WRONLY | os.O_CLOEXEC | os.O_NOFOLLOW | os.O_NONBLOCK
+        with os.fdopen(os.open(LOCK, flags, 0o600), "wb") as lock:
+            info = os.fstat(lock.fileno())
+            if not stat.S_ISREG(info.st_mode) or info.st_uid != 0 or info.st_mode & 0o077:
+                raise ValueError("The enrollment lock must be a private root-owned file")
+            fcntl.flock(lock.fileno(), fcntl.LOCK_EX | fcntl.LOCK_NB)
+            account = enrolled_account(args.user)
+            if args.command == "stage":
+                stage(account, args.mount, args.graphical, args.library)
+            else:
+                activate(account)
+    except (KeyError, OSError, ValueError, RuntimeError, subprocess.SubprocessError) as error:
+        parser.exit(1, f"all-os-openedr-enroll-intake: {error}\n")
+    return 0
