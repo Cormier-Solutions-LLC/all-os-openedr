@@ -1594,6 +1594,23 @@ grep -Fxq 'Terminal=false' "$graphical_desktop"
 grep -Fxq 'MimeType=application/x-executable;application/x-pie-executable;' "$graphical_desktop"
 test -f "$work/package/usr/share/nautilus-python/extensions/all-os-openedr-nautilus.py"
 test -x "$work/package/usr/lib/all-os-openedr/all-os-openedr-desktop-download"
+cat > "$work/script-client" <<'SH'
+#!/bin/sh
+if [ "${OPENEDR_TEST_LARGE:-0}" = 1 ]; then
+    head -c 1100000 /dev/zero | tr '\000' A
+else
+    printf '%s\n' 'Example contained output'
+fi
+exit 125
+SH
+chmod 0755 "$work/script-client"
+sed "s|/usr/bin/all-os-openedr-run|$work/script-client|g" \
+    "$work/package/usr/lib/all-os-openedr/all-os-openedr-desktop-download" > "$work/script-desktop"
+sh "$work/script-desktop" --graphical --ordinary-script fixture > "$work/script-result"
+grep -Fxq 'Example contained output' "$work/script-result"
+grep -Fxq 'Script exit status 125' "$work/script-result"
+OPENEDR_TEST_LARGE=1 sh "$work/script-desktop" --graphical --ordinary-script fixture > "$work/script-result"
+test "$(wc -c < "$work/script-result")" -eq 1048576
 test -x "$work/package/usr/lib/all-os-openedr/all-os-openedr-launch-broker"
 test -x "$work/package/usr/lib/all-os-openedr/all-os-openedr-containment-audit"
 cmp packaging/debian/containment-decisions.bt \

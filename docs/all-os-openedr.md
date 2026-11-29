@@ -525,7 +525,7 @@ This desktop route covers local ELF executables and executable shebang scripts. 
 
 #### Automatically contain executable scripts opened from Downloads
 
-Use the same enrolled folder and the `+allosedr3` Nautilus bundle. A local file with a shebang and execute permission opens through the broker. Dash and Bash use the existing sandboxed runtime. Scripts without execute permission use their existing document handlers. The desktop action displays bounded plain-text output and the broker's decision after the script finishes. For a script that expects input, use the interactive terminal action. The broker denies unsupported shebang interpreters. [Debian interpreter scripts](https://manpages.debian.org/trixie/manpages-dev/execve.2.en.html#Interpreter_scripts) · [Zenity text dialog](https://manpages.debian.org/trixie/zenity/zenity.1.en.html#Text_information_options)
+Use the same enrolled folder and the `+allosedr3` Nautilus bundle. A local file with a shebang and execute permission opens through the broker. Dash and Bash use the existing sandboxed runtime. Scripts without execute permission use their existing document handlers. Nautilus displays bounded plain-text output and the broker's decision after the script finishes. For a script that expects input, use the interactive terminal action. The broker denies unsupported shebang interpreters. [Debian interpreter scripts](https://manpages.debian.org/trixie/manpages-dev/execve.2.en.html#Interpreter_scripts)
 
 An administrator can grant the single enrolled download account the existing isolated Debian Python 3.13 runtime. This grant also applies to that account's explicit broker download requests.
 
