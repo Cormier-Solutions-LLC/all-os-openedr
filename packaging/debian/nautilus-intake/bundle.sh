@@ -15,12 +15,10 @@ patch_dir=$(CDPATH= cd -- "$(dirname -- "$0")" && pwd)
 work=$(mktemp -d "$output/.nautilus-bundle.XXXXXX")
 trap 'rm -rf -- "$work"' EXIT
 
-set -- "$build"/nautilus_*.dsc
-test "$#" -eq 1
-dsc=$1
-revision=$(sed -n 's/^Version: //p' "$dsc")
 source_version=$(sh "$patch_dir/build-local.sh" --source-version)
-test "$revision" = "$source_version+allosedr1"
+revision=$(sh "$patch_dir/build-local.sh" --package-version)
+dsc="$build/nautilus_$revision.dsc"
+test "$(sed -n 's/^Version: //p' "$dsc")" = "$revision"
 orig="nautilus_${source_version%-*}.orig.tar.xz"
 debian="nautilus_$revision.debian.tar.xz"
 changes="$build/nautilus_${revision}_amd64.changes"

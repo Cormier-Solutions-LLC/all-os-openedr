@@ -4,9 +4,11 @@ set -eu
 source_version=48.3-2
 package_version=$source_version+allosedr1
 patch_dir=$(CDPATH= cd -- "$(dirname -- "$0")" && pwd)
-if [ "$#" -eq 1 ] && [ "$1" = --source-version ]; then
-    printf '%s\n' "$source_version"
-    exit 0
+if [ "$#" -eq 1 ]; then
+    case "$1" in
+        --source-version) printf '%s\n' "$source_version"; exit 0 ;;
+        --package-version) printf '%s\n' "$package_version"; exit 0 ;;
+    esac
 fi
 if [ "$#" -ne 1 ] || [ ! -d "$1" ]; then
     printf 'Usage: sh %s EXISTING_OUTPUT_DIRECTORY\n' "$0" >&2
