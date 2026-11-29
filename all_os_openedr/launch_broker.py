@@ -4,6 +4,7 @@ import argparse
 import array
 import codecs
 import fcntl
+import grp
 import json
 import os
 import re
@@ -26,7 +27,7 @@ from .containment import (
     IMMUTABLE_SEALS, LAUNCH_FAILED, MEMFD_NOEXEC, emit, launch, launch_download, launch_event, sandbox,
     valid_runtime_libraries,
 )
-from .download_intake import clear_ambient, intake_snapshot
+from .download_intake import clear_ambient, intake_snapshot, relative_intake_path
 from .executable import MAX_EXECUTABLE_SIZE, file_version, read_catalog
 from .ima_policy import select_filesystem
 from .ima_probe import check_ima
@@ -46,6 +47,7 @@ OUTPUT_LIMIT = 256 * 1024
 DOCUMENT_LIMIT = 8 * 1024 * 1024
 DOCUMENT_LENGTH = struct.Struct("!I")
 DOWNLOAD_TIMEOUT = 15
+INTAKE_NOT_ENROLLED = 3
 PEER = struct.Struct("=iII")
 IO_READY = {"ready_for_io": True}
 IO_OPTIONS = ("interactive", "document", "export", "graphical")
@@ -319,12 +321,9 @@ def probe_broker():
 
 
 def graphical_intake_directory(uid):
-    try:
-        filesystem, _, _, _, download = read_policy()
-    except (OSError, ValueError, RuntimeError):
-        return None
+    filesystem, _, _, _, download = read_policy()
     intake = download.get("intakes", {}).get(str(uid))
-    if filesystem is not None and intake is not None and download.get("graphical") and uid != os.getuid():
+    if filesystem is not None and intake is not None and download.get("graphical"):
         return str(Path(filesystem) / intake)
     return None
 
@@ -343,6 +342,28 @@ def query_graphical_intake():
     if not isinstance(directory, str) or not Path(directory).is_absolute():
         raise ValueError("Invalid graphical intake path")
     return Path(directory)
+
+
+def match_graphical_intake(path):
+    try:
+        launch_group = grp.getgrnam("openedr-launch").gr_gid
+    except KeyError:
+        return INTAKE_NOT_ENROLLED
+    except OSError:
+        return LAUNCH_FAILED
+    if launch_group not in {os.getegid(), *os.getgroups()}:
+        return INTAKE_NOT_ENROLLED
+    try:
+        directory = graphical_intake_directory(os.getuid())
+    except (OSError, ValueError, RuntimeError):
+        return LAUNCH_FAILED
+    if directory is None:
+        return INTAKE_NOT_ENROLLED
+    try:
+        relative_intake_path(directory, ".", path)
+    except ValueError:
+        return INTAKE_NOT_ENROLLED
+    return 0
 
 
 def service(connection, *, intake_only=False):
@@ -374,7 +395,13 @@ def service(connection, *, intake_only=False):
             send_message(connection, probe_broker())
         return
     if not intake_only and request.keys() == {"graphical_intake"} and request["graphical_intake"] is True:
-        send_message(connection, {"directory": graphical_intake_directory(uid)})
+        directory = None
+        if uid != os.getuid():
+            try:
+                directory = graphical_intake_directory(uid)
+            except (OSError, ValueError, RuntimeError):
+                pass
+        send_message(connection, {"directory": directory})
         return
     download = "download" in request
     intake_path = request.get("intake_path")
@@ -577,7 +604,10 @@ def validate_reply(reply, export_requested):
 
 
 def client_main():
-    if sys.argv[1:] == ["--query-graphical-intake"]:
+    args = sys.argv[1:]
+    if len(args) == 2 and args[0] == "--match-graphical-intake":
+        return match_graphical_intake(args[1])
+    if args == ["--query-graphical-intake"]:
         try:
             directory = query_graphical_intake()
         except (OSError, ValueError, RecursionError):

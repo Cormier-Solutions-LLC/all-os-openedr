@@ -1053,7 +1053,9 @@ for invalid in ({"1001": "downloads/alex"}, {"1000": "../alex"}, {"1000": "/alex
     else:
         raise AssertionError("Accepted invalid intake authorization")
 from all_os_openedr.download_intake import relative_intake_path
-from all_os_openedr.launch_broker import INTAKE_SOCKET_PATH, client_main, graphical_intake_directory
+from all_os_openedr.launch_broker import (
+    INTAKE_NOT_ENROLLED, INTAKE_SOCKET_PATH, LAUNCH_FAILED, client_main, graphical_intake_directory,
+)
 with patch("all_os_openedr.launch_broker.read_policy", return_value=parse_policy({
     **intake_policy, "download_graphical": True,
 })), patch("all_os_openedr.launch_broker.os.getuid", return_value=999):
@@ -1066,6 +1068,26 @@ with patch.object(sys, "argv", ["all-os-openedr-run", "--query-graphical-intake"
         redirect_stdout(StringIO()) as output:
     assert client_main() == 0
     assert json.loads(output.getvalue()) == "/srv/Download folder"
+with patch("all_os_openedr.launch_broker.grp.getgrnam") as launch_group, \
+        patch("all_os_openedr.launch_broker.os.getegid", return_value=123), \
+        patch("all_os_openedr.launch_broker.os.getgroups", return_value=[]), \
+        patch("all_os_openedr.launch_broker.graphical_intake_directory") as configured_directory:
+    launch_group.return_value.gr_gid = 123
+    configured_directory.return_value = "/srv/Download folder"
+    for selected, matches in (("/srv/Download folder/My app", True), ("/srv/Download folder", False),
+                              ("/srv/Download folder suffix/file", False),
+                              ("/srv/Download folder/../file", False), ("relative", False)):
+        with patch.object(sys, "argv", ["all-os-openedr-run", "--match-graphical-intake", selected]):
+            assert client_main() == (0 if matches else INTAKE_NOT_ENROLLED)
+    with patch.object(sys, "argv", ["all-os-openedr-run", "--match-graphical-intake", "/srv/Download folder/My app"]):
+        configured_directory.side_effect = PermissionError
+        assert client_main() == LAUNCH_FAILED
+        configured_directory.side_effect = FileNotFoundError
+        assert client_main() == LAUNCH_FAILED
+        configured_directory.reset_mock()
+        launch_group.return_value.gr_gid = 124
+        assert client_main() == INTAKE_NOT_ENROLLED
+        configured_directory.assert_not_called()
 with patch.object(sys, "argv", ["all-os-openedr-run", "--intake-only", "--download", "/srv/Download file"]), \
         patch("all_os_openedr.launch_broker.read_local_file") as source, \
         patch("all_os_openedr.launch_broker.socket.socket") as client, \
@@ -1443,6 +1465,7 @@ fi
 sh packaging/debian/build.sh 0.1.0-ci "$work"
 package="$work/all-os-openedr_0.1.0-ci_all.deb"
 test "$(dpkg-deb --field "$package" Version)" = '0.1.0~ci'
+test "$(dpkg-deb --field "$package" Provides)" = 'all-os-openedr-graphical-intake-selector (= 1)'
 previous=
 for version in 0.1.0-nightly.20260101.gffffffffffff 0.1.0-nightly.20260101.r.9.gffffffffffff \
     0.1.0-nightly.20260101.r.10.g000000000000 0.1.0; do

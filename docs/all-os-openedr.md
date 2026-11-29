@@ -482,6 +482,21 @@ For a Downloads directory on an IMA read-protected volume, add a `download_intak
 
 On Nautilus in a local Wayland session, install `python3-nautilus` and start a new Nautilus process to load the packaged extension. Enable `download_graphical` and keep the standard launch socket available for enrollment lookup. Right-click one local file in the account's enrolled intake directory and choose **Open in All OS OpenEDR Containment**. This action also works when IMA prevents the desktop from identifying an extensionless ELF. It uses the protected intake directly and preserves the existing MIME associations. [Nautilus menu extensions](https://gnome.pages.gitlab.gnome.org/nautilus/iface.MenuProvider.html)
 
+For normal double-click or Enter activation, Debian 13 operators can build the optional Nautilus patch from the All OS OpenEDR source archive. It targets Debian's `nautilus` source version `48.3-2`. A member of `openedr-launch` needs read access to the root-owned policy so Nautilus can scope a selected regular file to that user's intake even while the broker is down. On a policy already installed as `root:openedr-broker`, use `sudo setfacl -m g:openedr-launch:r /etc/all-os-openedr-launch.json` with the Debian `acl` package. Preserve root-only write access and retain the existing group permission for the broker.
+
+When the path matches the enrolled intake, Nautilus submits it to the protected socket and the broker revalidates the caller and file. A denied launch, an unavailable socket, or a missing or unreadable launch policy for a launch group member gives a graphical error. A definite non-match uses the existing Nautilus activation rules and MIME defaults. [Debian Nautilus source](https://sources.debian.org/src/nautilus/48.3-2/)
+
+Run these commands in a Debian 13 build environment with authenticated `deb-src` entries for trixie. Use a separate build host for managed endpoints.
+
+```sh
+sudo apt-get install build-essential dpkg-dev
+sudo apt-get build-dep nautilus=48.3-2
+mkdir nautilus-build
+sh packaging/debian/nautilus-intake/build-local.sh nautilus-build
+```
+
+The build prints the directory containing the local binaries and corresponding source. On a Debian endpoint with Nautilus `48.3-2`, first install the All OS OpenEDR package from the same release as the patch. Install the matching local `nautilus`, `nautilus-data` and `libnautilus-extension4` packages together using `apt install` with their paths, then restart Nautilus. The `+allosedr1` revision sorts after `48.3-2` and before Debian's `+deb13u` security revisions. Allow Debian updates normally. Restore automatic activation after a Debian update by building a patch qualified against that updated source. Keep the root-owned IMA volume and broker configuration in place while switching Nautilus packages.
+
 ```json
 {"download_uids": [1000], "download_intakes": {"1000": "downloads/alex"}}
 ```
