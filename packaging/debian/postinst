@@ -1,7 +1,7 @@
 #!/bin/sh
 set -eu
 if [ "$1" = configure ]; then
-    deb-systemd-helper update-state all-os-openedr-launch.socket all-os-openedr-containment-audit.service \
+    deb-systemd-helper update-state all-os-openedr-launch.socket all-os-openedr-intake.socket all-os-openedr-containment-audit.service \
         all-os-openedr-health.timer all-os-openedr-removable-storage.service all-os-openedr-removable-copies.service \
         all-os-openedr-tcp.service all-os-openedr-dns.service >/dev/null
 fi

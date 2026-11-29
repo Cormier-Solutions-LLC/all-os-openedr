@@ -26,7 +26,7 @@ import threading
 import uuid
 from argparse import ArgumentTypeError
 from concurrent.futures import ThreadPoolExecutor
-from contextlib import ExitStack, redirect_stdout
+from contextlib import ExitStack, nullcontext, redirect_stdout
 from io import BytesIO, StringIO
 from pathlib import Path
 from tempfile import TemporaryDirectory
@@ -994,6 +994,26 @@ library = "/usr/lib/x86_64-linux-gnu/libjq.so.1"
 assert parse_policy({**download_policy, "download_libraries": [library], "download_python": True})[-1] == {
     **empty_download, "uids": [1000], "libraries": [library], "python": True,
 }
+intake_policy = {**policy, "download_uids": [1000], "download_intakes": {"1000": "downloads/alex"}}
+assert parse_policy(intake_policy)[-1]["intakes"] == {"1000": "downloads/alex"}
+for invalid in ({"1001": "downloads/alex"}, {"1000": "../alex"}, {"1000": "/alex"},
+                {"1000": "downloads//alex"}, {1000: "downloads/alex"}):
+    try:
+        parse_policy({**intake_policy, "download_intakes": invalid})
+    except ValueError:
+        pass
+    else:
+        raise AssertionError("Accepted invalid intake authorization")
+from all_os_openedr.download_intake import relative_intake_path
+assert relative_intake_path("/srv/execution", "downloads/alex", "/srv/execution/downloads/alex/example") == b"downloads/alex/example"
+for request_path in ("/etc/example", "/srv/execution/downloads/alexander/example",
+                     "/srv/execution/downloads/alex/../example", "/srv/execution/downloads/alex"):
+    try:
+        relative_intake_path("/srv/execution", "downloads/alex", request_path)
+    except ValueError:
+        pass
+    else:
+        raise AssertionError("Accepted a path outside the configured intake")
 for invalid in ({"download_uids": [True]}, {"download_uids": [0]}, {"filesystem": "/srv/execution"},
                 {"download_python": "true"},
                 {"download_libraries": [library, library]}, {"download_libraries": library},
@@ -1136,6 +1156,7 @@ with peer, worker:
         launch_app.assert_not_called()
 for request in ({"download": "path"}, {"download": True, "application": "fixture"},
                 {"download": True, "export": True}, {"download": True, "path": "/host/file"},
+                {"download": True, "intake_path": "/srv/execution/downloads/alex/test"},
                 {"download": True, "libraries": [library]}, {"application": "fixture", "libraries": [library]},
                 {"download": True, "python": True}, {"application": "fixture", "python": True}):
     peer, worker = socket.socketpair()
@@ -1145,6 +1166,28 @@ for request in ({"download": "path"}, {"download": True, "application": "fixture
             service(worker)
             assert receive_message(peer, 1)["reason"] == "invalid_request"
             read.assert_not_called()
+intake_path = f"{policy['filesystem']}/downloads/alex/test"
+intake_request = {"download": True, "intake_path": intake_path}
+with patch("all_os_openedr.launch_broker.PEER", SimpleNamespace(size=struct.calcsize("=iII"),
+                                                              unpack=lambda _: (42, 1000, 1000))), \
+        patch("all_os_openedr.launch_broker.os.getuid", return_value=999), \
+        patch("all_os_openedr.launch_broker.emit"), \
+        patch("all_os_openedr.launch_broker.read_policy", return_value=parse_policy(intake_policy)), \
+        patch("all_os_openedr.launch_broker.intake_snapshot", return_value=nullcontext("sealed")) as snapshot, \
+        patch("all_os_openedr.launch_broker.launch_download", return_value=0) as run_download:
+    peer, worker = socket.socketpair()
+    with peer, worker:
+        send_message(peer, {"download": True})
+        service(worker, intake_only=True)
+        assert receive_message(peer, 1)["reason"] == "invalid_request"
+        snapshot.assert_not_called()
+    peer, worker = socket.socketpair()
+    with peer, worker:
+        send_message(peer, intake_request)
+        service(worker, intake_only=True)
+        assert receive_message(peer, 1)["exit_code"] == 0
+        snapshot.assert_called_once_with(policy["filesystem"], policy["uuid"], "downloads/alex", intake_path, 1000)
+        assert run_download.call_args.args[0] == "sealed"
 peer, worker = socket.socketpair()
 with peer, worker:
     peer.sendall(b" " * MAX_MESSAGE + b"\n")
@@ -1351,6 +1394,14 @@ cmp packaging/debian/all-os-openedr-containment-audit.service \
     "$work/package/usr/lib/systemd/system/all-os-openedr-containment-audit.service"
 cmp packaging/debian/all-os-openedr-launch.socket \
     "$work/package/usr/lib/systemd/system/all-os-openedr-launch.socket"
+cmp packaging/debian/all-os-openedr-intake.socket \
+    "$work/package/usr/lib/systemd/system/all-os-openedr-intake.socket"
+grep -Fxq 'CapabilityBoundingSet=CAP_SETUID' \
+    "$work/package/usr/lib/systemd/system/all-os-openedr-intake@.service"
+if grep -q '^AmbientCapabilities=' "$work/package/usr/lib/systemd/system/all-os-openedr-launch@.service"; then
+    echo "The ordinary broker must retain its unprivileged configuration" >&2
+    exit 1
+fi
 cmp packaging/debian/all-os-openedr-launch@.service \
     "$work/package/usr/lib/systemd/system/all-os-openedr-launch@.service"
 test -x "$work/package/usr/lib/all-os-openedr/all-os-openedr-ima-audit"
