@@ -4,39 +4,135 @@ License: LGPL-2.0-or-later
 
 --- a/src/nautilus-mime-actions.c
 +++ b/src/nautilus-mime-actions.c
-@@ -25,4 +25,6 @@
+@@ -23,6 +23,8 @@
+ #include "nautilus-mime-actions.h"
+
  #include <eel/eel-stock-dialogs.h>
 +#include <grp.h>
 +#include <unistd.h>
  #include <glib.h>
  #include <glib/gi18n.h>
  #include <glib/gstdio.h>
-@@ -1931,4 +1933,203 @@
+@@ -50,10 +52,19 @@
+     ACTIVATION_ACTION_DO_NOTHING,
+ } ActivationAction;
+
++typedef enum
++{
++    OPENEDR_NONE,
++    OPENEDR_INTAKE,
++    OPENEDR_DOWNLOAD,
++    OPENEDR_SCRIPT,
++} OpenedrLaunchMode;
++
+ typedef struct
+ {
+     NautilusFile *file;
+     char *uri;
++    OpenedrLaunchMode openedr_mode;
+ } LaunchLocation;
+
+ typedef struct
+@@ -64,11 +75,13 @@
+
+ typedef struct
+ {
++    grefcount ref_count;
+     NautilusWindowSlot *slot;
+     gpointer window;
+     GtkWindow *parent_window;
+     GCancellable *cancellable;
+     GList *locations;
++    GList *openedr_check;
+     GList *mountables;
+     GList *start_mountables;
+     GList *not_mounted;
+@@ -433,7 +446,7 @@
+ launch_location_from_file (NautilusFile *file)
+ {
+     LaunchLocation *location;
+-    location = g_new (LaunchLocation, 1);
++    location = g_new0 (LaunchLocation, 1);
+     location->file = nautilus_file_ref (file);
+     location->uri = nautilus_file_get_uri (file);
+
+@@ -987,8 +1000,13 @@
+ }
+
  static void
-+show_openedr_intake_error (ActivateParameters *parameters,
-+                           const char         *message)
+-activation_parameters_free (ActivateParameters *parameters)
+-{
++activation_parameters_unref (ActivateParameters *parameters)
++{
++    if (!g_ref_count_dec (&parameters->ref_count))
++    {
++        return;
++    }
++
+     if (parameters->timed_wait_active)
+     {
+         eel_timed_wait_stop (cancel_activate_callback, parameters);
+@@ -1032,7 +1050,7 @@
+     {
+         nautilus_file_list_cancel_call_when_ready (parameters->files_handle);
+         parameters->files_handle = NULL;
+-        activation_parameters_free (parameters);
++        activation_parameters_unref (parameters);
+     }
+ }
+
+@@ -1099,7 +1117,7 @@
+     }
+     else
+     {
+-        activation_parameters_free (parameters);
++        activation_parameters_unref (parameters);
+     }
+ }
+
+@@ -1557,7 +1575,110 @@
+     }
+     else
+     {
+-        activation_parameters_free (activation_params);
++        activation_parameters_unref (activation_params);
++    }
++}
++
++static void
++show_openedr_intake_error (GtkWindow  *parent_window,
++                           const char *message)
 +{
 +    AdwAlertDialog *dialog = ADW_ALERT_DIALOG (adw_alert_dialog_new (
 +        _("Could not open the file with All OS OpenEDR"), message));
 +    adw_alert_dialog_add_response (dialog, "close", _("_Close"));
-+    adw_dialog_present (ADW_DIALOG (dialog), GTK_WIDGET (parameters->parent_window));
++    adw_dialog_present (ADW_DIALOG (dialog), GTK_WIDGET (parent_window));
 +}
++
++typedef struct
++{
++    ActivateParameters *parameters;
++    char *display_name;
++} OpenedrScriptResult;
 +
 +static void
 +openedr_script_finished (GObject      *source,
 +                         GAsyncResult *result,
 +                         gpointer      user_data)
 +{
-+    ActivateParameters *parameters = user_data;
++    OpenedrScriptResult *script = user_data;
++    ActivateParameters *parameters = script->parameters;
++    GtkWindow *parent = parameters->parent_window;
 +    g_autofree char *output = NULL;
 +    gboolean received = g_subprocess_communicate_utf8_finish (G_SUBPROCESS (source), result,
 +                                                               &output, NULL, NULL);
++
 +    if (!g_cancellable_is_cancelled (parameters->cancellable))
 +    {
 +        if (received && g_subprocess_get_successful (G_SUBPROCESS (source)))
 +        {
 +            AdwAlertDialog *dialog = ADW_ALERT_DIALOG (adw_alert_dialog_new (
-+                _("All OS OpenEDR script output"), NULL));
++                _("All OS OpenEDR script output"), script->display_name));
 +            GtkWidget *scroll = gtk_scrolled_window_new ();
 +            GtkWidget *view = gtk_text_view_new ();
 +            gtk_scrolled_window_set_min_content_width (GTK_SCROLLED_WINDOW (scroll), 480);
@@ -48,77 +144,115 @@ License: LGPL-2.0-or-later
 +            gtk_scrolled_window_set_child (GTK_SCROLLED_WINDOW (scroll), view);
 +            adw_alert_dialog_set_extra_child (dialog, scroll);
 +            adw_alert_dialog_add_response (dialog, "close", _("_Close"));
-+            adw_dialog_present (ADW_DIALOG (dialog), GTK_WIDGET (parameters->parent_window));
++            adw_dialog_present (ADW_DIALOG (dialog), GTK_WIDGET (parent));
 +        }
 +        else
 +        {
-+            show_openedr_intake_error (parameters, _("Could not read the contained script result."));
++            show_openedr_intake_error (parent, _("Could not read the contained script result."));
 +        }
 +    }
-+    activation_parameters_free (parameters);
++
++    activation_parameters_unref (parameters);
++    g_free (script->display_name);
++    g_free (script);
 +}
 +
 +static void
-+openedr_intake_checked (GObject      *source,
-+                        GAsyncResult *result,
-+                        gpointer      user_data)
++openedr_launch (ActivateParameters *parameters,
++                LaunchLocation     *item)
 +{
-+    ActivateParameters *parameters = user_data;
-+    GSubprocess *check = G_SUBPROCESS (source);
-+    g_autoptr (GError) error = NULL;
-+    gboolean enrolled = g_subprocess_wait_check_finish (check, result, &error);
-+    gboolean ordinary_download = g_error_matches (error, G_SPAWN_EXIT_ERROR, 4);
-+    gboolean ordinary_script = g_error_matches (error, G_SPAWN_EXIT_ERROR, 5);
-+
-+    if (g_cancellable_is_cancelled (parameters->cancellable))
-+    {
-+        activation_parameters_free (parameters);
-+        return;
-+    }
-+
-+    if (!enrolled && !ordinary_download && !ordinary_script)
-+    {
-+        /* The selector reserves exit 3 for a definite non-match. */
-+        if (g_error_matches (error, G_SPAWN_EXIT_ERROR, 3))
-+        {
-+            activate_files (parameters);
-+            return;
-+        }
-+
-+        show_openedr_intake_error (parameters, _("Could not check the local launch policy."));
-+        activation_parameters_free (parameters);
-+        return;
-+    }
-+
-+    const char *path = g_object_get_data (source, "openedr-intake-path");
-+    g_clear_error (&error);
++    GtkWindow *parent_window = parameters->parent_window;
++    g_autoptr (GFile) location = g_file_new_for_uri (item->uri);
++    g_autofree char *path = g_file_get_path (location);
++    const gboolean script = item->openedr_mode == OPENEDR_SCRIPT;
 +    const char *launch_source = "--intake-only";
-+    if (ordinary_script)
++
++    if (path == NULL)
++    {
++        show_openedr_intake_error (parent_window, _("Could not resolve the local launch path."));
++        return;
++    }
++    if (script)
 +    {
 +        launch_source = "--ordinary-script";
 +    }
-+    else if (ordinary_download)
++    else if (item->openedr_mode == OPENEDR_DOWNLOAD)
 +    {
 +        launch_source = "--ordinary-download";
 +    }
-+    GSubprocessFlags flags = ordinary_script ? G_SUBPROCESS_FLAGS_STDOUT_PIPE : G_SUBPROCESS_FLAGS_NONE;
++
++    GSubprocessFlags flags = script ? G_SUBPROCESS_FLAGS_STDOUT_PIPE : G_SUBPROCESS_FLAGS_NONE;
++    g_autoptr (GError) error = NULL;
 +    g_autoptr (GSubprocess) launcher =
 +        g_subprocess_new (flags, &error,
 +                          "/usr/lib/all-os-openedr/all-os-openedr-desktop-download",
 +                          "--graphical", launch_source, path, NULL);
 +    if (launcher == NULL)
 +    {
-+        show_openedr_intake_error (parameters, error->message);
++        show_openedr_intake_error (parent_window, error->message);
 +    }
-+    else if (ordinary_script)
++    else if (script)
 +    {
++        OpenedrScriptResult *result = g_new (OpenedrScriptResult, 1);
++        g_ref_count_inc (&parameters->ref_count);
++        result->parameters = parameters;
++        result->display_name = g_filename_display_basename (path);
 +        g_subprocess_communicate_utf8_async (launcher, NULL, parameters->cancellable,
-+                                            openedr_script_finished, parameters);
-+        return;
++                                            openedr_script_finished, result);
+     }
+ }
+
+@@ -1588,6 +1709,12 @@
+             continue;
+         }
+
++        if (location->openedr_mode != OPENEDR_NONE)
++        {
++            num_windows++;
++            continue;
++        }
++
+         action = get_activation_action (file);
+
+         switch (action)
+@@ -1690,6 +1817,15 @@
+     {
+         old_working_dir = g_get_current_dir ();
+         g_chdir (parameters->activation_directory);
 +    }
 +
-+    activation_parameters_free (parameters);
-+}
++    for (l = parameters->locations; l != NULL; l = l->next)
++    {
++        LaunchLocation *item = l->data;
++        if (item->openedr_mode != OPENEDR_NONE && !file_was_cancelled (item->file))
++        {
++            openedr_launch (parameters, item);
++        }
+     }
+
+     display = gtk_widget_get_display (GTK_WIDGET (parameters->parent_window));
+@@ -1823,7 +1959,7 @@
+         }
+     }
+
+-    activation_parameters_free (parameters);
++    activation_parameters_unref (parameters);
+ }
+
+ static void
+@@ -1904,7 +2040,7 @@
+
+     if (parameters->locations == NULL)
+     {
+-        activation_parameters_free (parameters);
++        activation_parameters_unref (parameters);
+         return;
+     }
+
+@@ -1927,6 +2063,126 @@
+     nautilus_file_list_free (files);
+ }
+
 +
 +static gboolean
 +openedr_requires_selector (void)
@@ -161,66 +295,140 @@ License: LGPL-2.0-or-later
 +    return FALSE;
 +}
 +
-+static gboolean
-+try_openedr_intake (ActivateParameters *parameters)
++static void openedr_check_next (ActivateParameters *parameters);
++
++static void
++openedr_intake_checked (GObject      *source,
++                        GAsyncResult *result,
++                        gpointer      user_data)
 +{
-+    if (parameters->locations == NULL || parameters->locations->next != NULL ||
-+        g_getenv ("WAYLAND_DISPLAY") == NULL)
-+    {
-+        return FALSE;
-+    }
-+
-+    LaunchLocation *item = parameters->locations->data;
-+    if (nautilus_file_get_file_type (item->file) != G_FILE_TYPE_REGULAR ||
-+        nautilus_file_is_symbolic_link (item->file))
-+    {
-+        return FALSE;
-+    }
-+
-+    g_autoptr (GFile) location = nautilus_file_get_location (item->file);
-+    if (!g_file_is_native (location))
-+    {
-+        return FALSE;
-+    }
-+
-+    g_autofree char *path = g_file_get_path (location);
-+    if (path == NULL)
-+    {
-+        return FALSE;
-+    }
-+
++    ActivateParameters *parameters = user_data;
++    LaunchLocation *item = parameters->openedr_check->data;
 +    g_autoptr (GError) error = NULL;
-+    g_autoptr (GSubprocess) check =
-+        g_subprocess_new (G_SUBPROCESS_FLAGS_STDOUT_SILENCE | G_SUBPROCESS_FLAGS_STDERR_SILENCE,
-+                          &error, "/usr/bin/all-os-openedr-run", "--match-desktop-open", path, NULL);
-+    if (check == NULL)
-+    {
-+        /* The selector normally checks the group before inspecting policy. */
-+        if (!openedr_requires_selector ())
-+        {
-+            return FALSE;
-+        }
++    gboolean matched = g_subprocess_wait_check_finish (G_SUBPROCESS (source), result, &error);
 +
-+        show_openedr_intake_error (parameters, error->message);
-+        activation_parameters_free (parameters);
-+        return TRUE;
++    if (g_cancellable_is_cancelled (parameters->cancellable))
++    {
++        activation_parameters_unref (parameters);
++        return;
 +    }
 +
-+    g_object_set_data_full (G_OBJECT (check), "openedr-intake-path", g_steal_pointer (&path), g_free);
-+    g_subprocess_wait_check_async (check, parameters->cancellable, openedr_intake_checked, parameters);
-+    return TRUE;
++    if (matched)
++    {
++        item->openedr_mode = OPENEDR_INTAKE;
++    }
++    else if (g_error_matches (error, G_SPAWN_EXIT_ERROR, 4))
++    {
++        item->openedr_mode = OPENEDR_DOWNLOAD;
++    }
++    else if (g_error_matches (error, G_SPAWN_EXIT_ERROR, 5))
++    {
++        item->openedr_mode = OPENEDR_SCRIPT;
++    }
++    else if (!g_error_matches (error, G_SPAWN_EXIT_ERROR, 3))
++    {
++        /* Only a definite non-match may proceed to normal activation. */
++        show_openedr_intake_error (parameters->parent_window, _("Could not check the local launch policy."));
++        activation_parameters_unref (parameters);
++        return;
++    }
++
++    parameters->openedr_check = parameters->openedr_check->next;
++    openedr_check_next (parameters);
 +}
 +
 +static void
++openedr_check_next (ActivateParameters *parameters)
++{
++    for (; parameters->openedr_check != NULL; parameters->openedr_check = parameters->openedr_check->next)
++    {
++        LaunchLocation *item = parameters->openedr_check->data;
++        if (nautilus_file_get_file_type (item->file) != G_FILE_TYPE_REGULAR ||
++            nautilus_file_is_symbolic_link (item->file))
++        {
++            continue;
++        }
++
++        g_autoptr (GFile) location = g_file_new_for_uri (item->uri);
++        g_autofree char *path = g_file_get_path (location);
++        if (!g_file_is_native (location) || path == NULL)
++        {
++            continue;
++        }
++
++        g_autoptr (GError) error = NULL;
++        g_autoptr (GSubprocess) check =
++            g_subprocess_new (G_SUBPROCESS_FLAGS_STDOUT_SILENCE | G_SUBPROCESS_FLAGS_STDERR_SILENCE,
++                              &error, "/usr/bin/all-os-openedr-run", "--match-desktop-open", path, NULL);
++        if (check == NULL)
++        {
++            show_openedr_intake_error (parameters->parent_window, error->message);
++            activation_parameters_unref (parameters);
++            return;
++        }
++
++        g_subprocess_wait_check_async (check, parameters->cancellable, openedr_intake_checked, parameters);
++        return;
++    }
++
++    activate_files (parameters);
++}
+
+ static void
  activate_callback (GList    *files,
-                    gpointer  callback_data)
- {
-@@ -1973,7 +2174,7 @@
+@@ -1973,6 +2229,11 @@
      {
          activation_mount_not_mounted (parameters);
      }
--    else
-+    else if (!try_openedr_intake (parameters))
++    else if (g_getenv ("WAYLAND_DISPLAY") != NULL && openedr_requires_selector ())
++    {
++        parameters->openedr_check = parameters->locations;
++        openedr_check_next (parameters);
++    }
+     else
      {
          activate_files (parameters);
+@@ -2026,7 +2287,7 @@
+
+     if (parameters->locations == NULL)
+     {
+-        activation_parameters_free (parameters);
++        activation_parameters_unref (parameters);
+         return;
      }
+
+@@ -2081,7 +2342,7 @@
+
+     if (parameters->locations == NULL)
+     {
+-        activation_parameters_free (parameters);
++        activation_parameters_unref (parameters);
+         return;
+     }
+
+@@ -2153,7 +2414,7 @@
+
+         if (error->code == G_IO_ERROR_CANCELLED)
+         {
+-            activation_parameters_free (parameters);
++            activation_parameters_unref (parameters);
+             return;
+         }
+     }
+@@ -2244,7 +2505,7 @@
+
+         if (error->code == G_IO_ERROR_CANCELLED)
+         {
+-            activation_parameters_free (parameters);
++            activation_parameters_unref (parameters);
+             return;
+         }
+     }
+@@ -2312,6 +2573,7 @@
+     nautilus_file_list_debug (files);
+
+     parameters = g_new0 (ActivateParameters, 1);
++    g_ref_count_init (&parameters->ref_count);
+     parameters->slot = slot;
+     g_object_add_weak_pointer (G_OBJECT (parameters->slot), (gpointer *) &parameters->slot);
+     if (parent_window)
