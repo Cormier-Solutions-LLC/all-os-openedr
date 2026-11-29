@@ -158,6 +158,7 @@ with TemporaryDirectory() as temporary:
          patch("all_os_openedr.containment.load_launch_catalog", return_value={staged_digest: "trusted"}), \
          patch("all_os_openedr.containment.os.fstatvfs", return_value=SimpleNamespace(f_flag=os.ST_NOEXEC)) as mount, \
          patch("all_os_openedr.containment.os.execve") as native, \
+         patch("all_os_openedr.containment.platform.machine", return_value="x86_64"), \
          patch("all_os_openedr.containment.sandbox", return_value=(0, "isolated", 123)) as isolated, \
          patch("all_os_openedr.containment.emit") as decision:
         assert launch(configured, {}) == LAUNCH_FAILED
@@ -175,6 +176,17 @@ with TemporaryDirectory() as temporary:
         mount.return_value = SimpleNamespace(f_flag=0)
         assert launch(configured, {}) == 0
         native.assert_not_called()
+        mount.return_value = SimpleNamespace(f_flag=os.ST_NOEXEC)
+        staged.write_bytes(b"#!/usr/bin/python3\nprint('fixture')\n")
+        staged.chmod(0o644)
+        configured.allow_python = True
+        isolated.reset_mock()
+        assert launch(configured, {}) == LAUNCH_FAILED
+        assert decision.call_args.args[1:] == ("blocked", "file_not_executable")
+        isolated.assert_not_called()
+        staged.chmod(0o755)
+        assert launch(configured, {}) == 0
+        assert decision.call_args.args[1:] == ("isolated", "catalog_unknown")
     candidate.write_bytes(content)
     with candidate.open("rb") as opened:
         fd = opened.fileno()

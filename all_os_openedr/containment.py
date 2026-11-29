@@ -513,19 +513,15 @@ def launch(options, event, *, delegated=False, reporter=None, streams=None, docu
             report(event, "blocked", "unmanaged_location")
             return LAUNCH_FAILED
         noexec = bool(os.fstatvfs(fd).f_flag & os.ST_NOEXEC)
+        # access(X_OK) also tests the mount. On a noexec volume the root
+        # owner's execute bit identifies a staged file eligible for copying.
         if (not stat.S_ISREG(metadata.st_mode) or metadata.st_mode & (stat.S_ISUID | stat.S_ISGID)
-                or (noexec and not contain_only)):
+                or (noexec and not (contain_only and metadata.st_mode & stat.S_IXUSR))):
             report(event, "blocked", "file_not_executable")
             return LAUNCH_FAILED
         copy_fd = os.memfd_create("openedr-program", os.MFD_CLOEXEC | os.MFD_ALLOW_SEALING | MEMFD_NOEXEC)
         with os.fdopen(copy_fd, "w+b") as snapshot:
             event.update(inspect_descriptor(fd, snapshot=snapshot))
-            # access(X_OK) also tests the mount. On a noexec volume the root
-            # owner's execute bit identifies a staged ELF eligible for copying.
-            if (noexec and event.get("openedr_executable_format") == "elf"
-                    and not metadata.st_mode & stat.S_IXUSR):
-                report(event, "blocked", "file_not_executable")
-                return LAUNCH_FAILED
             if not check_verdict(event, verdicts, report, path=None if noexec else path):
                 return LAUNCH_FAILED
             if (not staged and document is None and export is None and display is None
