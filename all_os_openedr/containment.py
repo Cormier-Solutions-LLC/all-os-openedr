@@ -249,7 +249,7 @@ def python_runtime_bindings():
 
 
 def sandbox(snapshot, arguments, timeout, script, on_created, *, streams=None, document=None, export=None, cancelled=None,
-            libraries=()):
+            libraries=(), display=None):
     bindings = []
     python = script is not None and script[0] == "python3.13"
     if python:
@@ -308,6 +308,12 @@ def sandbox(snapshot, arguments, timeout, script, on_created, *, streams=None, d
         if export is not None:
             bindings.extend(("--bind", export, EXPORT))
             arguments = (*arguments, EXPORT)
+        if display is not None:
+            # Bubblewrap preserves standard input across exec. The application gets
+            # only this connected Wayland stream, with no display or session mounts.
+            streams = (display, subprocess.DEVNULL)
+            bindings.extend(("--setenv", "WAYLAND_SOCKET", "0", "--perms", "0700", "--dir", "/tmp/runtime",
+                             "--setenv", "XDG_RUNTIME_DIR", "/tmp/runtime"))
         command = [
             BUBBLEWRAP, "--unshare-user", "--disable-userns", "--unshare-pid", "--unshare-net",
             "--unshare-ipc", "--unshare-uts", "--unshare-cgroup", "--new-session", "--die-with-parent",
@@ -401,7 +407,7 @@ def check_verdict(event, verdicts, report, *, path=None):
 
 
 def contain_snapshot(snapshot, options, event, report, *, delegated, streams=None, document=None, export=None,
-                     cancelled=None, libraries=()):
+                     cancelled=None, libraries=(), display=None):
     script = None
     if event["openedr_executable_format"] == "script":
         script = script_runtime(snapshot) if platform.machine() == "x86_64" else None
@@ -424,7 +430,7 @@ def contain_snapshot(snapshot, options, event, report, *, delegated, streams=Non
 
     exit_code, outcome, pid = sandbox(snapshot, options.arguments, options.timeout, script, on_created,
                                       streams=streams, document=document, export=export, cancelled=cancelled,
-                                      libraries=libraries)
+                                      libraries=libraries, display=display)
     details = {**creation, "openedr_containment_exit_code": exit_code}
     if pid is not None:
         details["openedr_containment_pid"] = pid
@@ -440,7 +446,7 @@ def contain_snapshot(snapshot, options, event, report, *, delegated, streams=Non
     return exit_code
 
 
-def launch_download(snapshot, options, event, *, reporter, streams=None, cancelled=None, libraries=()):
+def launch_download(snapshot, options, event, *, reporter, streams=None, cancelled=None, libraries=(), display=None):
     fd = snapshot.fileno()
     if fcntl.fcntl(fd, fcntl.F_GET_SEALS) & IMMUTABLE_SEALS != IMMUTABLE_SEALS:
         reporter(event, "blocked", "invalid_download")
@@ -455,11 +461,11 @@ def launch_download(snapshot, options, event, *, reporter, streams=None, cancell
     if not check_verdict(event, verdicts, reporter):
         return LAUNCH_FAILED
     return contain_snapshot(snapshot, options, event, reporter, delegated=True, streams=streams, cancelled=cancelled,
-                            libraries=libraries)
+                            libraries=libraries, display=display)
 
 
 def launch(options, event, *, delegated=False, reporter=None, streams=None, document=None, export=None, cancelled=None,
-           libraries=()):
+           libraries=(), display=None):
     report = reporter or emit
     volume_device = None
     if delegated and options.execution_volume is None:
@@ -506,7 +512,8 @@ def launch(options, event, *, delegated=False, reporter=None, streams=None, docu
             event.update(inspect_descriptor(fd, snapshot=snapshot))
             if not check_verdict(event, verdicts, report, path=path):
                 return LAUNCH_FAILED
-            if (not delegated and document is None and export is None and event["openedr_executable_format"] == "elf"
+            if (not delegated and document is None and export is None and display is None
+                    and event["openedr_executable_format"] == "elf"
                     and event["openedr_executable_verdict"] == "trusted"
                     and trusted_location(path, metadata)
                     and file_version(metadata) == file_version(os.fstat(fd))):
@@ -520,7 +527,8 @@ def launch(options, event, *, delegated=False, reporter=None, streams=None, docu
                     report({**event, "openedr_event_id": uuid.uuid4().hex}, "blocked", "native_exec_failed")
                     return LAUNCH_FAILED
             return contain_snapshot(snapshot, options, event, report, delegated=delegated, streams=streams,
-                                    document=document, export=export, cancelled=cancelled, libraries=libraries)
+                                    document=document, export=export, cancelled=cancelled, libraries=libraries,
+                                    display=display)
 
 
 def launch_event(program=None):

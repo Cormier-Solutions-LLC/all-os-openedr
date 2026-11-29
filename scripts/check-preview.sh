@@ -45,6 +45,7 @@ from all_os_openedr.file_provenance import DFID_NAME, FID, INFO_HEADER, METADATA
 from all_os_openedr.ima_audit import parse_failure as parse_ima_failure
 from all_os_openedr.ima_policy import IMA_ATTRIBUTE, IMA_SHA256_PREFIX, approve as ima_approve, policy_rules, revoke as ima_revoke, select_filesystem
 from all_os_openedr.launch_broker import DOCUMENT_LENGTH, DOCUMENT_LIMIT, MAX_MESSAGE, PEER, parse_policy, print_output, read_local_file, read_export, receive_snapshot, receive_message, receive_pipes, save_export, send_message, service, validate_reply
+from all_os_openedr.nested_display import validate_display, wait_for_display
 from all_os_openedr.manager import ACTIVITY_ROUTE, CONTAINMENT_ROUTE, PROCESSES_ROUTE, Index
 from all_os_openedr.network_trace import MAX_ACCOUNT_EVENTS_PER_SECOND, MAX_ACTOR_EVENTS_PER_SECOND, ObservationBudget
 from all_os_openedr.plugins import API_VERSION, Plugin, Registry
@@ -994,6 +995,7 @@ library = "/usr/lib/x86_64-linux-gnu/libjq.so.1"
 assert parse_policy({**download_policy, "download_libraries": [library], "download_python": True})[-1] == {
     **empty_download, "uids": [1000], "libraries": [library], "python": True,
 }
+assert parse_policy({**download_policy, "download_graphical": True})[-1]["graphical"] is True
 intake_policy = {**policy, "download_uids": [1000], "download_intakes": {"1000": "downloads/alex"}}
 assert parse_policy(intake_policy)[-1]["intakes"] == {"1000": "downloads/alex"}
 for invalid in ({"1001": "downloads/alex"}, {"1000": "../alex"}, {"1000": "/alex"},
@@ -1015,7 +1017,7 @@ for request_path in ("/etc/example", "/srv/execution/downloads/alexander/example
     else:
         raise AssertionError("Accepted a path outside the configured intake")
 for invalid in ({"download_uids": [True]}, {"download_uids": [0]}, {"filesystem": "/srv/execution"},
-                {"download_python": "true"},
+                {"download_python": "true"}, {"download_graphical": "true"},
                 {"download_libraries": [library, library]}, {"download_libraries": library},
                 {"download_libraries": ["/etc/libsecret.so.1"]},
                 {"download_libraries": ["/usr/lib/x86_64-linux-gnu/libc.so.6"]}):
@@ -1134,6 +1136,27 @@ with ExitStack() as stack:
         except ValueError:
             assert fds != (input_read, output_write)
         assert len(os.listdir("/proc/self/fd")) == fd_count
+with TemporaryDirectory() as directory, socket.socket(socket.AF_UNIX, socket.SOCK_STREAM) as listener:
+    address = f"{directory}/unrelated-display"
+    listener.bind(address)
+    listener.listen()
+    with socket.socket(socket.AF_UNIX, socket.SOCK_STREAM) as display:
+        display.connect(address)
+        try:
+            validate_display(display.fileno(), os.getpid(), os.getuid())
+        except ValueError:
+            assert display.getpeername() == address
+        else:
+            raise AssertionError("Accepted an unrelated display connection")
+client, display = socket.socketpair()
+with client, display:
+    poller = validate_display(client.fileno(), os.getpid(), os.getuid())
+    assert not poller.poll(0)
+    display.sendall(struct.pack("=6I", 2, 12 << 16, 4, 1, (12 << 16) | 1, 2))
+    wait_for_display(client)
+    assert display.recv(12) == struct.pack("=3I", 1, 12 << 16, 2)
+    display.close()
+    assert poller.poll(0)
 with redirect_stdout(StringIO()) as rendered:
     print_output("café\t\x1b]0;title\x07\r\n")
 assert rendered.getvalue() == "café\t?]0;title??\n"
@@ -1155,6 +1178,8 @@ with peer, worker:
         assert emit.call_args.args[0]["openedr_requester_uid"] == os.getuid()
         launch_app.assert_not_called()
 for request in ({"download": "path"}, {"download": True, "application": "fixture"},
+                {"download": True, "interactive": True, "graphical": True},
+                {"application": "fixture", "graphical": False},
                 {"download": True, "export": True}, {"download": True, "path": "/host/file"},
                 {"download": True, "intake_path": "/srv/execution/downloads/alex/test"},
                 {"download": True, "libraries": [library]}, {"application": "fixture", "libraries": [library]},
