@@ -4,7 +4,14 @@ License: LGPL-2.0-or-later
 
 --- a/src/nautilus-mime-actions.c
 +++ b/src/nautilus-mime-actions.c
-@@ -1931,4 +1931,102 @@
+@@ -25,4 +25,6 @@
+ #include <eel/eel-stock-dialogs.h>
++#include <grp.h>
++#include <unistd.h>
+ #include <glib.h>
+ #include <glib/gi18n.h>
+ #include <glib/gstdio.h>
+@@ -1931,4 +1933,148 @@
  static void
 +show_openedr_intake_error (ActivateParameters *parameters,
 +                           const char         *message)
@@ -59,6 +66,47 @@ License: LGPL-2.0-or-later
 +}
 +
 +static gboolean
++openedr_requires_selector (void)
++{
++    struct group entry;
++    struct group *group = NULL;
++    char buffer[16384];
++    if (getgrnam_r ("openedr-launch", &entry, buffer, sizeof buffer, &group) != 0)
++    {
++        return TRUE;
++    }
++    if (group == NULL)
++    {
++        return FALSE;
++    }
++    if (getegid () == entry.gr_gid)
++    {
++        return TRUE;
++    }
++
++    int count = getgroups (0, NULL);
++    if (count < 0)
++    {
++        return TRUE;
++    }
++
++    g_autofree gid_t *groups = g_new (gid_t, count);
++    count = getgroups (count, groups);
++    if (count < 0)
++    {
++        return TRUE;
++    }
++    for (int i = 0; i < count; i++)
++    {
++        if (groups[i] == entry.gr_gid)
++        {
++            return TRUE;
++        }
++    }
++    return FALSE;
++}
++
++static gboolean
 +try_openedr_intake (ActivateParameters *parameters)
 +{
 +    if (parameters->locations == NULL || parameters->locations->next != NULL ||
@@ -92,6 +140,11 @@ License: LGPL-2.0-or-later
 +                          &error, "/usr/bin/all-os-openedr-run", "--match-graphical-intake", path, NULL);
 +    if (check == NULL)
 +    {
++        /* The selector normally checks the group before inspecting policy. */
++        if (!openedr_requires_selector ())
++        {
++            return FALSE;
++        }
 +
 +        show_openedr_intake_error (parameters, error->message);
 +        activation_parameters_free (parameters);
@@ -107,7 +160,7 @@ License: LGPL-2.0-or-later
  activate_callback (GList    *files,
                     gpointer  callback_data)
  {
-@@ -1973,7 +2071,7 @@
+@@ -1973,7 +2119,7 @@
      {
          activation_mount_not_mounted (parameters);
      }
