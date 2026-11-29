@@ -390,8 +390,8 @@ def graphical_elf(header):
     return len(header) >= entry_end and kind in (2, 3) and int.from_bytes(header[24:entry_end], order) != 0
 
 
-def desktop_download_route(header, mode):
-    if header.startswith(b"#!") and mode & (stat.S_IXUSR | stat.S_IXGRP | stat.S_IXOTH):
+def desktop_download_route(header, fd):
+    if header.startswith(b"#!") and os.access(f"/proc/self/fd/{fd}", os.X_OK, effective_ids=True):
         return ORDINARY_DESKTOP_SCRIPT
     if graphical_elf(header):
         return ORDINARY_GRAPHICAL_DOWNLOAD
@@ -433,7 +433,7 @@ def match_graphical_intake(path, *, ordinary=False, scripts=False):
         return INTAKE_NOT_ENROLLED
     try:
         with open_graphical_download(folder, relative) as stream:
-            route = desktop_download_route(stream.read(32), os.fstat(stream.fileno()).st_mode)
+            route = desktop_download_route(stream.read(32), stream.fileno())
             if route == ORDINARY_DESKTOP_SCRIPT and not scripts:
                 return INTAKE_NOT_ENROLLED
             return route
@@ -452,8 +452,8 @@ def read_graphical_download(path, *, route=ORDINARY_GRAPHICAL_DOWNLOAD):
         if not 0 < before.st_size <= MAX_EXECUTABLE_SIZE:
             raise ValueError("Expected an executable file within the size limit")
         data = stream.read(before.st_size + 1)
-        if (len(data) != before.st_size or file_version(before) != file_version(os.fstat(stream.fileno()))
-                or desktop_download_route(data[:32], before.st_mode) != route):
+        if (len(data) != before.st_size or desktop_download_route(data[:32], stream.fileno()) != route
+                or file_version(before) != file_version(os.fstat(stream.fileno()))):
             raise ValueError("The selected file must remain the same executable type while it is read")
         return data
 

@@ -1127,6 +1127,8 @@ with TemporaryDirectory() as temporary:
         assert match_graphical_intake(str(script), ordinary=True) == INTAKE_NOT_ENROLLED
         assert match_graphical_intake(str(script), ordinary=True, scripts=True) == ORDINARY_DESKTOP_SCRIPT
         assert read_graphical_download(str(script), route=ORDINARY_DESKTOP_SCRIPT) == script.read_bytes()
+        with patch("all_os_openedr.launch_broker.os.access", return_value=False):
+            assert match_graphical_intake(str(script), ordinary=True, scripts=True) == INTAKE_NOT_ENROLLED
         script.chmod(0o600)
         assert match_graphical_intake(str(script), ordinary=True, scripts=True) == INTAKE_NOT_ENROLLED
         try:
