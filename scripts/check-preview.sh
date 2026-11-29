@@ -1055,6 +1055,15 @@ assert parse_policy({**download_policy, "download_graphical": True})[-1]["graphi
 intake_policy = {**policy, "download_uids": [1000], "download_intakes": {"1000": "downloads/alex"}}
 assert parse_policy(intake_policy)[-1]["intakes"] == {"1000": "downloads/alex"}
 assert parse_policy({**intake_policy, "download_pending_uids": [1000]})[-1]["pending_uids"] == [1000]
+withdrawal = {**intake_policy, "download_pending_uids": [1000], "download_withdrawing_uid": 1000}
+assert parse_policy(withdrawal)[-1]["pending_uids"] == [1000]
+for invalid in (True, "1000", 1001):
+    try:
+        parse_policy({**withdrawal, "download_withdrawing_uid": invalid})
+    except ValueError:
+        pass
+    else:
+        raise AssertionError("Accepted a withdrawing UID without its pending gate")
 for pending in ([1001], [1000, 1000], [True], "1000"):
     try:
         parse_policy({**intake_policy, "download_pending_uids": pending})
@@ -1683,6 +1692,8 @@ test -x "$work/package/usr/bin/all-os-openedr-health"
 test -x "$work/package/usr/bin/all-os-openedr-enroll-intake"
 sed "s|/usr/lib/all-os-openedr|$work/package/usr/lib/all-os-openedr|g" \
     "$work/package/usr/bin/all-os-openedr-enroll-intake" | sh -s -- stage --help >/dev/null
+sed "s|/usr/lib/all-os-openedr|$work/package/usr/lib/all-os-openedr|g" \
+    "$work/package/usr/bin/all-os-openedr-enroll-intake" | sh -s -- withdraw --help >/dev/null
 python3 - <<'PY'
 import os
 import stat

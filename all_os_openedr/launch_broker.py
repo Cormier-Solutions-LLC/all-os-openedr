@@ -208,7 +208,8 @@ def parse_policy(value):
     base = {"schema", "catalog"}
     staged = {"filesystem", "uuid", "applications"}
     download_settings = {"download_uids", "download_libraries", "download_python", "download_python_uids",
-                         "download_intakes", "download_pending_uids", "download_graphical", "download_graphical_folders"}
+                         "download_intakes", "download_pending_uids", "download_withdrawing_uid",
+                         "download_graphical", "download_graphical_folders"}
     if (not isinstance(value, dict) or not base <= value.keys() <= base | staged | download_settings
             or type(value["schema"]) is not int or value["schema"] != 1):
         raise ValueError("Invalid launch policy schema")
@@ -257,6 +258,10 @@ def parse_policy(value):
                 or any(str(uid) not in intakes for uid in pending)):
             raise ValueError("Pending accounts require an enrolled intake")
         download_app["pending_uids"] = pending
+    if "download_withdrawing_uid" in value:
+        withdrawing = value["download_withdrawing_uid"]
+        if type(withdrawing) is not int or withdrawing not in download_app.get("pending_uids", ()):
+            raise ValueError("A withdrawing account must be blocked in the launch policy")
     folders = value.get("download_graphical_folders", {})
     if not isinstance(folders, dict) or len(folders) > 256:
         raise ValueError("Invalid graphical download folder mapping")

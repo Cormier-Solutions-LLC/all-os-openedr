@@ -138,11 +138,14 @@ def require_contents(path, expected):
         raise ValueError(f"Existing {path} differs from the requested policy")
 
 
-def stored_policy():
+def stored_policy(*, allow_withdrawal=False):
     contents = read_contents(POLICY_PATH, MAX_POLICY)
     if len(contents) > MAX_POLICY:
         raise ValueError("The launch policy is too large")
-    return contents, json.loads(contents, object_pairs_hook=unique_fields)
+    policy = json.loads(contents, object_pairs_hook=unique_fields)
+    if isinstance(policy, dict) and "download_withdrawing_uid" in policy and not allow_withdrawal:
+        raise ValueError("Repeat the account withdrawal before changing or activating the enrollment")
+    return contents, policy
 
 
 def accounts_for_uids(uids):
@@ -154,6 +157,20 @@ def accounts_for_uids(uids):
 
 def download_python_uids(downloads):
     return downloads["uids"] if downloads["python"] else downloads.get("python_uids", [])
+
+
+def managed_intakes(uids):
+    return {str(uid): f"intake-{uid}" for uid in uids}
+
+
+def write_launch_policy(policy, broker, group, *, previous):
+    parse_policy(policy)
+    contents = (json.dumps(policy, indent=2) + "\n").encode("utf-8")
+    if len(contents) > MAX_POLICY:
+        raise ValueError("The launch policy is too large")
+    published_file(POLICY_PATH, 0o640, gid=broker.pw_gid, read_group=group,
+                   contents=contents, replace_contents=previous)
+    return contents
 
 
 def directory(path, uid, gid, mode):
@@ -192,7 +209,7 @@ def stage(account, mount, graphical, libraries, *, protect_native=False, additio
         raise ValueError("The dedicated intake volume root needs plain Unix permissions")
     policy = {
         "schema": 1, "filesystem": str(root), "uuid": str(identity), "catalog": str(CATALOG), "applications": {},
-        "download_uids": uids, "download_intakes": {str(uid): f"intake-{uid}" for uid in uids},
+        "download_uids": uids, "download_intakes": managed_intakes(uids),
         "download_pending_uids": uids,
         "download_graphical": graphical, "download_libraries": libraries,
     }
@@ -209,9 +226,9 @@ def stage(account, mount, graphical, libraries, *, protect_native=False, additio
         launch_contents, stored = stored_policy()
         *current, downloads = parse_policy(stored)
         previous_uids = sorted(set(downloads["uids"]))
-        if (tuple(current) != expected[:-1] or not previous_uids or len(previous_uids) != len(downloads["uids"])
+        if (tuple(current) != expected[:-1] or len(previous_uids) != len(downloads["uids"])
                 or not set(previous_uids) <= set(uids)
-                or downloads.get("intakes") != {str(uid): f"intake-{uid}" for uid in previous_uids}
+                or stored.get("download_intakes") != managed_intakes(previous_uids)
                 or downloads.get("graphical") != graphical or downloads["libraries"] != libraries):
             raise ValueError(f"Existing {POLICY_PATH} differs from the requested launch policy")
         policy = stored
@@ -223,7 +240,7 @@ def stage(account, mount, graphical, libraries, *, protect_native=False, additio
             if grants:
                 policy["download_python_uids"] = grants
             policy["download_uids"] = uids
-            policy["download_intakes"] = {str(uid): f"intake-{uid}" for uid in uids}
+            policy["download_intakes"] = managed_intakes(uids)
             policy["download_pending_uids"] = sorted(set(downloads.get("pending_uids", ())) | (set(uids) - set(previous_uids)))
     parse_policy(policy)
     updated = (json.dumps(policy, indent=2) + "\n").encode("utf-8")
@@ -319,6 +336,66 @@ def activate(account):
     print(json.dumps(result))
 
 
+def withdraw(account):
+    contents, policy = stored_policy(allow_withdrawal=True)
+    filesystem, volume, catalog, applications, downloads = parse_policy(policy)
+    uids = sorted(set(downloads["uids"]))
+    if (filesystem is None or catalog != str(CATALOG) or applications or len(uids) != len(downloads["uids"])
+            or policy.get("download_intakes") != managed_intakes(uids)):
+        raise ValueError("Account withdrawal requires a managed local intake enrollment")
+    uid = account.pw_uid
+    withdrawing = policy.get("download_withdrawing_uid")
+    if withdrawing is not None and withdrawing != uid:
+        raise ValueError("Finish the previous account withdrawal before starting another")
+    broker, group = broker_ids(accounts_for_uids(uids) if uids else [account])
+    published_file(POLICY_PATH, 0o640, gid=broker.pw_gid, read_group=group)
+    if uid not in uids:
+        print(json.dumps({"status": "not_enrolled", "user": account.pw_name}))
+        return
+
+    baseline = boot_contents(volume, broker)
+    native = boot_contents(volume, broker, uids)
+    remaining = [user for user in uids if user != uid]
+    reduced = boot_contents(volume, broker, remaining)
+    published_file(BOOT_POLICY, 0o600)
+    boot = read_contents(BOOT_POLICY, len(native))
+    if boot not in (baseline, native) and not (withdrawing == uid and boot == reduced):
+        raise ValueError(f"Existing {BOOT_POLICY} differs from the managed enrollment")
+    if boot == baseline and downloads.get("folders") and not (withdrawing == uid and not remaining):
+        raise ValueError("Ordinary graphical downloads require the managed native execution boot policy")
+
+    pending = [user for user in downloads.get("pending_uids", ()) if user != uid]
+    if withdrawing is None:
+        # Block new requests before altering boot-time protection. This marker survives a partial update.
+        policy["download_pending_uids"] = sorted([*pending, uid])
+        policy["download_withdrawing_uid"] = uid
+        contents = write_launch_policy(policy, broker, group, previous=contents)
+    if boot == native and boot != reduced:
+        published_file(BOOT_POLICY, 0o600, contents=reduced, replace_contents=boot)
+    if account.pw_name in local_record("group", LAUNCH_GROUP)[3].split(","):
+        run("/usr/bin/gpasswd", "--delete", account.pw_name, LAUNCH_GROUP)
+    if not remaining:
+        run(SYSTEMCTL, "disable", "--now", *SOCKETS)
+
+    policy.pop("download_withdrawing_uid")
+    if pending:
+        policy["download_pending_uids"] = pending
+    else:
+        policy.pop("download_pending_uids")
+    policy["download_uids"] = remaining
+    intake = policy["download_intakes"].pop(str(uid))
+    if "download_graphical_folders" in policy:
+        policy["download_graphical_folders"].pop(str(uid), None)
+    grants = [user for user in download_python_uids(downloads) if user != uid]
+    policy.pop("download_python", None)
+    policy.pop("download_python_uids", None)
+    if grants:
+        policy["download_python_uids"] = grants
+    write_launch_policy(policy, broker, group, previous=contents)
+    print(json.dumps({"status": "withdrawn", "user": account.pw_name,
+                      "retained_intake": str(Path(filesystem) / intake), "boot_policy": str(BOOT_POLICY)}))
+
+
 def desktop_downloads(account, folder, *, allow_python=False):
     home = Path(account.pw_dir).resolve(strict=True)
     path = Path(folder)
@@ -408,6 +485,7 @@ def main():
     staging.add_argument("--library", action="append", default=[])
     staging.add_argument("--protect-native", action="store_true", help="Require IMA signatures for user-owned native code")
     commands.add_parser("activate", help="Verify the booted kernel policy and start the launch sockets").add_argument("user")
+    commands.add_parser("withdraw", help="Revoke new launches for one account and retain its intake").add_argument("user")
     desktop = commands.add_parser("desktop-downloads", help="Enable automatic desktop containment in one folder")
     desktop.add_argument("user")
     desktop.add_argument("folder")
@@ -433,6 +511,8 @@ def main():
                       additional_accounts=additional_accounts)
             elif args.command == "activate":
                 activate(account)
+            elif args.command == "withdraw":
+                withdraw(account)
             else:
                 desktop_downloads(account, args.folder, allow_python=args.allow_python)
     except (KeyError, OSError, ValueError, RuntimeError, subprocess.SubprocessError) as error:

@@ -500,6 +500,18 @@ Use `--additional-user sam` on `stage` to enroll another local account. Repeat t
 
 Keep existing site-managed IMA and broker policies under operator control and use the manual procedures below. To withdraw the enrollment, stop and disable both launch sockets. Restore the previous IMA policy or remove the enrollment's `/etc/ima/ima-policy`, then reboot. Keep the volume, local catalog, and launch policy for inspection or reuse. Direct use of the intake through Nautilus requires the matching package described below. For another location, apply the separate account IMA policy as appropriate.
 
+#### Withdraw an account from a managed enrollment
+
+Withdraw the account before deleting it from Debian or reassigning its UID.
+
+```sh
+sudo all-os-openedr-enroll-intake withdraw sam
+```
+
+The broker denies new requests for the withdrawn user immediately. The command removes that user's Downloads mapping, Python grant, and supplementary launch-group membership. Already admitted workloads keep their current containment until they exit or the endpoint reboots. The intake directory and shared catalog remain on disk. Preserve or transfer the intake data before assigning its UID to a different person.
+
+Reboot to remove the withdrawn account's native IMA execution rules if they were enabled. That reboot retains the other enrolled accounts' rules. Withdrawing the last account also disables the two launch sockets and leaves the dedicated volume's read protection in place. Repeat the same withdrawal to recover from an interrupted update. The withdrawn UID stays blocked while the command finishes updating the boot policy.
+
 #### Block unsigned native launches outside the intake
 
 Add `--protect-native` when staging an account to require IMA signatures for user-owned native code. Survey existing user-installed applications and file-backed executable mappings before turning this on. Administrator-owned tools and ordinary file reads outside the intake retain their normal behavior. The dedicated intake policy continues to govern files saved inside the intake. See the [kernel policy scope](#require-integrity-approval-for-native-code-owned-by-ordinary-users) for interpreter and mapping boundaries.
