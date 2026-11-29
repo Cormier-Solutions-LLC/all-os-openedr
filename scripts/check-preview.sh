@@ -1567,6 +1567,46 @@ sed "s|/usr/lib/all-os-openedr|$work/package/usr/lib/all-os-openedr|g" \
     "$work/package/usr/bin/all-os-openedr-executable-policy" | sh -s -- apply --help >/dev/null
 test -x "$work/package/usr/bin/all-os-openedr-health"
 test -x "$work/package/usr/bin/all-os-openedr-enroll-intake"
+sed "s|/usr/lib/all-os-openedr|$work/package/usr/lib/all-os-openedr|g" \
+    "$work/package/usr/bin/all-os-openedr-enroll-intake" | sh -s -- stage --help >/dev/null
+python3 - <<'PY'
+import os
+import stat
+import subprocess
+import tempfile
+from pathlib import Path
+from unittest.mock import call, patch
+
+from all_os_openedr import enroll_intake as enrollment
+
+with tempfile.TemporaryDirectory() as work, patch.object(enrollment, "trusted_file"):
+    target = Path(work) / "intake"
+    with patch.object(enrollment.os, "chmod", side_effect=OSError("interrupted")):
+        try:
+            enrollment.directory(target, os.getuid(), os.getgid(), 0o755)
+        except OSError:
+            assert not target.exists()
+        else:
+            raise AssertionError("interrupted directory initialization succeeded")
+    enrollment.directory(target, os.getuid(), os.getgid(), 0o755)
+    enrollment.directory(target, os.getuid(), os.getgid(), 0o755)
+    assert stat.S_IMODE(target.stat().st_mode) == 0o755
+
+launch, intake = enrollment.SOCKETS
+states = [subprocess.CompletedProcess([], 0, "enabled\n"), subprocess.CompletedProcess([], 1, "disabled\n"),
+          subprocess.CompletedProcess([], 0), subprocess.CompletedProcess([], 3)]
+with (patch.object(enrollment.subprocess, "run", side_effect=states),
+      patch.object(enrollment, "broker_health", return_value=("ready", "unknown")),
+      patch.object(enrollment, "run", side_effect=[None, subprocess.CalledProcessError(1, "enable"), None, None]) as run):
+    try:
+        enrollment.activate_sockets()
+    except subprocess.CalledProcessError:
+        pass
+    else:
+        raise AssertionError("failed socket enable appeared successful")
+    assert run.call_args_list == [call(enrollment.SYSTEMCTL, action, intake)
+                                  for action in ("start", "enable", "stop", "disable")]
+PY
 for unit in all-os-openedr-health.service all-os-openedr-health.timer all-os-openedr-removable-storage.service \
     all-os-openedr-removable-copies.service all-os-openedr-tcp.service all-os-openedr-dns.service; do
     cmp "packaging/debian/$unit" "$work/package/usr/lib/systemd/system/$unit"

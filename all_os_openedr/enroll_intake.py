@@ -1,6 +1,7 @@
 """Stage and activate offline application containment on Debian 13 amd64."""
 
 import argparse
+import ctypes
 import fcntl
 import grp
 import json
@@ -119,9 +120,16 @@ def require_contents(path, expected):
 def directory(path, uid, gid, mode):
     trusted_file(path.parent)
     if not os.path.lexists(path):
-        path.mkdir(mode=0o700)
-        os.chmod(path, mode)
-        os.chown(path, uid, gid)
+        with tempfile.TemporaryDirectory(dir=path.parent) as temporary:
+            source = Path(temporary) / "directory"
+            source.mkdir(mode=0o700)
+            os.chown(source, uid, gid)
+            os.chmod(source, mode)
+            libc = ctypes.CDLL(None, use_errno=True)
+            # Commit the finished directory atomically with RENAME_NOREPLACE.
+            if libc.renameat2(-100, os.fsencode(source), -100, os.fsencode(path), 1) != 0:
+                error = ctypes.get_errno()
+                raise OSError(error, os.strerror(error), path)
     info = path.lstat()
     if (not stat.S_ISDIR(info.st_mode) or (info.st_uid, info.st_gid, stat.S_IMODE(info.st_mode)) != (uid, gid, mode)
             or any(name.startswith("system.posix_acl_") for name in os.listxattr(path))):
@@ -195,20 +203,41 @@ def activate(account):
     report = intake_health(account.pw_name)
     if report["status"] != "ready":
         raise ValueError(f"Intake protection is degraded. Check the boot policy and reboot: {json.dumps(report)}")
+    activate_sockets()
+    print(json.dumps({**report, "broker": "ready"}))
+
+
+def activate_sockets():
+    disabled = []
+    for unit in SOCKETS:
+        state = subprocess.run([SYSTEMCTL, "is-enabled", unit], capture_output=True, text=True, timeout=10).stdout.strip()
+        if state not in ("enabled", "disabled"):
+            raise ValueError(f"Expected a persistent enabled or disabled state for {unit}, got {state!r}")
+        if state == "disabled":
+            disabled.append(unit)
     stopped = [unit for unit in SOCKETS if subprocess.run(
         [SYSTEMCTL, "is-active", "--quiet", unit], timeout=10).returncode != 0]
+    enabling = False
     try:
         if stopped:
             run(SYSTEMCTL, "start", *stopped)
         status, _ = broker_health()
         if status != "ready":
             raise ValueError(f"The launch broker returned {status}. Check the installed runtime and retry activation")
-    except (OSError, ValueError, subprocess.SubprocessError):
-        if stopped:
-            run(SYSTEMCTL, "stop", *stopped)
+        if disabled:
+            enabling = True
+            run(SYSTEMCTL, "enable", *disabled)
+    except (KeyboardInterrupt, OSError, ValueError, subprocess.SubprocessError) as error:
+        rollback_errors = []
+        for action, units in (("stop", stopped), ("disable", disabled if enabling else [])):
+            if units:
+                try:
+                    run(SYSTEMCTL, action, *units)
+                except (OSError, subprocess.SubprocessError) as failure:
+                    rollback_errors.append(str(failure))
+        if rollback_errors:
+            raise RuntimeError(f"Activation failed ({error}). Socket rollback also failed: {', '.join(rollback_errors)}") from error
         raise
-    run(SYSTEMCTL, "enable", *SOCKETS)
-    print(json.dumps({**report, "broker": status}))
 
 
 def main():
