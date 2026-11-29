@@ -1400,6 +1400,10 @@ test -f "$work/package/usr/share/applications/all-os-openedr-contain-download.de
 grep -Fxq 'Exec=/usr/lib/all-os-openedr/all-os-openedr-desktop-download %f' \
     "$work/package/usr/share/applications/all-os-openedr-contain-download.desktop"
 grep -q 'text/x-python;' "$work/package/usr/share/applications/all-os-openedr-contain-download.desktop"
+graphical_desktop="$work/package/usr/share/applications/all-os-openedr-contain-graphical-download.desktop"
+grep -Fxq 'Exec=/usr/lib/all-os-openedr/all-os-openedr-desktop-download --graphical %f' "$graphical_desktop"
+grep -Fxq 'Terminal=false' "$graphical_desktop"
+grep -Fxq 'MimeType=application/x-executable;application/x-pie-executable;' "$graphical_desktop"
 test -x "$work/package/usr/lib/all-os-openedr/all-os-openedr-desktop-download"
 test -x "$work/package/usr/lib/all-os-openedr/all-os-openedr-launch-broker"
 test -x "$work/package/usr/lib/all-os-openedr/all-os-openedr-containment-audit"

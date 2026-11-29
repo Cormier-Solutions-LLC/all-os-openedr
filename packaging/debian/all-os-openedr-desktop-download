@@ -1,4 +1,26 @@
 #!/bin/sh
+if [ "${1-}" = --graphical ]; then
+    shift
+    if [ "$#" -ne 1 ]; then
+        result='Select one file to open in All OS OpenEDR containment.'
+        status=2
+    elif result=$(/usr/bin/all-os-openedr-run --graphical --download "$1" 2>&1); then
+        exit 0
+    else
+        status=$?
+    fi
+
+    if [ -x /usr/bin/zenity ]; then
+        /usr/bin/zenity --error --no-markup --title='All OS OpenEDR' \
+            --text="All OS OpenEDR could not open the application.
+
+$result" || :
+    else
+        printf '%s\n' "$result" >&2
+    fi
+    exit "$status"
+fi
+
 if [ "$#" -ne 1 ]; then
     echo "Select one file to open in All OS OpenEDR containment." >&2
     status=2

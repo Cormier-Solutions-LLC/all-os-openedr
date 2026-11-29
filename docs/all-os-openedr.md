@@ -465,6 +465,13 @@ Set `"download_python": true` in the root-owned launch policy to enable download
 
 Set `"download_graphical": true` to authorize graphical downloads for those UIDs. Use `all-os-openedr-run --graphical --download FILE` in the Wayland login. Configure its runtime libraries in `download_libraries`. An explicit deny or unavailable sandbox still blocks execution. `--graphical` and `--interactive` are separate modes. The packaged graphical mode supports native Wayland clients using shared-memory rendering. X11 applications and desktops, GPU acceleration, and desktop portals require separate qualification.
 
+For normal file manager opens in an enrolled Wayland session, choose **Open Graphically in All OS OpenEDR Containment** as the default application for the supported ELF types. Set the defaults from the enrolled user's desktop session after setting up the managed `noexec` Downloads mount and the graphical launch policy. Use the default for downloads that use the configured graphical runtime. Install `zenity` to show policy denials and backend errors in the desktop session.
+
+```sh
+gio mime application/x-executable all-os-openedr-contain-graphical-download.desktop
+gio mime application/x-pie-executable all-os-openedr-contain-graphical-download.desktop
+```
+
 On a GIO-based desktop, set the containment entry as the default for eligible file types for the enrolled account. For example, use `gio mime application/x-pie-executable all-os-openedr-contain-download.desktop` for PIE binaries. Thunar can launch a file with execute permission directly on an executable mount. For a managed Downloads directory, use a `noexec` mount together with the MIME association. On Debian 13, Thunar routed an ELF with execute permission from a `noexec` Downloads mount through containment. Apply the account IMA policy to cover direct native launches from other locations. [GIO application associations](https://manpages.debian.org/trixie/libglib2.0-bin/gio.1.en.html)
 
 For a Downloads directory on an IMA read-protected volume, add a `download_intakes` object to the managed volume launch policy. Map each enrolled UID to its relative intake directory. Keep the account in `download_uids` and configure the existing `filesystem`, `uuid`, and `applications` settings. Enable `all-os-openedr-intake.socket` after setting up the root-owned volume and the broker's existing IMA read exemption. The ordinary `--download` command and desktop action use the intake socket when the client encounters a permission error opening a file.
