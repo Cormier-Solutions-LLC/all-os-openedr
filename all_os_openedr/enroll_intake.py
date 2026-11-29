@@ -17,10 +17,10 @@ from .apparmor_policy import trusted_file
 from .containment import runtime_library_bindings
 from .download_intake import intake_mount_flags
 from .endpoint_health import broker_health, intake_health
-from .executable import read_catalog
+from .executable import read_catalog, unique_fields
 from .ima_policy import policy_rules, select_filesystem
 from .ima_probe import PROBE_DIR, check_native, prepare_probes, verify_probes
-from .launch_broker import POLICY_PATH, parse_policy, read_policy
+from .launch_broker import MAX_POLICY, POLICY_PATH, parse_policy, read_policy
 
 
 BOOT_POLICY = Path("/etc/ima/ima-policy")
@@ -174,8 +174,11 @@ def stage(account, mount, graphical, libraries, *, protect_native=False):
         raise ValueError("Install the Debian acl package before staging")
     launch_exists = os.path.lexists(POLICY_PATH)
     boot_exists = os.path.lexists(BOOT_POLICY)
-    if launch_exists and read_policy() != expected:
-        raise ValueError(f"Existing {POLICY_PATH} differs from the requested launch policy")
+    if launch_exists:
+        *current, downloads = read_policy()
+        downloads.pop("folders", None)  # The desktop scope is configured after activation.
+        if (*current, downloads) != expected:
+            raise ValueError(f"Existing {POLICY_PATH} differs from the requested launch policy")
     broker, group = broker_ids(account, create=not (launch_exists or boot_exists))
     baseline = boot_contents(identity, broker)
     boot = boot_contents(identity, broker, account.pw_uid) if protect_native else baseline
@@ -217,7 +220,7 @@ def stage(account, mount, graphical, libraries, *, protect_native=False):
 def activate(account):
     broker, group = broker_ids(account)
     published_file(POLICY_PATH, 0o640, gid=broker.pw_gid, read_group=group)
-    filesystem, volume, catalog, _, _ = read_policy()
+    filesystem, volume, catalog, _, downloads = read_policy()
     if filesystem is None or catalog != str(CATALOG) or read_catalog(CATALOG)[0] is None:
         raise ValueError("Stage a valid intake launch policy and catalog before activation")
     published_file(BOOT_POLICY, 0o600)
@@ -225,6 +228,8 @@ def activate(account):
     boot = read_contents(BOOT_POLICY, len(native_policy))
     if boot not in (boot_contents(volume, broker), native_policy):
         raise ValueError(f"Existing {BOOT_POLICY} differs from the staged account policy")
+    if str(account.pw_uid) in downloads.get("folders", {}) and boot != native_policy:
+        raise ValueError("The ordinary graphical downloads folder requires the native execution boot policy")
     if group not in os.getgrouplist(account.pw_name, account.pw_gid):
         raise ValueError("Stage the selected account's launch group membership before activation")
     report = intake_health(account.pw_name)
@@ -237,6 +242,45 @@ def activate(account):
         report["native_execution"] = native
     activate_sockets()
     print(json.dumps({**report, "broker": "ready"}))
+
+
+def desktop_downloads(account, folder):
+    home = Path(account.pw_dir).resolve(strict=True)
+    path = Path(folder)
+    if (folder != str(path) or not path.is_absolute() or path.resolve(strict=True) != path
+            or not path.is_relative_to(home) or path == home):
+        raise ValueError("Select an existing canonical directory below the enrolled account's home")
+    metadata = path.stat()
+    if not stat.S_ISDIR(metadata.st_mode) or metadata.st_uid != account.pw_uid:
+        raise ValueError("The graphical downloads directory must be owned by the enrolled account")
+
+    broker, group = broker_ids(account)
+    published_file(POLICY_PATH, 0o640, gid=broker.pw_gid, read_group=group)
+    contents = read_contents(POLICY_PATH, MAX_POLICY)
+    if len(contents) > MAX_POLICY:
+        raise ValueError("The launch policy is too large")
+    policy = json.loads(contents, object_pairs_hook=unique_fields)
+    filesystem, volume, catalog, _, downloads = parse_policy(policy)
+    uid = str(account.pw_uid)
+    if (filesystem is None or catalog != str(CATALOG) or uid not in downloads.get("intakes", {})
+            or not downloads.get("graphical") or path.is_relative_to(filesystem)):
+        raise ValueError("Stage and activate a graphical protected intake before adding an ordinary folder")
+    published_file(BOOT_POLICY, 0o600)
+    require_contents(BOOT_POLICY, boot_contents(volume, broker, account.pw_uid))
+    if check_native(account, broker)["status"] != "ready" or intake_health(account.pw_name)["status"] != "ready":
+        raise ValueError("The native and intake kernel protections must be active. Reboot and activate the enrollment")
+
+    folders = policy.setdefault("download_graphical_folders", {})
+    if uid not in folders:
+        folders[uid] = folder
+        updated = (json.dumps(policy, indent=2) + "\n").encode("utf-8")
+        if len(updated) > MAX_POLICY:
+            raise ValueError("Adding the directory would exceed the launch policy size limit")
+        published_file(POLICY_PATH, 0o640, gid=broker.pw_gid, read_group=group,
+                       contents=updated, replace_contents=contents)
+    elif folders[uid] != folder:
+        raise ValueError("The account already has a different configured graphical downloads directory")
+    print(json.dumps({"status": "ready", "desktop_downloads": folder}))
 
 
 def activate_sockets():
@@ -282,6 +326,9 @@ def main():
     staging.add_argument("--library", action="append", default=[])
     staging.add_argument("--protect-native", action="store_true", help="Require IMA signatures for user-owned native code")
     commands.add_parser("activate", help="Verify the booted kernel policy and start the launch sockets").add_argument("user")
+    desktop = commands.add_parser("desktop-downloads", help="Enable automatic graphical ELF containment in one folder")
+    desktop.add_argument("user")
+    desktop.add_argument("folder")
     args = parser.parse_args()
     try:
         if os.geteuid() != 0 or platform.machine() != "x86_64":
@@ -299,8 +346,10 @@ def main():
             account = enrolled_account(args.user)
             if args.command == "stage":
                 stage(account, args.mount, args.graphical, args.library, protect_native=args.protect_native)
-            else:
+            elif args.command == "activate":
                 activate(account)
+            else:
+                desktop_downloads(account, args.folder)
     except (KeyError, OSError, ValueError, RuntimeError, subprocess.SubprocessError) as error:
         parser.exit(1, f"all-os-openedr-enroll-intake: {error}\n")
     return 0

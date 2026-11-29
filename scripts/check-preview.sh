@@ -1054,8 +1054,10 @@ for invalid in ({"1001": "downloads/alex"}, {"1000": "../alex"}, {"1000": "/alex
         raise AssertionError("Accepted invalid intake authorization")
 from all_os_openedr.download_intake import relative_intake_path
 from all_os_openedr.launch_broker import (
-    INTAKE_NOT_ENROLLED, INTAKE_SOCKET_PATH, LAUNCH_FAILED, client_main, graphical_intake_directory,
+    INTAKE_NOT_ENROLLED, INTAKE_SOCKET_PATH, LAUNCH_FAILED, ORDINARY_GRAPHICAL_DOWNLOAD,
+    client_main, graphical_intake_directory, match_graphical_intake, read_graphical_download,
 )
+from tempfile import TemporaryDirectory
 with patch("all_os_openedr.launch_broker.read_policy", return_value=parse_policy({
     **intake_policy, "download_graphical": True,
 })), patch("all_os_openedr.launch_broker.os.getuid", return_value=999):
@@ -1088,6 +1090,44 @@ with patch("all_os_openedr.launch_broker.grp.getgrnam") as launch_group, \
         launch_group.return_value.gr_gid = 124
         assert client_main() == INTAKE_NOT_ENROLLED
         configured_directory.assert_not_called()
+for invalid in ({"1001": "/home/alex/Downloads"}, {"1000": "/"}, {"1000": "/home/alex/../Downloads"},
+                {"1000": "home/alex/Downloads"}):
+    try:
+        parse_policy({**intake_policy, "download_graphical": True, "download_graphical_folders": invalid})
+    except ValueError:
+        pass
+    else:
+        raise AssertionError("Accepted an invalid ordinary graphical downloads folder")
+with TemporaryDirectory() as temporary:
+    folder = Path(temporary) / "Downloads"
+    folder.mkdir()
+    executable = folder / "Extensionless app"
+    executable.write_bytes(Path("/usr/bin/true").read_bytes())
+    document = folder / "document.txt"
+    document.write_text("sample text\n", encoding="utf-8")
+    alias = folder / "app alias"
+    alias.symlink_to(executable)
+    selected_policy = parse_policy({**intake_policy, "download_graphical": True,
+                                    "download_graphical_folders": {"1000": str(folder)}})
+    with (patch("all_os_openedr.launch_broker.read_policy", return_value=selected_policy),
+          patch("all_os_openedr.launch_broker.os.getuid", return_value=1000),
+          patch("all_os_openedr.launch_broker.os.getegid", return_value=123),
+          patch("all_os_openedr.launch_broker.os.getgroups", return_value=[]),
+          patch("all_os_openedr.launch_broker.grp.getgrnam") as launch_group):
+        launch_group.return_value.gr_gid = 123
+        assert match_graphical_intake(str(executable), ordinary=True) == ORDINARY_GRAPHICAL_DOWNLOAD
+        assert match_graphical_intake(str(executable)) == INTAKE_NOT_ENROLLED
+        assert match_graphical_intake(str(document), ordinary=True) == INTAKE_NOT_ENROLLED
+        assert match_graphical_intake(str(alias), ordinary=True) == LAUNCH_FAILED
+        assert match_graphical_intake("/srv/execution/downloads/alex/Protected app", ordinary=True) == 0
+        assert read_graphical_download(str(executable)) == executable.read_bytes()
+        for invalid in (alias, document, folder.parent / "other"):
+            try:
+                read_graphical_download(str(invalid))
+            except (OSError, ValueError):
+                pass
+            else:
+                raise AssertionError("Accepted a changed or out-of-scope file for automatic containment")
 with patch.object(sys, "argv", ["all-os-openedr-run", "--intake-only", "--download", "/srv/Download file"]), \
         patch("all_os_openedr.launch_broker.read_local_file") as source, \
         patch("all_os_openedr.launch_broker.socket.socket") as client, \
@@ -1505,7 +1545,7 @@ fi
 sh packaging/debian/build.sh 0.1.0-ci "$work"
 package="$work/all-os-openedr_0.1.0-ci_all.deb"
 test "$(dpkg-deb --field "$package" Version)" = '0.1.0~ci'
-test "$(dpkg-deb --field "$package" Provides)" = 'all-os-openedr-graphical-intake-selector (= 1)'
+test "$(dpkg-deb --field "$package" Provides)" = 'all-os-openedr-graphical-intake-selector (= 2)'
 previous=
 for version in 0.1.0-nightly.20260101.gffffffffffff 0.1.0-nightly.20260101.r.9.gffffffffffff \
     0.1.0-nightly.20260101.r.10.g000000000000 0.1.0; do

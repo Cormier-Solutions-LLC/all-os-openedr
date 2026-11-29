@@ -3,6 +3,7 @@
 import argparse
 import array
 import codecs
+import ctypes
 import fcntl
 import grp
 import json
@@ -27,7 +28,7 @@ from .containment import (
     IMMUTABLE_SEALS, LAUNCH_FAILED, MEMFD_NOEXEC, emit, launch, launch_download, launch_event, sandbox,
     valid_runtime_libraries,
 )
-from .download_intake import clear_ambient, intake_snapshot, relative_intake_path
+from .download_intake import clear_ambient, intake_snapshot, open_beneath, relative_intake_path
 from .executable import MAX_EXECUTABLE_SIZE, file_version, read_catalog
 from .ima_policy import select_filesystem
 from .ima_probe import check_ima
@@ -48,6 +49,7 @@ DOCUMENT_LIMIT = 8 * 1024 * 1024
 DOCUMENT_LENGTH = struct.Struct("!I")
 DOWNLOAD_TIMEOUT = 15
 INTAKE_NOT_ENROLLED = 3
+ORDINARY_GRAPHICAL_DOWNLOAD = 4
 PEER = struct.Struct("=iII")
 IO_READY = {"ready_for_io": True}
 IO_OPTIONS = ("interactive", "document", "export", "graphical")
@@ -204,7 +206,8 @@ def valid_uids(uids):
 def parse_policy(value):
     base = {"schema", "catalog"}
     staged = {"filesystem", "uuid", "applications"}
-    download_settings = {"download_uids", "download_libraries", "download_python", "download_intakes", "download_graphical"}
+    download_settings = {"download_uids", "download_libraries", "download_python", "download_intakes",
+                         "download_graphical", "download_graphical_folders"}
     if (not isinstance(value, dict) or not base <= value.keys() <= base | staged | download_settings
             or type(value["schema"]) is not int or value["schema"] != 1):
         raise ValueError("Invalid launch policy schema")
@@ -241,6 +244,16 @@ def parse_policy(value):
         if not staged <= value.keys():
             raise ValueError("Download intakes require a managed execution volume")
         download_app["intakes"] = intakes
+    folders = value.get("download_graphical_folders", {})
+    if not isinstance(folders, dict) or len(folders) > 256:
+        raise ValueError("Invalid graphical download folder mapping")
+    for account, folder in folders.items():
+        if (account not in intakes or not download_app.get("graphical") or not isinstance(folder, str)
+                or "\0" in folder or not folder.startswith("/")
+                or any(part in ("", ".", "..") for part in folder.split("/")[1:])):
+            raise ValueError("A graphical download folder needs an enrolled intake UID and an absolute directory")
+    if folders:
+        download_app["folders"] = folders
     if not staged.intersection(value):
         return None, None, catalog, {}, download_app
     if not staged <= value.keys():
@@ -320,8 +333,8 @@ def probe_broker():
     return {"broker": broker, "ima": ima}
 
 
-def graphical_intake_directory(uid):
-    filesystem, _, _, _, download = read_policy()
+def graphical_intake_directory(uid, policy=None):
+    filesystem, _, _, _, download = read_policy() if policy is None else policy
     intake = download.get("intakes", {}).get(str(uid))
     if filesystem is not None and intake is not None and download.get("graphical"):
         return str(Path(filesystem) / intake)
@@ -344,7 +357,39 @@ def query_graphical_intake():
     return Path(directory)
 
 
-def match_graphical_intake(path):
+@contextmanager
+def open_graphical_download(folder, relative):
+    libc = ctypes.CDLL(None, use_errno=True)
+    root = os.open("/", os.O_PATH | os.O_DIRECTORY | os.O_CLOEXEC)
+    try:
+        directory = open_beneath(libc, root, os.fsencode(folder[1:]), same_mount=False)
+    finally:
+        os.close(root)
+    try:
+        fd = open_beneath(libc, directory, relative)
+        try:
+            if not stat.S_ISREG(os.fstat(fd).st_mode):
+                raise ValueError("The selected download must be a regular file")
+            flags = os.O_RDONLY | os.O_CLOEXEC | os.O_NONBLOCK
+            with os.fdopen(os.open(f"/proc/self/fd/{fd}", flags), "rb") as stream:
+                yield stream
+        finally:
+            os.close(fd)
+    finally:
+        os.close(directory)
+
+
+def graphical_elf(header):
+    if len(header) < 28 or header[:4] != b"\x7fELF" or header[4] not in (1, 2) or header[5] not in (1, 2):
+        return False
+    order = "little" if header[5] == 1 else "big"
+    kind = int.from_bytes(header[16:18], order)
+    entry_end = 28 if header[4] == 1 else 32
+    # A position-independent executable uses ET_DYN and has an entry point.
+    return len(header) >= entry_end and kind in (2, 3) and int.from_bytes(header[24:entry_end], order) != 0
+
+
+def match_graphical_intake(path, *, ordinary=False):
     try:
         launch_group = grp.getgrnam("openedr-launch").gr_gid
     except KeyError:
@@ -354,16 +399,51 @@ def match_graphical_intake(path):
     if launch_group not in {os.getegid(), *os.getgroups()}:
         return INTAKE_NOT_ENROLLED
     try:
-        directory = graphical_intake_directory(os.getuid())
+        uid = os.getuid()
+        if ordinary:
+            policy = read_policy()
+            directory = graphical_intake_directory(uid, policy)
+            folder = policy[-1].get("folders", {}).get(str(uid))
+        else:
+            directory = graphical_intake_directory(uid)
+            folder = None
     except (OSError, ValueError, RuntimeError):
         return LAUNCH_FAILED
-    if directory is None:
+    if directory is not None:
+        try:
+            relative_intake_path(directory, ".", path)
+        except ValueError:
+            pass
+        else:
+            return 0
+    if folder is None:
         return INTAKE_NOT_ENROLLED
     try:
-        relative_intake_path(directory, ".", path)
+        relative = relative_intake_path(folder, ".", path)
     except ValueError:
         return INTAKE_NOT_ENROLLED
-    return 0
+    try:
+        with open_graphical_download(folder, relative) as stream:
+            return ORDINARY_GRAPHICAL_DOWNLOAD if graphical_elf(stream.read(32)) else INTAKE_NOT_ENROLLED
+    except (OSError, ValueError, RuntimeError):
+        return LAUNCH_FAILED
+
+
+def read_graphical_download(path):
+    _, _, _, _, downloads = read_policy()
+    folder = downloads.get("folders", {}).get(str(os.getuid()))
+    if folder is None:
+        raise ValueError("The account has no graphical downloads folder")
+    relative = relative_intake_path(folder, ".", path)
+    with open_graphical_download(folder, relative) as stream:
+        before = os.fstat(stream.fileno())
+        if not 0 < before.st_size <= MAX_EXECUTABLE_SIZE:
+            raise ValueError("Expected an executable file within the size limit")
+        data = stream.read(before.st_size + 1)
+        if (len(data) != before.st_size or file_version(before) != file_version(os.fstat(stream.fileno()))
+                or not graphical_elf(data[:32])):
+            raise ValueError("The selected file must remain the same native executable while it is read")
+        return data
 
 
 def service(connection, *, intake_only=False):
@@ -607,6 +687,8 @@ def client_main():
     args = sys.argv[1:]
     if len(args) == 2 and args[0] == "--match-graphical-intake":
         return match_graphical_intake(args[1])
+    if len(args) == 2 and args[0] == "--match-graphical-open":
+        return match_graphical_intake(args[1], ordinary=True)
     if args == ["--query-graphical-intake"]:
         try:
             directory = query_graphical_intake()
@@ -618,7 +700,10 @@ def client_main():
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument("application", nargs="?", help="application name from the administrator's launch policy")
     parser.add_argument("--download", type=Path, help="run a selected local executable in containment")
-    parser.add_argument("--intake-only", action="store_true", help="use the protected intake for a selected download")
+    download_source = parser.add_mutually_exclusive_group()
+    download_source.add_argument("--intake-only", action="store_true", help="use the protected intake for a selected download")
+    download_source.add_argument("--ordinary-download", action="store_true",
+                                 help="require a native executable from the account's graphical downloads folder")
     display_mode = parser.add_mutually_exclusive_group()
     display_mode.add_argument("--interactive", action="store_true", help="connect standard input and plain-text output")
     display_mode.add_argument("--graphical", action="store_true", help="open a nested window in a local Wayland session")
@@ -629,6 +714,8 @@ def client_main():
         parser.error("Choose an enrolled application or use --download FILE")
     if options.intake_only and options.download is None:
         parser.error("--intake-only requires --download FILE")
+    if options.ordinary_download and (options.download is None or not options.graphical):
+        parser.error("--ordinary-download requires --graphical --download FILE")
     if options.download is not None and (options.document is not None or options.export is not None):
         parser.error("Document and export options require an enrolled application")
     if options.application is not None and not APPLICATION.fullmatch(options.application):
@@ -640,6 +727,12 @@ def client_main():
         if options.download is not None:
             if options.intake_only:
                 intake_path = str(options.download.absolute())
+            elif options.ordinary_download:
+                try:
+                    download = read_graphical_download(str(options.download.absolute()))
+                except (OSError, ValueError, RuntimeError):
+                    print("Could not read an ELF application in the configured graphical downloads folder", file=sys.stderr)
+                    return LAUNCH_FAILED
             else:
                 try:
                     download = read_local_file(options.download, MAX_EXECUTABLE_SIZE)
