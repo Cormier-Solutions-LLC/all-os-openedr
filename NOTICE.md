@@ -10,3 +10,8 @@ the downstream release build.
 
 For production interoperability, review the limits on use with third-party
 products in section 1.1(b) and the MSSP/SOC service provision in section 1.4.
+
+The separate [Nautilus source patch](packaging/debian/nautilus-intake/openedr-intake.patch)
+uses [LGPL-2.0-or-later](packaging/debian/nautilus-intake/COPYING.LIB), the license of
+the Nautilus source file it modifies. Locally built Nautilus packages retain
+Debian's Nautilus notices and are accompanied by their corresponding source.

@@ -482,6 +482,19 @@ For a Downloads directory on an IMA read-protected volume, add a `download_intak
 
 On Nautilus in a local Wayland session, install `python3-nautilus` and start a new Nautilus process to load the packaged extension. Enable `download_graphical` and keep the standard launch socket available for enrollment lookup. Right-click one local file in the account's enrolled intake directory and choose **Open in All OS OpenEDR Containment**. This action also works when IMA prevents the desktop from identifying an extensionless ELF. It uses the protected intake directly and preserves the existing MIME associations. [Nautilus menu extensions](https://gnome.pages.gitlab.gnome.org/nautilus/iface.MenuProvider.html)
 
+For normal double-click or Enter activation, Debian 13 operators can build the optional Nautilus patch from the All OS OpenEDR source archive. It targets Debian's `nautilus` source version `48.3-2`. It checks a single selected local regular file against the caller's graphical intake using the standard launch socket. Once the broker confirms the path is enrolled, Nautilus hands the file to the protected intake. A denied launch or an unavailable intake socket shows the existing graphical error. Files outside the enrolled intake follow their existing Nautilus activation rules and MIME defaults. If the enrollment lookup itself is unavailable, the underlying IMA and mount policy still enforces the existing restrictions. [Debian Nautilus source](https://sources.debian.org/src/nautilus/48.3-2/)
+
+Run these commands in a Debian 13 build environment with authenticated `deb-src` entries for trixie. Use a separate build host for managed endpoints.
+
+```sh
+sudo apt-get install build-essential dpkg-dev
+sudo apt-get build-dep nautilus=48.3-2
+mkdir nautilus-build
+sh packaging/debian/nautilus-intake/build-local.sh nautilus-build
+```
+
+The build prints the directory containing the local binaries and corresponding source. When the endpoint is on Debian Nautilus `48.3-2`, install the matching local `nautilus`, `nautilus-data` and `libnautilus-extension4` packages together using `apt install` with their paths, then restart Nautilus. The `+allosedr1` revision sorts after `48.3-2` and before Debian's `+deb13u` security revisions. Allow Debian updates normally. Restore automatic activation after a Debian update by building a patch qualified against that updated source. Keep the root-owned IMA volume and broker configuration in place while switching Nautilus packages.
+
 ```json
 {"download_uids": [1000], "download_intakes": {"1000": "downloads/alex"}}
 ```

@@ -1,0 +1,99 @@
+Description: Route enrolled local file activation to the OpenEDR intake
+Forwarded: no
+License: LGPL-2.0-or-later
+
+--- a/src/nautilus-mime-actions.c
++++ b/src/nautilus-mime-actions.c
+@@ -1931,4 +1931,83 @@
+ static void
++openedr_intake_checked (GObject      *source,
++                        GAsyncResult *result,
++                        gpointer      user_data)
++{
++    ActivateParameters *parameters = user_data;
++    GSubprocess *check = G_SUBPROCESS (source);
++    gboolean enrolled = g_subprocess_wait_check_finish (check, result, NULL);
++
++    if (g_cancellable_is_cancelled (parameters->cancellable))
++    {
++        activation_parameters_free (parameters);
++        return;
++    }
++
++    if (!enrolled)
++    {
++        activate_files (parameters);
++        return;
++    }
++
++    const char *path = g_object_get_data (source, "openedr-intake-path");
++    g_autoptr (GError) error = NULL;
++    g_autoptr (GSubprocess) launcher =
++        g_subprocess_new (G_SUBPROCESS_FLAGS_NONE, &error,
++                          "/usr/lib/all-os-openedr/all-os-openedr-desktop-download",
++                          "--graphical", "--intake-only", path, NULL);
++    if (launcher == NULL)
++    {
++        AdwAlertDialog *dialog = ADW_ALERT_DIALOG (adw_alert_dialog_new (
++            _("Could not start the All OS OpenEDR launcher"), error->message));
++        adw_alert_dialog_add_response (dialog, "close", _("_Close"));
++        adw_dialog_present (ADW_DIALOG (dialog), GTK_WIDGET (parameters->parent_window));
++    }
++
++    activation_parameters_free (parameters);
++}
++
++static gboolean
++try_openedr_intake (ActivateParameters *parameters)
++{
++    if (parameters->locations == NULL || parameters->locations->next != NULL ||
++        g_getenv ("WAYLAND_DISPLAY") == NULL)
++    {
++        return FALSE;
++    }
++
++    LaunchLocation *item = parameters->locations->data;
++    if (nautilus_file_get_file_type (item->file) != G_FILE_TYPE_REGULAR ||
++        nautilus_file_is_symbolic_link (item->file))
++    {
++        return FALSE;
++    }
++
++    g_autoptr (GFile) location = nautilus_file_get_location (item->file);
++    if (!g_file_is_native (location))
++    {
++        return FALSE;
++    }
++
++    g_autofree char *path = g_file_get_path (location);
++    if (path == NULL)
++    {
++        return FALSE;
++    }
++
++    g_autoptr (GSubprocess) check =
++        g_subprocess_new (G_SUBPROCESS_FLAGS_STDOUT_SILENCE | G_SUBPROCESS_FLAGS_STDERR_SILENCE,
++                          NULL, "/usr/bin/all-os-openedr-run", "--match-graphical-intake", path, NULL);
++    if (check == NULL)
++    {
++        return FALSE;
++    }
++
++    g_object_set_data_full (G_OBJECT (check), "openedr-intake-path", g_steal_pointer (&path), g_free);
++    g_subprocess_wait_check_async (check, parameters->cancellable, openedr_intake_checked, parameters);
++    return TRUE;
++}
++
++static void
+ activate_callback (GList    *files,
+                    gpointer  callback_data)
+ {
+@@ -1973,7 +2052,7 @@
+     {
+         activation_mount_not_mounted (parameters);
+     }
+-    else
++    else if (!try_openedr_intake (parameters))
+     {
+         activate_files (parameters);
+     }

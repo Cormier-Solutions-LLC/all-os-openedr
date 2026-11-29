@@ -1066,6 +1066,15 @@ with patch.object(sys, "argv", ["all-os-openedr-run", "--query-graphical-intake"
         redirect_stdout(StringIO()) as output:
     assert client_main() == 0
     assert json.loads(output.getvalue()) == "/srv/Download folder"
+with patch("all_os_openedr.launch_broker.query_graphical_intake", return_value=Path("/srv/Download folder")):
+    for selected, matches in (("/srv/Download folder/My app", True), ("/srv/Download folder", False),
+                              ("/srv/Download folder suffix/file", False),
+                              ("/srv/Download folder/../file", False), ("relative", False)):
+        with patch.object(sys, "argv", ["all-os-openedr-run", "--match-graphical-intake", selected]):
+            assert (client_main() == 0) == matches
+with patch.object(sys, "argv", ["all-os-openedr-run", "--match-graphical-intake", "/srv/Download folder/My app"]), \
+        patch("all_os_openedr.launch_broker.query_graphical_intake", side_effect=ConnectionError):
+    assert client_main() != 0
 with patch.object(sys, "argv", ["all-os-openedr-run", "--intake-only", "--download", "/srv/Download file"]), \
         patch("all_os_openedr.launch_broker.read_local_file") as source, \
         patch("all_os_openedr.launch_broker.socket.socket") as client, \

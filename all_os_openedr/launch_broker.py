@@ -26,7 +26,7 @@ from .containment import (
     IMMUTABLE_SEALS, LAUNCH_FAILED, MEMFD_NOEXEC, emit, launch, launch_download, launch_event, sandbox,
     valid_runtime_libraries,
 )
-from .download_intake import clear_ambient, intake_snapshot
+from .download_intake import clear_ambient, intake_snapshot, relative_intake_path
 from .executable import MAX_EXECUTABLE_SIZE, file_version, read_catalog
 from .ima_policy import select_filesystem
 from .ima_probe import check_ima
@@ -577,9 +577,16 @@ def validate_reply(reply, export_requested):
 
 
 def client_main():
-    if sys.argv[1:] == ["--query-graphical-intake"]:
+    args = sys.argv[1:]
+    match_intake = len(args) == 2 and args[0] == "--match-graphical-intake"
+    if args == ["--query-graphical-intake"] or match_intake:
         try:
             directory = query_graphical_intake()
+            if match_intake:
+                if directory is None:
+                    return LAUNCH_FAILED
+                relative_intake_path(str(directory), ".", args[1])
+                return 0
         except (OSError, ValueError, RecursionError):
             return LAUNCH_FAILED
         print(json.dumps(None if directory is None else str(directory)))
