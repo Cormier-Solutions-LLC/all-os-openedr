@@ -17,9 +17,15 @@ test "$(dpkg-parsechangelog --show-field Version)" = "$source_version"
 
 install -m 0644 "$patch_dir/openedr-intake.patch" debian/patches/
 install -m 0644 "$patch_dir/COPYING.LIB" debian/openedr-intake.COPYING.LIB
+cat > debian/openedr-intake.NOTICE <<'NOTICE'
+The All OS OpenEDR intake patch is licensed under the GNU Library General
+Public License version 2 or later. See openedr-intake.COPYING.LIB for its
+license text. The Nautilus copyright file and upstream source notices apply
+to Nautilus.
+NOTICE
 printf '\n%s\n' openedr-intake.patch >> debian/patches/series
-printf '\n%s\n' debian/openedr-intake.COPYING.LIB >> debian/nautilus.docs
-sed -i '/^Package: nautilus$/,/^Description:/s/^Depends: /Depends: all-os-openedr, /' debian/control
+printf '\n%s\n' debian/openedr-intake.COPYING.LIB debian/openedr-intake.NOTICE >> debian/nautilus.docs
+sed -i '/^Package: nautilus$/,/^Description:/s/^Depends: /Depends: all-os-openedr, all-os-openedr-graphical-intake-selector (>= 1), /' debian/control
 {
     printf 'nautilus (%s) trixie; urgency=medium\n\n' "$package_version"
     printf '  * Route enrolled local file activation to the OpenEDR intake.\n\n'

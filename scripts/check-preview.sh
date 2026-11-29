@@ -1083,7 +1083,7 @@ with patch("all_os_openedr.launch_broker.grp.getgrnam") as launch_group, \
         configured_directory.side_effect = PermissionError
         assert client_main() == LAUNCH_FAILED
         configured_directory.side_effect = FileNotFoundError
-        assert client_main() == INTAKE_NOT_ENROLLED
+        assert client_main() == LAUNCH_FAILED
         configured_directory.reset_mock()
         launch_group.return_value.gr_gid = 124
         assert client_main() == INTAKE_NOT_ENROLLED
@@ -1465,6 +1465,7 @@ fi
 sh packaging/debian/build.sh 0.1.0-ci "$work"
 package="$work/all-os-openedr_0.1.0-ci_all.deb"
 test "$(dpkg-deb --field "$package" Version)" = '0.1.0~ci'
+test "$(dpkg-deb --field "$package" Provides)" = 'all-os-openedr-graphical-intake-selector (= 1)'
 previous=
 for version in 0.1.0-nightly.20260101.gffffffffffff 0.1.0-nightly.20260101.r.9.gffffffffffff \
     0.1.0-nightly.20260101.r.10.g000000000000 0.1.0; do

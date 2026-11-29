@@ -484,7 +484,7 @@ On Nautilus in a local Wayland session, install `python3-nautilus` and start a n
 
 For normal double-click or Enter activation, Debian 13 operators can build the optional Nautilus patch from the All OS OpenEDR source archive. It targets Debian's `nautilus` source version `48.3-2`. A member of `openedr-launch` needs read access to the root-owned policy so Nautilus can scope a selected regular file to that user's intake even while the broker is down. On a policy already installed as `root:openedr-broker`, use `sudo setfacl -m g:openedr-launch:r /etc/all-os-openedr-launch.json` with the Debian `acl` package. Preserve root-only write access and retain the existing group permission for the broker.
 
-When the path matches the enrolled intake, Nautilus submits it to the protected socket and the broker revalidates the caller and file. A denied launch, an unavailable socket, or an unreadable launch policy gives a graphical error. A definite non-match uses the existing Nautilus activation rules and MIME defaults. [Debian Nautilus source](https://sources.debian.org/src/nautilus/48.3-2/)
+When the path matches the enrolled intake, Nautilus submits it to the protected socket and the broker revalidates the caller and file. A denied launch, an unavailable socket, or a missing or unreadable launch policy for a launch group member gives a graphical error. A definite non-match uses the existing Nautilus activation rules and MIME defaults. [Debian Nautilus source](https://sources.debian.org/src/nautilus/48.3-2/)
 
 Run these commands in a Debian 13 build environment with authenticated `deb-src` entries for trixie. Use a separate build host for managed endpoints.
 

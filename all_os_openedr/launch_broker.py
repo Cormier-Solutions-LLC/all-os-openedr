@@ -355,8 +355,6 @@ def match_graphical_intake(path):
         return INTAKE_NOT_ENROLLED
     try:
         directory = graphical_intake_directory(os.getuid())
-    except FileNotFoundError:
-        return INTAKE_NOT_ENROLLED
     except (OSError, ValueError, RuntimeError):
         return LAUNCH_FAILED
     if directory is None:
