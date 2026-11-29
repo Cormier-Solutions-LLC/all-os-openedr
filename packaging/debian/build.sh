@@ -90,6 +90,8 @@ install -m 0644 "$root/packaging/debian/all-os-openedr.service" \
     "$root/packaging/debian/all-os-openedr-containment-audit.service" \
     "$root/packaging/debian/all-os-openedr-launch.socket" \
     "$root/packaging/debian/all-os-openedr-launch@.service" \
+    "$root/packaging/debian/all-os-openedr-intake.socket" \
+    "$root/packaging/debian/all-os-openedr-intake@.service" \
     "$root/packaging/debian/all-os-openedr-lifecycle.service" \
     "$root/packaging/debian/all-os-openedr-file-provenance.service" \
     "$root/packaging/debian/all-os-openedr-executable.service" "$stage/usr/lib/systemd/system/"
