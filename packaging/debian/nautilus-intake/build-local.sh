@@ -4,6 +4,10 @@ set -eu
 source_version=48.3-2
 package_version=$source_version+allosedr1
 patch_dir=$(CDPATH= cd -- "$(dirname -- "$0")" && pwd)
+if [ "$#" -eq 1 ] && [ "$1" = --source-version ]; then
+    printf '%s\n' "$source_version"
+    exit 0
+fi
 if [ "$#" -ne 1 ] || [ ! -d "$1" ]; then
     printf 'Usage: sh %s EXISTING_OUTPUT_DIRECTORY\n' "$0" >&2
     exit 2
@@ -35,5 +39,5 @@ sed -i '/^Package: nautilus$/,/^Description:/s/^Depends: /Depends: all-os-opened
 mv debian/changelog.openedr debian/changelog
 
 # The build tests use temporary local fixtures and a private XDG runtime directory.
-GIO_USE_VFS=local dpkg-buildpackage -us -uc
+GIO_USE_VFS=local dpkg-buildpackage -sa -us -uc
 printf 'Local Debian packages and corresponding source are in %s\n' "$work"

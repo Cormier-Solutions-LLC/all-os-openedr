@@ -17,6 +17,14 @@ sh packaging/debian/build.sh "$version" "$output"
 sh scripts/build-arch-container.sh --target artifacts --build-arg "RELEASE_VERSION=$version" \
     --output "type=local,dest=$work/arch"
 install -m 0644 "$work/arch/all-os-openedr-$version-1-any.pkg.tar.zst" "$output/"
+nautilus="all-os-openedr-nautilus-debian13-amd64-$version.tar.gz"
+if timeout --kill-after=30s 10m sh scripts/build-nautilus-container.sh --no-cache --target artifacts \
+    --build-arg "RELEASE_VERSION=$version" --output "type=local,dest=$work/nautilus" &&
+    test -s "$work/nautilus/$nautilus"; then
+    install -m 0644 "$work/nautilus/$nautilus" "$output/"
+else
+    printf 'Debian 13 Nautilus bundle unavailable for %s\n' "$version" >&2
+fi
 git archive --format=tar.gz --prefix="all-os-openedr-${version}/" \
     --output="$output/all-os-openedr-preview-source-${version}.tar.gz" HEAD \
     LICENSE.md NOTICE.md README.md CHANGELOG.md VERSION .dockerignore all_os_openedr deploy integrations packaging scripts docs/all-os-openedr.md
