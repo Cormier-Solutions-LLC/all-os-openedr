@@ -1345,13 +1345,13 @@ with patch("all_os_openedr.endpoint_health.pwd.getpwnam", side_effect=lambda nam
         pw_uid={"tester": 1000, "openedr-broker": 999, "outside": 1001}[name])), \
         patch("all_os_openedr.endpoint_health.read_policy", return_value=(
             "/srv/execution", "uuid", None, {}, {"intakes": {"1000": "downloads"}})), \
-        patch("all_os_openedr.endpoint_health.select_filesystem", return_value=(Path("/srv/execution"), 2, "uuid")), \
+        patch("all_os_openedr.endpoint_health.select_filesystem", return_value=(Path("/srv/execution"), 2, "uuid")) as fs, \
         patch("all_os_openedr.endpoint_health.os.statvfs", return_value=SimpleNamespace(f_flag=os.ST_NOEXEC)) as mount, \
-        patch("all_os_openedr.endpoint_health.verify_probes", return_value=Path("/srv/execution/.openedr-health")), \
+        patch("all_os_openedr.endpoint_health.verify_probes", return_value=Path("/srv/execution/.openedr-health")) as probes, \
         patch("all_os_openedr.endpoint_health.observe_read") as read:
     read.side_effect = ("allowed", "denied", "allowed")
     assert intake_health("tester") == {
-        "status": "ready", "noexec": True, "account_approved_read": "allowed",
+        "status": "ready", "noexec": True, "probe_status": "checked", "account_approved_read": "allowed",
         "account_unsigned_read": "denied", "broker_unsigned_read": "allowed",
     }
     assert [call.args[1].pw_uid for call in read.call_args_list] == [1000, 1000, 999]
@@ -1362,6 +1362,12 @@ with patch("all_os_openedr.endpoint_health.pwd.getpwnam", side_effect=lambda nam
     mount.return_value.f_flag = 0
     read.side_effect = ("allowed", "denied", "allowed")
     assert intake_health("tester")["status"] == "degraded"
+    probes.side_effect = FileNotFoundError
+    missing = intake_health("tester")
+    assert missing["status"] == "degraded" and missing["probe_status"] == "probes_unavailable"
+    assert missing["account_unsigned_read"] == "not_checked"
+    fs.side_effect = ValueError
+    assert intake_health("tester")["probe_status"] == "volume_unavailable"
     try:
         intake_health("outside")
     except ValueError:

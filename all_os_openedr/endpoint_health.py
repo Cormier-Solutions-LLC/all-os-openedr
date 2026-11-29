@@ -92,23 +92,38 @@ def intake_health(username):
         raise ValueError("Select an ordinary account and a separate non-root intake broker")
     if str(account.pw_uid) not in downloads.get("intakes", {}):
         raise ValueError("Select an ordinary account enrolled in the protected intake")
-    root, device, identity = select_filesystem(filesystem, require_filesystem_root=True)
+    report = {
+        "status": "degraded",
+        "noexec": None,
+        "probe_status": "volume_unavailable",
+        "account_approved_read": "not_checked",
+        "account_unsigned_read": "not_checked",
+        "broker_unsigned_read": "not_checked",
+    }
+    try:
+        root, device, identity = select_filesystem(filesystem, require_filesystem_root=True)
+        noexec = bool(os.statvfs(root).f_flag & os.ST_NOEXEC)
+    except (OSError, ValueError, RuntimeError, subprocess.SubprocessError):
+        return report
     if str(root) != filesystem or str(identity) != volume:
-        raise ValueError("The intake volume no longer matches its policy")
+        report["probe_status"] = "volume_mismatch"
+        return report
 
-    noexec = bool(os.statvfs(root).f_flag & os.ST_NOEXEC)
-    directory = verify_probes(root, device)
+    report["noexec"] = noexec
+    try:
+        directory = verify_probes(root, device)
+    except (OSError, ValueError, RuntimeError):
+        report["probe_status"] = "probes_unavailable"
+        return report
     approved = observe_read(directory / "approved", account)
     unsigned = observe_read(directory / "unsigned", account)
     broker_unsigned = observe_read(directory / "unsigned", broker)
     ready = noexec and (approved, unsigned, broker_unsigned) == ("allowed", "denied", "allowed")
-    return {
-        "status": "ready" if ready else "degraded",
-        "noexec": noexec,
-        "account_approved_read": approved,
-        "account_unsigned_read": unsigned,
-        "broker_unsigned_read": broker_unsigned,
-    }
+    report.update(
+        status="ready" if ready else "degraded", probe_status="checked",
+        account_approved_read=approved, account_unsigned_read=unsigned, broker_unsigned_read=broker_unsigned,
+    )
+    return report
 
 
 def main():
