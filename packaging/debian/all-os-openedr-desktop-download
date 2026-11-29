@@ -1,4 +1,21 @@
 #!/bin/sh
+if [ "${1-}" = --graphical ] && [ "${2-}" = --ordinary-script ]; then
+    if [ "$#" -ne 3 ]; then
+        result='Select one script to open in All OS OpenEDR containment.'
+        status=2
+    else
+        status=0
+        result=$(/usr/bin/all-os-openedr-run --interactive --ordinary-script --download "$3" </dev/null 2>&1) || status=$?
+    fi
+    if [ -x /usr/bin/zenity ]; then
+        printf '%s\n' "$result" | /usr/bin/zenity --text-info --title='All OS OpenEDR script output' \
+            --width=600 --height=400 || :
+    else
+        printf '%s\n' "$result" >&2
+    fi
+    exit "$status"
+fi
+
 if [ "${1-}" = --graphical ]; then
     shift
     source=

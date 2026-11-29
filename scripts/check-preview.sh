@@ -1054,7 +1054,7 @@ for invalid in ({"1001": "downloads/alex"}, {"1000": "../alex"}, {"1000": "/alex
         raise AssertionError("Accepted invalid intake authorization")
 from all_os_openedr.download_intake import relative_intake_path
 from all_os_openedr.launch_broker import (
-    INTAKE_NOT_ENROLLED, INTAKE_SOCKET_PATH, LAUNCH_FAILED, ORDINARY_GRAPHICAL_DOWNLOAD,
+    INTAKE_NOT_ENROLLED, INTAKE_SOCKET_PATH, LAUNCH_FAILED, ORDINARY_DESKTOP_SCRIPT, ORDINARY_GRAPHICAL_DOWNLOAD,
     client_main, graphical_intake_directory, match_graphical_intake, read_graphical_download,
 )
 from tempfile import TemporaryDirectory
@@ -1105,6 +1105,9 @@ with TemporaryDirectory() as temporary:
     executable.write_bytes(Path("/usr/bin/true").read_bytes())
     document = folder / "document.txt"
     document.write_text("sample text\n", encoding="utf-8")
+    script = folder / "Shell download"
+    script.write_bytes(b"#!/bin/sh\nprintf 'sandboxed output\\n'\n")
+    script.chmod(0o700)
     alias = folder / "app alias"
     alias.symlink_to(executable)
     selected_policy = parse_policy({**intake_policy, "download_graphical": True,
@@ -1121,6 +1124,17 @@ with TemporaryDirectory() as temporary:
         assert match_graphical_intake(str(alias), ordinary=True) == LAUNCH_FAILED
         assert match_graphical_intake("/srv/execution/downloads/alex/Protected app", ordinary=True) == 0
         assert read_graphical_download(str(executable)) == executable.read_bytes()
+        assert match_graphical_intake(str(script), ordinary=True) == INTAKE_NOT_ENROLLED
+        assert match_graphical_intake(str(script), ordinary=True, scripts=True) == ORDINARY_DESKTOP_SCRIPT
+        assert read_graphical_download(str(script), route=ORDINARY_DESKTOP_SCRIPT) == script.read_bytes()
+        script.chmod(0o600)
+        assert match_graphical_intake(str(script), ordinary=True, scripts=True) == INTAKE_NOT_ENROLLED
+        try:
+            read_graphical_download(str(script), route=ORDINARY_DESKTOP_SCRIPT)
+        except ValueError:
+            pass
+        else:
+            raise AssertionError("Ran a script after its executable mode was removed")
         for invalid in (alias, document, folder.parent / "other"):
             try:
                 read_graphical_download(str(invalid))
@@ -1545,7 +1559,7 @@ fi
 sh packaging/debian/build.sh 0.1.0-ci "$work"
 package="$work/all-os-openedr_0.1.0-ci_all.deb"
 test "$(dpkg-deb --field "$package" Version)" = '0.1.0~ci'
-test "$(dpkg-deb --field "$package" Provides)" = 'all-os-openedr-graphical-intake-selector (= 2)'
+test "$(dpkg-deb --field "$package" Provides)" = 'all-os-openedr-graphical-intake-selector (= 3)'
 previous=
 for version in 0.1.0-nightly.20260101.gffffffffffff 0.1.0-nightly.20260101.r.9.gffffffffffff \
     0.1.0-nightly.20260101.r.10.g000000000000 0.1.0; do

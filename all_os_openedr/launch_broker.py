@@ -50,6 +50,7 @@ DOCUMENT_LENGTH = struct.Struct("!I")
 DOWNLOAD_TIMEOUT = 15
 INTAKE_NOT_ENROLLED = 3
 ORDINARY_GRAPHICAL_DOWNLOAD = 4
+ORDINARY_DESKTOP_SCRIPT = 5
 PEER = struct.Struct("=iII")
 IO_READY = {"ready_for_io": True}
 IO_OPTIONS = ("interactive", "document", "export", "graphical")
@@ -389,7 +390,15 @@ def graphical_elf(header):
     return len(header) >= entry_end and kind in (2, 3) and int.from_bytes(header[24:entry_end], order) != 0
 
 
-def match_graphical_intake(path, *, ordinary=False):
+def desktop_download_route(header, mode):
+    if header.startswith(b"#!") and mode & (stat.S_IXUSR | stat.S_IXGRP | stat.S_IXOTH):
+        return ORDINARY_DESKTOP_SCRIPT
+    if graphical_elf(header):
+        return ORDINARY_GRAPHICAL_DOWNLOAD
+    return INTAKE_NOT_ENROLLED
+
+
+def match_graphical_intake(path, *, ordinary=False, scripts=False):
     try:
         launch_group = grp.getgrnam("openedr-launch").gr_gid
     except KeyError:
@@ -424,12 +433,15 @@ def match_graphical_intake(path, *, ordinary=False):
         return INTAKE_NOT_ENROLLED
     try:
         with open_graphical_download(folder, relative) as stream:
-            return ORDINARY_GRAPHICAL_DOWNLOAD if graphical_elf(stream.read(32)) else INTAKE_NOT_ENROLLED
+            route = desktop_download_route(stream.read(32), os.fstat(stream.fileno()).st_mode)
+            if route == ORDINARY_DESKTOP_SCRIPT and not scripts:
+                return INTAKE_NOT_ENROLLED
+            return route
     except (OSError, ValueError, RuntimeError):
         return LAUNCH_FAILED
 
 
-def read_graphical_download(path):
+def read_graphical_download(path, *, route=ORDINARY_GRAPHICAL_DOWNLOAD):
     _, _, _, _, downloads = read_policy()
     folder = downloads.get("folders", {}).get(str(os.getuid()))
     if folder is None:
@@ -441,8 +453,8 @@ def read_graphical_download(path):
             raise ValueError("Expected an executable file within the size limit")
         data = stream.read(before.st_size + 1)
         if (len(data) != before.st_size or file_version(before) != file_version(os.fstat(stream.fileno()))
-                or not graphical_elf(data[:32])):
-            raise ValueError("The selected file must remain the same native executable while it is read")
+                or desktop_download_route(data[:32], before.st_mode) != route):
+            raise ValueError("The selected file must remain the same executable type while it is read")
         return data
 
 
@@ -689,6 +701,8 @@ def client_main():
         return match_graphical_intake(args[1])
     if len(args) == 2 and args[0] == "--match-graphical-open":
         return match_graphical_intake(args[1], ordinary=True)
+    if len(args) == 2 and args[0] == "--match-desktop-open":
+        return match_graphical_intake(args[1], ordinary=True, scripts=True)
     if args == ["--query-graphical-intake"]:
         try:
             directory = query_graphical_intake()
@@ -704,6 +718,8 @@ def client_main():
     download_source.add_argument("--intake-only", action="store_true", help="use the protected intake for a selected download")
     download_source.add_argument("--ordinary-download", action="store_true",
                                  help="require a native executable from the account's graphical downloads folder")
+    download_source.add_argument("--ordinary-script", action="store_true",
+                                 help="require an executable script from the account's graphical downloads folder")
     display_mode = parser.add_mutually_exclusive_group()
     display_mode.add_argument("--interactive", action="store_true", help="connect standard input and plain-text output")
     display_mode.add_argument("--graphical", action="store_true", help="open a nested window in a local Wayland session")
@@ -716,6 +732,8 @@ def client_main():
         parser.error("--intake-only requires --download FILE")
     if options.ordinary_download and (options.download is None or not options.graphical):
         parser.error("--ordinary-download requires --graphical --download FILE")
+    if options.ordinary_script and (options.download is None or not options.interactive):
+        parser.error("--ordinary-script requires --interactive --download FILE")
     if options.download is not None and (options.document is not None or options.export is not None):
         parser.error("Document and export options require an enrolled application")
     if options.application is not None and not APPLICATION.fullmatch(options.application):
@@ -727,11 +745,12 @@ def client_main():
         if options.download is not None:
             if options.intake_only:
                 intake_path = str(options.download.absolute())
-            elif options.ordinary_download:
+            elif options.ordinary_download or options.ordinary_script:
+                route = ORDINARY_DESKTOP_SCRIPT if options.ordinary_script else ORDINARY_GRAPHICAL_DOWNLOAD
                 try:
-                    download = read_graphical_download(str(options.download.absolute()))
+                    download = read_graphical_download(str(options.download.absolute()), route=route)
                 except (OSError, ValueError, RuntimeError):
-                    print("Could not read an ELF application in the configured graphical downloads folder", file=sys.stderr)
+                    print("Could not read the selected executable in the configured graphical downloads folder", file=sys.stderr)
                     return LAUNCH_FAILED
             else:
                 try:
