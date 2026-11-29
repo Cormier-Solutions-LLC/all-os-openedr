@@ -511,6 +511,18 @@ sudo all-os-openedr-health --check-native alex
 
 Check native protection locally even while the sockets or Wazuh are offline. The command places temporary probes under `/var/lib`, which needs to allow execution. The report exercises an administrator-owned executable, ordinary reading, direct execution, and an executable file mapping of an unsigned file. It also checks that the broker account can still run and map the same unsigned fixture. To open an unknown application from an ordinary Downloads folder inside containment, use `all-os-openedr-run --interactive --download ./PROGRAM` or move the application to the dedicated intake for normal Nautilus activation.
 
+#### Automatically contain ELF apps opened from Downloads
+
+Activate an enrollment staged with both `--graphical` and `--protect-native`. Install the matching patched Nautilus bundle described below, then restart Nautilus. Use an existing directory owned by the enrolled account below its home. Save a copy of `/etc/all-os-openedr-launch.json` before configuring the folder so you can restore your earlier desktop policy.
+
+```sh
+sudo all-os-openedr-enroll-intake desktop-downloads alex /home/alex/Downloads
+```
+
+The command checks native and intake kernel protection before adding the folder. From a local Nautilus Wayland session, open a single regular ELF app from the folder or a subdirectory on the same mount. The selector uses the file header and works for an extensionless executable. Nautilus sends the application to the containment broker. The broker checks the actual file bytes against its local catalog and runs eligible apps inside containment. Broker or policy errors show a launch error. Ordinary documents use their existing handlers. The dedicated read-protected intake keeps its existing path through the separate intake socket.
+
+This desktop route covers local ELF executables. The account's kernel policy also covers direct unsigned user-owned native launches. Scripts, launcher files, symlink selections, multi-file activation, and other desktop environments require separate qualification. Restore the saved launch policy before withdrawing the native execution boot policy.
+
 #### Configure a protected Downloads directory manually
 
 For a Downloads directory on an IMA read-protected volume, add a `download_intakes` object to the managed volume launch policy. Map each enrolled UID to its relative intake directory. Keep the account in `download_uids` and configure the existing `filesystem`, `uuid`, and `applications` settings. Enable `all-os-openedr-intake.socket` after setting up the root-owned volume and the broker's existing IMA read exemption. The ordinary `--download` command and desktop action use the intake socket when the client encounters a permission error opening a file.
@@ -528,7 +540,7 @@ sha256sum --check SHA256SUMS
 sudo apt install ./packages/*.deb
 ```
 
-The bundle includes corresponding Debian source and license notices. Publication omits the bundle if the build fails or Debian offers a newer Nautilus version than the one this patch targets. The `+allosedr1` revision sorts after `48.3-2` and before Debian's `+deb13u` security revisions. Allow Debian updates normally. Keep the root-owned IMA volume and broker configuration in place while switching Nautilus packages.
+The bundle includes corresponding Debian source and license notices. Publication omits the bundle if the build fails or Debian offers a newer Nautilus version than the one this patch targets. The `+allosedr2` revision adds ordinary Downloads routing and sorts before Debian's `+deb13u` security revisions. Allow Debian updates normally. Keep the root-owned IMA volume and broker configuration in place while switching Nautilus packages.
 
 To build from the All OS OpenEDR source archive, run these commands on a Debian 13 build host with authenticated `deb-src` entries for trixie.
 

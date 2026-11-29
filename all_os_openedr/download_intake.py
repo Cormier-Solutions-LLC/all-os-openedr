@@ -54,11 +54,12 @@ def relative_intake_path(filesystem, intake, requested):
     return os.fsencode(path.relative_to(filesystem))
 
 
-def open_beneath(libc, directory, path):
+def open_beneath(libc, directory, path, *, same_mount=True):
     if os.uname().machine not in {"x86_64", "aarch64"}:
         raise OSError("Unsupported architecture for the protected intake")
-    # Linux openat2, RESOLVE_BENEATH | RESOLVE_NO_SYMLINKS | RESOLVE_NO_XDEV.
-    how = OpenHow(os.O_PATH | os.O_CLOEXEC, 0, 0x08 | 0x04 | 0x01)
+    # Linux openat2, RESOLVE_BENEATH | RESOLVE_NO_SYMLINKS, optionally RESOLVE_NO_XDEV.
+    resolve = 0x08 | 0x04 | (0x01 if same_mount else 0)
+    how = OpenHow(os.O_PATH | os.O_CLOEXEC, 0, resolve)
     return check_call(libc.syscall(437, directory, ctypes.c_char_p(path), ctypes.byref(how), ctypes.sizeof(how)))
 
 

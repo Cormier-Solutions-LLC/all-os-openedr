@@ -1,4 +1,4 @@
-Description: Route enrolled local file activation to the OpenEDR intake
+Description: Route enrolled local file activation to OpenEDR containment
 Forwarded: no
 License: LGPL-2.0-or-later
 
@@ -11,7 +11,7 @@ License: LGPL-2.0-or-later
  #include <glib.h>
  #include <glib/gi18n.h>
  #include <glib/gstdio.h>
-@@ -1931,4 +1933,148 @@
+@@ -1931,4 +1933,151 @@
  static void
 +show_openedr_intake_error (ActivateParameters *parameters,
 +                           const char         *message)
@@ -31,6 +31,7 @@ License: LGPL-2.0-or-later
 +    GSubprocess *check = G_SUBPROCESS (source);
 +    g_autoptr (GError) error = NULL;
 +    gboolean enrolled = g_subprocess_wait_check_finish (check, result, &error);
++    gboolean ordinary_download = g_error_matches (error, G_SPAWN_EXIT_ERROR, 4);
 +
 +    if (g_cancellable_is_cancelled (parameters->cancellable))
 +    {
@@ -38,7 +39,7 @@ License: LGPL-2.0-or-later
 +        return;
 +    }
 +
-+    if (!enrolled)
++    if (!enrolled && !ordinary_download)
 +    {
 +        /* The selector reserves exit 3 for a definite non-match. */
 +        if (g_error_matches (error, G_SPAWN_EXIT_ERROR, 3))
@@ -53,10 +54,12 @@ License: LGPL-2.0-or-later
 +    }
 +
 +    const char *path = g_object_get_data (source, "openedr-intake-path");
++    g_clear_error (&error);
 +    g_autoptr (GSubprocess) launcher =
 +        g_subprocess_new (G_SUBPROCESS_FLAGS_NONE, &error,
 +                          "/usr/lib/all-os-openedr/all-os-openedr-desktop-download",
-+                          "--graphical", "--intake-only", path, NULL);
++                          "--graphical", ordinary_download ? "--ordinary-download" : "--intake-only",
++                          path, NULL);
 +    if (launcher == NULL)
 +    {
 +        show_openedr_intake_error (parameters, error->message);
@@ -137,7 +140,7 @@ License: LGPL-2.0-or-later
 +    g_autoptr (GError) error = NULL;
 +    g_autoptr (GSubprocess) check =
 +        g_subprocess_new (G_SUBPROCESS_FLAGS_STDOUT_SILENCE | G_SUBPROCESS_FLAGS_STDERR_SILENCE,
-+                          &error, "/usr/bin/all-os-openedr-run", "--match-graphical-intake", path, NULL);
++                          &error, "/usr/bin/all-os-openedr-run", "--match-graphical-open", path, NULL);
 +    if (check == NULL)
 +    {
 +        /* The selector normally checks the group before inspecting policy. */
@@ -160,7 +163,7 @@ License: LGPL-2.0-or-later
  activate_callback (GList    *files,
                     gpointer  callback_data)
  {
-@@ -1973,7 +2119,7 @@
+@@ -1973,7 +2122,7 @@
      {
          activation_mount_not_mounted (parameters);
      }

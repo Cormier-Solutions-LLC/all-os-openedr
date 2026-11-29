@@ -1,15 +1,14 @@
 #!/bin/sh
 if [ "${1-}" = --graphical ]; then
     shift
-    intake=
-    if [ "${1-}" = --intake-only ]; then
-        intake=$1
-        shift
-    fi
+    source=
+    case ${1-} in
+        --intake-only|--ordinary-download) source=$1; shift ;;
+    esac
     if [ "$#" -ne 1 ]; then
         result='Select one file to open in All OS OpenEDR containment.'
         status=2
-    elif result=$(/usr/bin/all-os-openedr-run --graphical ${intake:+"$intake"} --download "$1" 2>&1); then
+    elif result=$(/usr/bin/all-os-openedr-run --graphical ${source:+"$source"} --download "$1" 2>&1); then
         exit 0
     else
         status=$?
