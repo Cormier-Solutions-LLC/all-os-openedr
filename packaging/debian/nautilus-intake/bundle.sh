@@ -53,7 +53,7 @@ for package in nautilus nautilus-data libnautilus-extension4; do
     stage "$deb" "$work/packages"
 done
 dpkg-deb -f "$build/nautilus_${revision}_amd64.deb" Depends |
-    grep -Fq 'all-os-openedr-graphical-intake-selector (>= 3)'
+    grep -Fq 'all-os-openedr-graphical-intake-selector (>= 4)'
 
 install -m 0644 "$work/verified-source/debian/copyright" "$work/licenses/Nautilus-copyright"
 install -m 0644 "$work/verified-source/debian/openedr-intake.NOTICE" "$work/licenses/OpenEDR-patch-NOTICE"
