@@ -577,6 +577,14 @@ def validate_reply(reply, export_requested):
 
 
 def client_main():
+    if sys.argv[1:] == ["--query-graphical-intake"]:
+        try:
+            directory = query_graphical_intake()
+        except (OSError, ValueError, RecursionError):
+            return LAUNCH_FAILED
+        print(json.dumps(None if directory is None else str(directory)))
+        return 0
+
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument("application", nargs="?", help="application name from the administrator's launch policy")
     parser.add_argument("--download", type=Path, help="run a selected local executable in containment")

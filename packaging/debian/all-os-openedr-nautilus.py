@@ -1,22 +1,14 @@
 """Open a selected local file through the enrolled graphical intake."""
 
+import json
 import os
-import sys
 import time
 from pathlib import Path
-from threading import Thread
 
 import gi
 
 gi.require_version("Nautilus", "4.0")
 from gi.repository import Gio, GLib, GObject, Nautilus
-
-
-sys.path.insert(0, "/usr/lib/all-os-openedr")
-try:
-    from all_os_openedr.launch_broker import query_graphical_intake
-finally:
-    sys.path.pop(0)
 
 
 class OpenEDRIntakeMenu(GObject.GObject, Nautilus.MenuProvider):
@@ -29,16 +21,30 @@ class OpenEDRIntakeMenu(GObject.GObject, Nautilus.MenuProvider):
             self.refresh_directory()
 
     def refresh_directory(self):
-        if not self.refresh_pending and time.monotonic() >= self.refresh_after:
-            self.refresh_pending = True
-            Thread(target=self.lookup_directory, daemon=True).start()
-
-    def lookup_directory(self):
+        if self.refresh_pending or time.monotonic() < self.refresh_after:
+            return
         try:
-            directory = query_graphical_intake()
-        except (OSError, ValueError, RecursionError):
-            directory = None
-        GLib.idle_add(self.update_directory, directory)
+            query = Gio.Subprocess.new(
+                ["/usr/bin/all-os-openedr-run", "--query-graphical-intake"],
+                Gio.SubprocessFlags.STDOUT_PIPE | Gio.SubprocessFlags.STDERR_SILENCE,
+            )
+        except GLib.Error:
+            self.update_directory(None)
+            return
+        self.refresh_pending = True
+        query.communicate_utf8_async(None, None, self.lookup_completed)
+
+    def lookup_completed(self, query, result):
+        directory = None
+        try:
+            _, stdout, _ = query.communicate_utf8_finish(result)
+            if query.get_successful():
+                path = json.loads(stdout)
+                if isinstance(path, str) and Path(path).is_absolute():
+                    directory = Path(path)
+        except (GLib.Error, ValueError, RecursionError):
+            pass
+        self.update_directory(directory)
 
     def update_directory(self, directory):
         self.refresh_pending = False
@@ -46,7 +52,6 @@ class OpenEDRIntakeMenu(GObject.GObject, Nautilus.MenuProvider):
         if self.directory != directory:
             self.directory = directory
             self.emit_items_updated_signal()
-        return GLib.SOURCE_REMOVE
 
     def get_file_items(self, files):
         if len(files) != 1 or not os.environ.get("WAYLAND_DISPLAY"):
