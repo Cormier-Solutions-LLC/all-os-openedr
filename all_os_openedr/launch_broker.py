@@ -255,10 +255,11 @@ def parse_policy(value):
     if not isinstance(applications, dict):
         raise ValueError("Invalid launch policy applications")
     required = {"program", "uids", "arguments"}
+    boolean_options = (*IO_OPTIONS, "python", "contain_only")
     for name, app in applications.items():
         if (not APPLICATION.fullmatch(name) or not isinstance(app, dict)
-                or not required <= app.keys() <= required.union(IO_OPTIONS, {"libraries", "python"})
-                or any(type(app.get(key, False)) is not bool for key in (*IO_OPTIONS, "python"))):
+                or not required <= app.keys() <= required.union(boolean_options, {"libraries"})
+                or any(type(app.get(key, False)) is not bool for key in boolean_options)):
             raise ValueError("Invalid application policy")
         if not valid_runtime_libraries(app.get("libraries", [])):
             raise ValueError("Invalid application runtime libraries")
@@ -384,6 +385,7 @@ def service(connection, *, intake_only=False):
     )
     if not download:
         options.execution_volume = filesystem, volume
+        options.contain_only = app.get("contain_only", False)
         options.program = Path(filesystem) / app["program"]
     exported = None
     with ExitStack() as stack:

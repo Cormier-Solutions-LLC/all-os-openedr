@@ -372,6 +372,8 @@ ExecStart=/usr/bin/all-os-openedr-launch --catalog /etc/all-os-openedr-executabl
 
 The launcher checks the mount, UUID, and opened file's device before it runs the program. A trusted file must also have the matching approval from `all-os-openedr-ima approve`. Native execution uses the original file descriptor, so the kernel still appraises that file. Unknown files run from a sealed copy in the isolated environment. The UUID is included in the launch decision. To withdraw native trust, stop the service, revoke the IMA approval, then update the catalog and restart the service. The catalog and the kernel approval are separate inputs.
 
+Add `--contain-only` before the program path when a managed service must run inside containment on every launch. Use the enrolled ext4 filesystem's mount root for `MOUNT`. The program and its parent directories must be administrator-controlled. To stage a program on a `noexec` mount, make it executable by its root owner. Even an approved digest runs inside the sandbox with this option. The mount's native execution restriction stays in force.
+
 After each deployment or boot-policy change, verify on the endpoint that a benign unsigned file on the volume is denied when launched directly and runs in isolation through the managed service. Verify that the enrolled service blocks execution when the volume is unavailable or replaced. This option validates the volume and its local approval attribute. The boot-time IMA policy supplies the direct-execution enforcement.
 
 #### Protect interpreter reads on the enrolled volume
@@ -413,6 +415,8 @@ Apply the policy at boot with the volume enrolled as described above. Keep the s
 ```
 
 Enable the listener with `sudo systemctl enable --now all-os-openedr-launch.socket`. After signing in again to pick up group membership, the authorized user can run `all-os-openedr-run my-app`. Local Unix credentials identify the caller. The policy identifies authorized UIDs, paths relative to the enrolled volume, and fixed arguments. The client prints the decision and audit ID and returns the contained program's exit status. Each allowed launch uses the sandbox, including for a catalog-trusted program. Keep the broker UID reserved for this service and update the policy before removing or reassigning a caller UID.
+
+Set `contain_only` to `true` on an enrolled application to allow staging it on a managed `noexec` volume. Use the filesystem's mount root in the policy. The broker reads and measures the staged file from that volume and runs a sealed copy under the existing isolation controls.
 
 Set `interactive` to `true` for applications that need line-oriented input and output. The user can type input with `all-os-openedr-run --interactive my-app` or select a readable input file with `all-os-openedr-run --interactive my-app < document.txt`. The sandbox sees anonymous pipes. Its filesystem, network, devices, and process namespace use the same isolation policy. Standard output and error are combined as plain UTF-8 text, with terminal controls replaced and a 256 KiB output limit. The launch decision and audit ID go to standard error. Use this mode for line-oriented commands that finish within 30 seconds. Ctrl+C, disconnecting the client, and exceeding its output limit end the session. The default launch keeps input and output disconnected.
 
