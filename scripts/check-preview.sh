@@ -1575,6 +1575,7 @@ import stat
 import subprocess
 import tempfile
 from pathlib import Path
+from types import SimpleNamespace
 from unittest.mock import call, patch
 
 from all_os_openedr import enroll_intake as enrollment
@@ -1606,6 +1607,29 @@ with (patch.object(enrollment.subprocess, "run", side_effect=states),
         raise AssertionError("failed socket enable appeared successful")
     assert run.call_args_list == [call(enrollment.SYSTEMCTL, action, intake)
                                   for action in ("start", "enable", "stop", "disable")]
+
+account = SimpleNamespace(pw_name="alex", pw_uid=1000, pw_gid=1000)
+broker = SimpleNamespace(pw_uid=900, pw_gid=900)
+volume = "30c11f3f-3966-4df6-aa4b-053e47ccd02a"
+baseline = enrollment.boot_contents(volume, broker)
+native = enrollment.boot_contents(volume, broker, account.pw_uid)
+assert native.startswith(baseline) and b"euid=1000 fowner>0 appraise_type=imasig" in native
+with (patch.object(enrollment, "broker_ids", return_value=(broker, 901)),
+      patch.object(enrollment, "published_file"),
+      patch.object(enrollment, "read_policy", return_value=("/srv/intake", volume, str(enrollment.CATALOG), {}, {})),
+      patch.object(enrollment, "read_catalog", return_value=("catalog", {})),
+      patch.object(enrollment, "read_contents", return_value=native),
+      patch.object(enrollment.os, "getgrouplist", return_value=[901]),
+      patch.object(enrollment, "intake_health", return_value={"status": "ready"}),
+      patch.object(enrollment, "check_native", return_value={"status": "degraded"}),
+      patch.object(enrollment, "activate_sockets") as sockets):
+    try:
+        enrollment.activate(account)
+    except ValueError as error:
+        assert "Native execution protection is degraded" in str(error)
+    else:
+        raise AssertionError("activation succeeded without the staged native protection")
+    sockets.assert_not_called()
 PY
 for unit in all-os-openedr-health.service all-os-openedr-health.timer all-os-openedr-removable-storage.service \
     all-os-openedr-removable-copies.service all-os-openedr-tcp.service all-os-openedr-dns.service; do

@@ -19,7 +19,7 @@ from .download_intake import intake_mount_flags
 from .endpoint_health import broker_health, intake_health
 from .executable import read_catalog
 from .ima_policy import policy_rules, select_filesystem
-from .ima_probe import PROBE_DIR, prepare_probes, verify_probes
+from .ima_probe import PROBE_DIR, check_native, prepare_probes, verify_probes
 from .launch_broker import POLICY_PATH, parse_policy, read_policy
 
 
@@ -81,22 +81,30 @@ def broker_ids(account, *, create=False):
     return broker, group.gr_gid
 
 
-def published_file(path, mode, *, gid=0, contents=None, read_group=None):
-    """Create a missing file and validate it without replacing existing content."""
+def published_file(path, mode, *, gid=0, contents=None, read_group=None, replace_contents=None):
+    """Publish a managed file, replacing only explicitly verified previous bytes."""
     trusted_file(path.parent)
     if contents is not None:
-        with tempfile.NamedTemporaryFile(dir=path.parent) as temporary:
-            temporary.write(contents)
-            temporary.flush()
-            os.fchown(temporary.fileno(), 0, gid)
-            os.fchmod(temporary.fileno(), mode)
-            if read_group is not None:
-                run("/usr/bin/setfacl", "-m", f"g:{read_group}:r--", "--", temporary.name)
-            os.fsync(temporary.fileno())
-            try:
-                os.link(temporary.name, path, follow_symlinks=False)
-            except FileExistsError:
-                require_contents(path, contents)
+        temporary = tempfile.NamedTemporaryFile(dir=path.parent, delete=False)
+        try:
+            with temporary:
+                temporary.write(contents)
+                temporary.flush()
+                os.fchown(temporary.fileno(), 0, gid)
+                os.fchmod(temporary.fileno(), mode)
+                if read_group is not None:
+                    run("/usr/bin/setfacl", "-m", f"g:{read_group}:r--", "--", temporary.name)
+                os.fsync(temporary.fileno())
+            if replace_contents is not None:
+                require_contents(path, replace_contents)
+                os.replace(temporary.name, path)
+            else:
+                try:
+                    os.link(temporary.name, path, follow_symlinks=False)
+                except FileExistsError:
+                    require_contents(path, contents)
+        finally:
+            Path(temporary.name).unlink(missing_ok=True)
     info = path.lstat()
     if (not stat.S_ISREG(info.st_mode) or info.st_nlink != 1 or (info.st_uid, info.st_gid) != (0, gid)
             or stat.S_IMODE(info.st_mode) != mode):
@@ -110,11 +118,17 @@ def published_file(path, mode, *, gid=0, contents=None, read_group=None):
         raise ValueError(f"Unexpected ACL on {path}")
 
 
-def require_contents(path, expected):
+def read_contents(path, limit):
     flags = os.O_RDONLY | os.O_NOFOLLOW | os.O_CLOEXEC | os.O_NONBLOCK
     with os.fdopen(os.open(path, flags), "rb") as stream:
-        if not stat.S_ISREG(os.fstat(stream.fileno()).st_mode) or stream.read(len(expected) + 1) != expected:
-            raise ValueError(f"Existing {path} differs from the requested policy")
+        if not stat.S_ISREG(os.fstat(stream.fileno()).st_mode):
+            raise ValueError(f"Expected a regular file at {path}")
+        return stream.read(limit + 1)
+
+
+def require_contents(path, expected):
+    if read_contents(path, len(expected)) != expected:
+        raise ValueError(f"Existing {path} differs from the requested policy")
 
 
 def directory(path, uid, gid, mode):
@@ -136,11 +150,12 @@ def directory(path, uid, gid, mode):
         raise ValueError(f"Unexpected ownership or permissions on {path}")
 
 
-def boot_contents(identity, broker):
-    return ("\n".join(policy_rules(identity, broker.pw_uid)) + "\n").encode("ascii")
+def boot_contents(identity, broker, native_uid=None):
+    rules = policy_rules(identity, broker.pw_uid, appraise_uids=() if native_uid is None else (native_uid,))
+    return ("\n".join(rules) + "\n").encode("ascii")
 
 
-def stage(account, mount, graphical, libraries):
+def stage(account, mount, graphical, libraries, *, protect_native=False):
     root, device, identity = select_filesystem(mount, require_filesystem_root=True)
     if not os.statvfs(root).f_flag & os.ST_NOEXEC:
         raise ValueError("Mount the dedicated intake volume with noexec before staging")
@@ -162,10 +177,16 @@ def stage(account, mount, graphical, libraries):
     if launch_exists and read_policy() != expected:
         raise ValueError(f"Existing {POLICY_PATH} differs from the requested launch policy")
     broker, group = broker_ids(account, create=not (launch_exists or boot_exists))
-    boot = boot_contents(identity, broker)
+    baseline = boot_contents(identity, broker)
+    boot = boot_contents(identity, broker, account.pw_uid) if protect_native else baseline
+    replace_boot = None
     if boot_exists:
-        require_contents(BOOT_POLICY, boot)
         published_file(BOOT_POLICY, 0o600)
+        current = read_contents(BOOT_POLICY, len(boot))
+        if current != boot:
+            if not (protect_native and launch_exists and current == baseline):
+                raise ValueError(f"Existing {BOOT_POLICY} differs from the requested policy")
+            replace_boot = baseline
     if launch_exists:
         published_file(POLICY_PATH, 0o640, gid=broker.pw_gid, read_group=group)
     directory(BOOT_POLICY.parent, 0, 0, 0o755)
@@ -185,9 +206,12 @@ def stage(account, mount, graphical, libraries):
                        contents=(json.dumps(policy, indent=2) + "\n").encode("utf-8"))
     if group not in os.getgrouplist(account.pw_name, account.pw_gid):
         run("/usr/sbin/usermod", "-aG", LAUNCH_GROUP, "--", account.pw_name)
-    if not boot_exists:
-        published_file(BOOT_POLICY, 0o600, contents=boot)
-    print(json.dumps({"status": "staged", "directory": str(root / intake), "boot_policy": str(BOOT_POLICY)}))
+    if not boot_exists or replace_boot is not None:
+        published_file(BOOT_POLICY, 0o600, contents=boot, replace_contents=replace_boot)
+    report = {"status": "staged", "directory": str(root / intake), "boot_policy": str(BOOT_POLICY)}
+    if protect_native:
+        report["native_execution"] = "staged"
+    print(json.dumps(report))
 
 
 def activate(account):
@@ -197,12 +221,20 @@ def activate(account):
     if filesystem is None or catalog != str(CATALOG) or read_catalog(CATALOG)[0] is None:
         raise ValueError("Stage a valid intake launch policy and catalog before activation")
     published_file(BOOT_POLICY, 0o600)
-    require_contents(BOOT_POLICY, boot_contents(volume, broker))
+    native_policy = boot_contents(volume, broker, account.pw_uid)
+    boot = read_contents(BOOT_POLICY, len(native_policy))
+    if boot not in (boot_contents(volume, broker), native_policy):
+        raise ValueError(f"Existing {BOOT_POLICY} differs from the staged account policy")
     if group not in os.getgrouplist(account.pw_name, account.pw_gid):
         raise ValueError("Stage the selected account's launch group membership before activation")
     report = intake_health(account.pw_name)
     if report["status"] != "ready":
         raise ValueError(f"Intake protection is degraded. Check the boot policy and reboot: {json.dumps(report)}")
+    if boot == native_policy:
+        native = check_native(account, broker)
+        if native["status"] != "ready":
+            raise ValueError(f"Native execution protection is degraded. Check the boot policy and reboot: {json.dumps(native)}")
+        report["native_execution"] = native
     activate_sockets()
     print(json.dumps({**report, "broker": "ready"}))
 
@@ -248,6 +280,7 @@ def main():
     staging.add_argument("mount")
     staging.add_argument("--graphical", action="store_true")
     staging.add_argument("--library", action="append", default=[])
+    staging.add_argument("--protect-native", action="store_true", help="Require IMA signatures for user-owned native code")
     commands.add_parser("activate", help="Verify the booted kernel policy and start the launch sockets").add_argument("user")
     args = parser.parse_args()
     try:
@@ -265,7 +298,7 @@ def main():
             fcntl.flock(lock.fileno(), fcntl.LOCK_EX | fcntl.LOCK_NB)
             account = enrolled_account(args.user)
             if args.command == "stage":
-                stage(account, args.mount, args.graphical, args.library)
+                stage(account, args.mount, args.graphical, args.library, protect_native=args.protect_native)
             else:
                 activate(account)
     except (KeyError, OSError, ValueError, RuntimeError, subprocess.SubprocessError) as error:

@@ -498,6 +498,19 @@ Staging prints the new private directory `intake-UID` on the volume. The command
 
 The command is for one account and a dedicated intake. It accepts the same staging arguments on a retry and preserves existing verdicts. Keep existing site-wide IMA policy or a multi-user broker configuration under operator control and use the manual procedures below. To withdraw the intake, stop and disable both launch sockets. Restore the previous IMA policy or remove the enrollment's `/etc/ima/ima-policy`, then reboot. Keep the volume, local catalog, and launch policy for inspection or reuse. Direct use of the intake through Nautilus requires the matching package described below. For another location, apply the separate account IMA policy as appropriate.
 
+#### Block unsigned native launches outside the intake
+
+Add `--protect-native` when staging an account to require IMA signatures for user-owned native code. Survey existing user-installed applications and file-backed executable mappings before turning this on. Administrator-owned tools and ordinary file reads outside the intake retain their normal behavior. The dedicated intake policy continues to govern files saved inside the intake. See the [kernel policy scope](#require-integrity-approval-for-native-code-owned-by-ordinary-users) for interpreter and mapping boundaries.
+
+On an existing endpoint enrolled by this command, repeat `stage` with the same user, mount, graphical settings, and libraries, and add `--protect-native`. The command upgrades the matching enrollment boot policy and preserves the catalog. Keep a copy of `/etc/ima/ima-policy` before staging so you can restore the prior behavior and reboot if needed. Site-managed boot policies require a separate operator review. Activation checks both sets of rules after reboot and reports the native probe results in `native_execution`.
+
+```sh
+sudo all-os-openedr-enroll-intake activate alex
+sudo all-os-openedr-health --check-native alex
+```
+
+Check native protection locally even while the sockets or Wazuh are offline. The command places temporary probes under `/var/lib`, which needs to allow execution. The report exercises an administrator-owned executable, ordinary reading, direct execution, and an executable file mapping of an unsigned file. It also checks that the broker account can still run and map the same unsigned fixture. To open an unknown application from an ordinary Downloads folder inside containment, use `all-os-openedr-run --interactive --download ./PROGRAM` or move the application to the dedicated intake for normal Nautilus activation.
+
 #### Configure a protected Downloads directory manually
 
 For a Downloads directory on an IMA read-protected volume, add a `download_intakes` object to the managed volume launch policy. Map each enrolled UID to its relative intake directory. Keep the account in `download_uids` and configure the existing `filesystem`, `uuid`, and `applications` settings. Enable `all-os-openedr-intake.socket` after setting up the root-owned volume and the broker's existing IMA read exemption. The ordinary `--download` command and desktop action use the intake socket when the client encounters a permission error opening a file.
