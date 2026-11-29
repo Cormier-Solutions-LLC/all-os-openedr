@@ -496,7 +496,9 @@ sudo all-os-openedr-health --check-intake alex
 
 Staging prints the new private directory `intake-UID` on the volume. The command also prepares the locked broker account, adds the selected account to `openedr-launch`, creates a local verdict catalog and fixed canaries, and writes the boot policy. Activation tests kernel reads and a contained broker process before enabling both launch sockets at future boots. Sign in again after staging to pick up the account's launch group. Save applications to the intake after activation succeeds. Wazuh can be offline throughout this procedure.
 
-The command is for one account and a dedicated intake. It accepts the same staging arguments on a retry and preserves existing verdicts. Keep existing site-wide IMA policy or a multi-user broker configuration under operator control and use the manual procedures below. To withdraw the intake, stop and disable both launch sockets. Restore the previous IMA policy or remove the enrollment's `/etc/ima/ima-policy`, then reboot. Keep the volume, local catalog, and launch policy for inspection or reuse. Direct use of the intake through Nautilus requires the matching package described below. For another location, apply the separate account IMA policy as appropriate.
+Use `--additional-user sam` on `stage` to enroll another local account. Repeat the option for each additional account. Each user gets a separate private intake on the same volume. Keep every existing enrolled account in the list when extending a managed enrollment. Repeat the same mount, graphical options, and libraries, and keep `--protect-native` if it was already set. Staging preserves the catalog, existing intake files, and ordinary Downloads settings. Reboot and run `activate` with any enrolled account. Activation checks every enrolled intake and any staged native protection before reporting readiness.
+
+Keep existing site-managed IMA and broker policies under operator control and use the manual procedures below. To withdraw the enrollment, stop and disable both launch sockets. Restore the previous IMA policy or remove the enrollment's `/etc/ima/ima-policy`, then reboot. Keep the volume, local catalog, and launch policy for inspection or reuse. Direct use of the intake through Nautilus requires the matching package described below. For another location, apply the separate account IMA policy as appropriate.
 
 #### Block unsigned native launches outside the intake
 
@@ -529,7 +531,7 @@ In the matching `+allosedr4` Nautilus bundle, OpenEDR checks each eligible file 
 
 Use the same enrolled folder and the matching Nautilus bundle. A local file with a shebang and execute permission opens through the broker. Dash and Bash use the existing sandboxed runtime. Scripts without execute permission use their existing document handlers. Nautilus displays the script filename, bounded plain-text output, and the broker's decision after the script finishes. For a script that expects input, use the interactive terminal action. The broker denies unsupported shebang interpreters. [Debian interpreter scripts](https://manpages.debian.org/trixie/manpages-dev/execve.2.en.html#Interpreter_scripts)
 
-An administrator can grant the single enrolled download account the existing isolated Debian Python 3.13 runtime. This grant also applies to that account's explicit broker download requests.
+An administrator can grant an enrolled account the isolated Debian Python 3.13 runtime. The grant applies to that account's ordinary Downloads launches and explicit broker download requests. Each other account needs its own grant. Manual policies can list granted UIDs in `download_python_uids`. Older policies using `download_python: true` keep their existing grants when an enrollment expands, and new accounts start without a grant.
 
 ```sh
 sudo all-os-openedr-enroll-intake desktop-downloads alex /home/alex/Downloads --allow-python

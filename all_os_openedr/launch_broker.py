@@ -207,7 +207,7 @@ def valid_uids(uids):
 def parse_policy(value):
     base = {"schema", "catalog"}
     staged = {"filesystem", "uuid", "applications"}
-    download_settings = {"download_uids", "download_libraries", "download_python", "download_intakes",
+    download_settings = {"download_uids", "download_libraries", "download_python", "download_python_uids", "download_intakes",
                          "download_graphical", "download_graphical_folders"}
     if (not isinstance(value, dict) or not base <= value.keys() <= base | staged | download_settings
             or type(value["schema"]) is not int or value["schema"] != 1):
@@ -228,6 +228,12 @@ def parse_policy(value):
         "uids": download_uids, "interactive": True, "arguments": (),
         "libraries": download_libraries, "python": download_python,
     }
+    if "download_python_uids" in value:
+        python_uids = value["download_python_uids"]
+        if ("download_python" in value or not valid_uids(python_uids)
+                or len(set(python_uids)) != len(python_uids) or not set(python_uids) <= set(download_uids)):
+            raise ValueError("Python requires a list of enrolled download UIDs or the legacy global permission")
+        download_app["python_uids"] = python_uids
     if "download_graphical" in value:
         if type(value["download_graphical"]) is not bool:
             raise ValueError("Invalid download graphical permission")
@@ -530,7 +536,8 @@ def service(connection, *, intake_only=False):
             block(f"{key}_not_allowed")
             return
     options = SimpleNamespace(
-        catalog=catalog, arguments=app["arguments"], timeout=LAUNCH_TIMEOUT, allow_python=app.get("python", False),
+        catalog=catalog, arguments=app["arguments"], timeout=LAUNCH_TIMEOUT,
+        allow_python=app.get("python", False) or uid in app.get("python_uids", ()),
     )
     if not download:
         options.execution_volume = filesystem, volume

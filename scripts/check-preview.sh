@@ -1041,6 +1041,16 @@ library = "/usr/lib/x86_64-linux-gnu/libjq.so.1"
 assert parse_policy({**download_policy, "download_libraries": [library], "download_python": True})[-1] == {
     **empty_download, "uids": [1000], "libraries": [library], "python": True,
 }
+python_policy = {**download_policy, "download_uids": [1000, 1001], "download_python_uids": [1000]}
+assert parse_policy(python_policy)[-1]["python_uids"] == [1000]
+for override in ({"download_python": True}, {"download_python_uids": [1002]},
+                 {"download_python_uids": [1000, 1000]}, {"download_python_uids": [True]}):
+    try:
+        parse_policy({**python_policy, **override})
+    except ValueError:
+        pass
+    else:
+        raise AssertionError("Accepted invalid per-account Python permission")
 assert parse_policy({**download_policy, "download_graphical": True})[-1]["graphical"] is True
 intake_policy = {**policy, "download_uids": [1000], "download_intakes": {"1000": "downloads/alex"}}
 assert parse_policy(intake_policy)[-1]["intakes"] == {"1000": "downloads/alex"}
@@ -1699,27 +1709,32 @@ with (patch.object(enrollment.subprocess, "run", side_effect=states),
                                   for action in ("start", "enable", "stop", "disable")]
 
 account = SimpleNamespace(pw_name="alex", pw_uid=1000, pw_gid=1000)
+second = SimpleNamespace(pw_name="sam", pw_uid=1001, pw_gid=1001)
 broker = SimpleNamespace(pw_uid=900, pw_gid=900)
 volume = "30c11f3f-3966-4df6-aa4b-053e47ccd02a"
 baseline = enrollment.boot_contents(volume, broker)
-native = enrollment.boot_contents(volume, broker, account.pw_uid)
+native = enrollment.boot_contents(volume, broker, (account.pw_uid, second.pw_uid))
 assert native.startswith(baseline) and b"euid=1000 fowner>0 appraise_type=imasig" in native
+assert b"euid=1001 fowner>0 appraise_type=imasig" in native
+downloads = {"intakes": {"1000": "intake-1000", "1001": "intake-1001"}}
 with (patch.object(enrollment, "broker_ids", return_value=(broker, 901)),
+      patch.object(enrollment, "accounts_for_uids", return_value=[account, second]),
       patch.object(enrollment, "published_file"),
-      patch.object(enrollment, "read_policy", return_value=("/srv/intake", volume, str(enrollment.CATALOG), {}, {})),
+      patch.object(enrollment, "read_policy", return_value=("/srv/intake", volume, str(enrollment.CATALOG), {}, downloads)),
       patch.object(enrollment, "read_catalog", return_value=("catalog", {})),
       patch.object(enrollment, "read_contents", return_value=native),
       patch.object(enrollment.os, "getgrouplist", return_value=[901]),
       patch.object(enrollment, "intake_health", return_value={"status": "ready"}),
-      patch.object(enrollment, "check_native", return_value={"status": "degraded"}),
+      patch.object(enrollment, "check_native", side_effect=[{"status": "ready"}, {"status": "degraded"}]) as check,
       patch.object(enrollment, "activate_sockets") as sockets):
     try:
         enrollment.activate(account)
     except ValueError as error:
-        assert "Native execution protection is degraded" in str(error)
+        assert "Native execution protection for sam is degraded" in str(error)
     else:
         raise AssertionError("activation succeeded without the staged native protection")
     sockets.assert_not_called()
+    assert check.call_args_list == [call(account, broker), call(second, broker)]
 PY
 for unit in all-os-openedr-health.service all-os-openedr-health.timer all-os-openedr-removable-storage.service \
     all-os-openedr-removable-copies.service all-os-openedr-tcp.service all-os-openedr-dns.service; do
