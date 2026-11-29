@@ -13,7 +13,7 @@ from datetime import datetime, timezone
 
 from .download_intake import intake_mount_flags
 from .ima_policy import select_filesystem
-from .ima_probe import IMA_RESULTS, observe_read, prepare_probes, verify_probes
+from .ima_probe import IMA_RESULTS, check_native, observe_read, prepare_probes, verify_probes
 from .launch_broker import HEALTH_RESULTS, PEER, SOCKET_PATH, read_policy, receive_message, send_message
 
 
@@ -142,6 +142,7 @@ def main():
     action = parser.add_mutually_exclusive_group()
     action.add_argument("--prepare-ima", metavar="MOUNT", help="Install the fixed IMA canaries on this execution volume")
     action.add_argument("--check-intake", metavar="USER", help="Test noexec and the kernel read policy for an enrolled user")
+    action.add_argument("--check-native", metavar="USER", help="Test kernel native execution and executable mapping protection")
     action.add_argument("--record", action="store_true", help="Append the sample to the systemd-managed health log")
     args = parser.parse_args()
     if os.geteuid() != 0:
@@ -155,6 +156,13 @@ def main():
     if args.check_intake is not None:
         try:
             report = intake_health(args.check_intake)
+        except (KeyError, OSError, ValueError, RuntimeError, subprocess.SubprocessError) as error:
+            parser.error(str(error))
+        print(json.dumps(report, separators=(",", ":")))
+        return int(report["status"] != "ready")
+    if args.check_native is not None:
+        try:
+            report = check_native(pwd.getpwnam(args.check_native), pwd.getpwnam("openedr-broker"))
         except (KeyError, OSError, ValueError, RuntimeError, subprocess.SubprocessError) as error:
             parser.error(str(error))
         print(json.dumps(report, separators=(",", ":")))
