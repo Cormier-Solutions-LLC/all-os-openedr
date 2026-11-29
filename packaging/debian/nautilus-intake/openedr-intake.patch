@@ -4,7 +4,7 @@ License: LGPL-2.0-or-later
 
 --- a/src/nautilus-mime-actions.c
 +++ b/src/nautilus-mime-actions.c
-@@ -1931,4 +1931,106 @@
+@@ -1931,4 +1931,102 @@
  static void
 +show_openedr_intake_error (ActivateParameters *parameters,
 +                           const char         *message)
@@ -92,10 +92,6 @@ License: LGPL-2.0-or-later
 +                          &error, "/usr/bin/all-os-openedr-run", "--match-graphical-intake", path, NULL);
 +    if (check == NULL)
 +    {
-+        if (g_error_matches (error, G_SPAWN_ERROR, G_SPAWN_ERROR_NOENT))
-+        {
-+            return FALSE;
-+        }
 +
 +        show_openedr_intake_error (parameters, error->message);
 +        activation_parameters_free (parameters);
@@ -111,7 +107,7 @@ License: LGPL-2.0-or-later
  activate_callback (GList    *files,
                     gpointer  callback_data)
  {
-@@ -1973,7 +2075,7 @@
+@@ -1973,7 +2071,7 @@
      {
          activation_mount_not_mounted (parameters);
      }

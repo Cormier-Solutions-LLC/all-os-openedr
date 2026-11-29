@@ -495,7 +495,7 @@ mkdir nautilus-build
 sh packaging/debian/nautilus-intake/build-local.sh nautilus-build
 ```
 
-The build prints the directory containing the local binaries and corresponding source. When the endpoint is on Debian Nautilus `48.3-2`, install the matching local `nautilus`, `nautilus-data` and `libnautilus-extension4` packages together using `apt install` with their paths, then restart Nautilus. The `+allosedr1` revision sorts after `48.3-2` and before Debian's `+deb13u` security revisions. Allow Debian updates normally. Restore automatic activation after a Debian update by building a patch qualified against that updated source. Keep the root-owned IMA volume and broker configuration in place while switching Nautilus packages.
+The build prints the directory containing the local binaries and corresponding source. On a Debian endpoint with Nautilus `48.3-2`, first install the All OS OpenEDR package from the same release as the patch. Install the matching local `nautilus`, `nautilus-data` and `libnautilus-extension4` packages together using `apt install` with their paths, then restart Nautilus. The `+allosedr1` revision sorts after `48.3-2` and before Debian's `+deb13u` security revisions. Allow Debian updates normally. Restore automatic activation after a Debian update by building a patch qualified against that updated source. Keep the root-owned IMA volume and broker configuration in place while switching Nautilus packages.
 
 ```json
 {"download_uids": [1000], "download_intakes": {"1000": "downloads/alex"}}

@@ -19,6 +19,7 @@ install -m 0644 "$patch_dir/openedr-intake.patch" debian/patches/
 install -m 0644 "$patch_dir/COPYING.LIB" debian/openedr-intake.COPYING.LIB
 printf '\n%s\n' openedr-intake.patch >> debian/patches/series
 printf '\n%s\n' debian/openedr-intake.COPYING.LIB >> debian/nautilus.docs
+sed -i '/^Package: nautilus$/,/^Description:/s/^Depends: /Depends: all-os-openedr, /' debian/control
 {
     printf 'nautilus (%s) trixie; urgency=medium\n\n' "$package_version"
     printf '  * Route enrolled local file activation to the OpenEDR intake.\n\n'
