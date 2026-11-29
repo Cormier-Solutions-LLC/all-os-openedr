@@ -62,6 +62,23 @@ def open_beneath(libc, directory, path):
     return check_call(libc.syscall(437, directory, ctypes.c_char_p(path), ctypes.byref(how), ctypes.sizeof(how)))
 
 
+def intake_mount_flags(root, device, intake):
+    directory = os.open(root, os.O_PATH | os.O_DIRECTORY | os.O_NOFOLLOW | os.O_CLOEXEC)
+    try:
+        if os.fstat(directory).st_dev != device:
+            raise ValueError("The intake mount was replaced")
+        libc = ctypes.CDLL(None, use_errno=True)
+        descriptor = open_beneath(libc, directory, os.fsencode(intake))
+        try:
+            if not stat.S_ISDIR(os.fstat(descriptor).st_mode):
+                raise ValueError("The enrolled intake must be a directory")
+            return os.fstatvfs(descriptor).f_flag
+        finally:
+            os.close(descriptor)
+    finally:
+        os.close(directory)
+
+
 @contextmanager
 def intake_source(filesystem, volume, intake, requested, uid):
     relative = relative_intake_path(filesystem, intake, requested)

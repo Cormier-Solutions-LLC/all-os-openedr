@@ -38,7 +38,7 @@ from all_os_openedr.apparmor_policy import policy_path, profile_name, render_pro
 from all_os_openedr.audit_rules import config_target, executable, login_uid, render_config_rules, render_rules
 from all_os_openedr.containment import IMMUTABLE_SEALS, LAUNCH_FAILED, has_volume_approval, launch, namespace_status, run_backend, sandbox_identity, script_runtime
 from all_os_openedr.dns_observations import DNSTrace, dns_name
-from all_os_openedr.endpoint_health import broker_health, forwarder_health, sample
+from all_os_openedr.endpoint_health import broker_health, forwarder_health, intake_health, sample
 from all_os_openedr.executable import ExecutableOpen, MAX_EXECUTABLE_SIZE, inspect_descriptor, parse_catalog, read_catalog
 from all_os_openedr.executable_policy import policy_event, update_catalog
 from all_os_openedr.file_provenance import DFID_NAME, FID, INFO_HEADER, METADATA, NEW_DFID_NAME, OLD_DFID_NAME, ON_DIRECTORY, OVERFLOW, RENAME, FileProvenance, decode_events, mounted_filesystem_uuid
@@ -1341,6 +1341,46 @@ with patch("all_os_openedr.endpoint_health.broker_health", return_value=("ready"
     degraded = sample()
     assert degraded["openedr_health_status"] == "degraded" and degraded["openedr_health_ima"] == "enforcing"
     assert sample()["openedr_health_status"] == "ready"
+with patch("all_os_openedr.endpoint_health.pwd.getpwnam", side_effect=lambda name: SimpleNamespace(
+        pw_uid={"tester": 1000, "openedr-broker": 999, "outside": 1001}[name])) as users, \
+        patch("all_os_openedr.endpoint_health.read_policy", return_value=(
+            "/srv/execution", "uuid", None, {}, {"intakes": {"1000": "downloads"}})), \
+        patch("all_os_openedr.endpoint_health.select_filesystem", return_value=(Path("/srv/execution"), 2, "uuid")) as fs, \
+        patch("all_os_openedr.endpoint_health.intake_mount_flags", return_value=os.ST_NOEXEC) as mount, \
+        patch("all_os_openedr.endpoint_health.verify_probes", return_value=Path("/srv/execution/.openedr-health")) as probes, \
+        patch("all_os_openedr.endpoint_health.observe_read") as read:
+    read.side_effect = ("allowed", "denied", "allowed")
+    assert intake_health("tester") == {
+        "status": "ready", "noexec": True, "probe_status": "checked", "account_approved_read": "allowed",
+        "account_unsigned_read": "denied", "broker_unsigned_read": "allowed",
+    }
+    assert [call.args[1].pw_uid for call in read.call_args_list] == [1000, 1000, 999]
+    read.side_effect = ("allowed", "allowed", "allowed")
+    assert intake_health("tester")["status"] == "degraded"
+    read.side_effect = ("allowed", "denied", "denied")
+    assert intake_health("tester")["status"] == "degraded"
+    mount.assert_called_with(Path("/srv/execution"), 2, "downloads")
+    mount.return_value = 0
+    read.side_effect = ("allowed", "denied", "allowed")
+    assert intake_health("tester")["status"] == "degraded"
+    probes.side_effect = FileNotFoundError
+    missing = intake_health("tester")
+    assert missing["status"] == "degraded" and missing["probe_status"] == "probes_unavailable"
+    assert missing["account_unsigned_read"] == "not_checked"
+    mount.side_effect = OSError
+    assert intake_health("tester")["probe_status"] == "intake_unavailable"
+    mount.side_effect = None
+    users.side_effect = (SimpleNamespace(pw_uid=1000), KeyError("openedr-broker"))
+    assert intake_health("tester")["probe_status"] == "broker_unavailable"
+    fs.side_effect = ValueError
+    users.side_effect = (SimpleNamespace(pw_uid=1000), SimpleNamespace(pw_uid=1001))
+    assert intake_health("tester")["probe_status"] == "volume_unavailable"
+    try:
+        intake_health("outside")
+    except ValueError:
+        pass
+    else:
+        raise AssertionError("Intake health accepted an unenrolled account")
 containment = ElementTree.parse(integration / "containment-localfile.xml")
 assert containment.findtext("location") == "/var/log/all-os-openedr-containment/launches.jsonl"
 assert containment.findtext("log_format") == "json"

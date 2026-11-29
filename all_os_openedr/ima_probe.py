@@ -19,6 +19,20 @@ IMA_RESULTS = frozenset({
     "enforcing", "not_enforced", "approved_probe_failed", "probes_unavailable", "probe_failed",
     "execution_volume_unavailable", "execution_volume_unconfigured", "unknown",
 })
+READ_PROBE = """
+import errno
+import os
+import sys
+
+try:
+    fd = os.open(sys.argv[1], os.O_RDONLY | os.O_NONBLOCK | os.O_NOFOLLOW | os.O_CLOEXEC)
+    with os.fdopen(fd, 'rb') as stream:
+        expected = bytes.fromhex(sys.argv[2])
+        status = 0 if stream.read(len(expected) + 1) == expected else 2
+except OSError as error:
+    status = 1 if error.errno == errno.EACCES else 2
+raise SystemExit(status)
+"""
 
 
 @contextmanager
@@ -70,13 +84,34 @@ def prepare_probes(path):
                 raise ValueError("The unsigned IMA probe has an approval")
 
 
-def check_ima(root, device):
+def verify_probes(root, device, *, plain_permissions=False):
     directory = root / PROBE_DIR
+    for name, expected in (("approved", IMA_SHA256_PREFIX + PROBE_DIGEST), ("unsigned", None)):
+        with open_probe(root, device, directory / name) as (descriptor, _):
+            if approval_attribute(descriptor) != expected:
+                raise ValueError("The IMA probe approval does not match its expected state")
+            if plain_permissions and "system.posix_acl_access" in os.listxattr(descriptor):
+                raise ValueError("Read probes must use their fixed Unix permissions without ACLs")
+    return directory
+
+
+def observe_read(path, account):
     try:
-        for name, expected in (("approved", IMA_SHA256_PREFIX + PROBE_DIGEST), ("unsigned", None)):
-            with open_probe(root, device, directory / name) as (descriptor, _):
-                if approval_attribute(descriptor) != expected:
-                    return "probes_unavailable"
+        result = subprocess.run(
+            ["/usr/bin/python3", "-IB", "-c", READ_PROBE, path, PROBE_BYTES.hex()],
+            user=account.pw_uid, group=account.pw_gid,
+            extra_groups=os.getgrouplist(account.pw_name, account.pw_gid),
+            stdin=subprocess.DEVNULL, stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL,
+            env={"PATH": "/usr/bin"}, timeout=3, check=False,
+        )
+    except (OSError, subprocess.SubprocessError):
+        return "probe_failed"
+    return {0: "allowed", 1: "denied"}.get(result.returncode, "probe_failed")
+
+
+def check_ima(root, device):
+    try:
+        directory = verify_probes(root, device)
     except (OSError, ValueError, RuntimeError):
         return "probes_unavailable"
     arguments = {
