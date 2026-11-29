@@ -318,6 +318,33 @@ def probe_broker():
     return {"broker": broker, "ima": ima}
 
 
+def graphical_intake_directory(uid):
+    try:
+        filesystem, _, _, _, download = read_policy()
+    except (OSError, ValueError, RuntimeError):
+        return None
+    intake = download.get("intakes", {}).get(str(uid))
+    if filesystem is not None and intake is not None and download.get("graphical") and uid != os.getuid():
+        return str(Path(filesystem) / intake)
+    return None
+
+
+def query_graphical_intake():
+    with socket.socket(socket.AF_UNIX, socket.SOCK_STREAM) as connection:
+        connection.settimeout(1)
+        connection.connect(SOCKET_PATH)
+        connection.sendall(b'{"graphical_intake":true}\n')
+        reply = receive_message(connection, 1)
+    if not isinstance(reply, dict) or reply.keys() != {"directory"}:
+        raise ValueError("Invalid graphical intake reply")
+    directory = reply["directory"]
+    if directory is None:
+        return None
+    if not isinstance(directory, str) or not Path(directory).is_absolute():
+        raise ValueError("Invalid graphical intake path")
+    return Path(directory)
+
+
 def service(connection, *, intake_only=False):
     _, uid, _ = PEER.unpack(connection.getsockopt(socket.SOL_SOCKET, socket.SO_PEERCRED, PEER.size))
     event = launch_event()
@@ -345,6 +372,9 @@ def service(connection, *, intake_only=False):
             block("request_not_authorized")
         else:
             send_message(connection, probe_broker())
+        return
+    if not intake_only and request.keys() == {"graphical_intake"} and request["graphical_intake"] is True:
+        send_message(connection, {"directory": graphical_intake_directory(uid)})
         return
     download = "download" in request
     intake_path = request.get("intake_path")
@@ -550,6 +580,7 @@ def client_main():
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument("application", nargs="?", help="application name from the administrator's launch policy")
     parser.add_argument("--download", type=Path, help="run a selected local executable in containment")
+    parser.add_argument("--intake-only", action="store_true", help="use the protected intake for a selected download")
     display_mode = parser.add_mutually_exclusive_group()
     display_mode.add_argument("--interactive", action="store_true", help="connect standard input and plain-text output")
     display_mode.add_argument("--graphical", action="store_true", help="open a nested window in a local Wayland session")
@@ -558,6 +589,8 @@ def client_main():
     options = parser.parse_args()
     if (options.application is None) == (options.download is None):
         parser.error("Choose an enrolled application or use --download FILE")
+    if options.intake_only and options.download is None:
+        parser.error("--intake-only requires --download FILE")
     if options.download is not None and (options.document is not None or options.export is not None):
         parser.error("Document and export options require an enrolled application")
     if options.application is not None and not APPLICATION.fullmatch(options.application):
@@ -567,13 +600,16 @@ def client_main():
         download = None
         intake_path = None
         if options.download is not None:
-            try:
-                download = read_local_file(options.download, MAX_EXECUTABLE_SIZE)
-            except PermissionError:
+            if options.intake_only:
                 intake_path = str(options.download.absolute())
-            except (OSError, ValueError):
-                print("Could not read a regular program up to 32 MiB", file=sys.stderr)
-                return LAUNCH_FAILED
+            else:
+                try:
+                    download = read_local_file(options.download, MAX_EXECUTABLE_SIZE)
+                except PermissionError:
+                    intake_path = str(options.download.absolute())
+                except (OSError, ValueError):
+                    print("Could not read a regular program up to 32 MiB", file=sys.stderr)
+                    return LAUNCH_FAILED
         if options.document is not None:
             try:
                 document = read_local_file(options.document, DOCUMENT_LIMIT)

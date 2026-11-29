@@ -480,6 +480,8 @@ On a GIO-based desktop, set the containment entry as the default for eligible fi
 
 For a Downloads directory on an IMA read-protected volume, add a `download_intakes` object to the managed volume launch policy. Map each enrolled UID to its relative intake directory. Keep the account in `download_uids` and configure the existing `filesystem`, `uuid`, and `applications` settings. Enable `all-os-openedr-intake.socket` after setting up the root-owned volume and the broker's existing IMA read exemption. The ordinary `--download` command and desktop action use the intake socket when the client encounters a permission error opening a file.
 
+On Nautilus in a local Wayland session, install `python3-nautilus` and start a new Nautilus process to load the packaged extension. Enable `download_graphical` and keep the standard launch socket available for enrollment lookup. Right-click one local file in the account's enrolled intake directory and choose **Open in All OS OpenEDR Containment**. This action also works when IMA prevents the desktop from identifying an extensionless ELF. It uses the protected intake directly and preserves the existing MIME associations. [Nautilus menu extensions](https://gnome.pages.gitlab.gnome.org/nautilus/iface.MenuProvider.html)
+
 ```json
 {"download_uids": [1000], "download_intakes": {"1000": "downloads/alex"}}
 ```

@@ -1053,6 +1053,26 @@ for invalid in ({"1001": "downloads/alex"}, {"1000": "../alex"}, {"1000": "/alex
     else:
         raise AssertionError("Accepted invalid intake authorization")
 from all_os_openedr.download_intake import relative_intake_path
+from all_os_openedr.launch_broker import INTAKE_SOCKET_PATH, client_main, graphical_intake_directory
+with patch("all_os_openedr.launch_broker.read_policy", return_value=parse_policy({
+    **intake_policy, "download_graphical": True,
+})), patch("all_os_openedr.launch_broker.os.getuid", return_value=999):
+    assert graphical_intake_directory(1000) == "/srv/execution/downloads/alex"
+    assert graphical_intake_directory(1001) is None
+with patch("all_os_openedr.launch_broker.read_policy", return_value=parse_policy(intake_policy)):
+    assert graphical_intake_directory(1000) is None
+with patch.object(sys, "argv", ["all-os-openedr-run", "--intake-only", "--download", "/srv/Download file"]), \
+        patch("all_os_openedr.launch_broker.read_local_file") as source, \
+        patch("all_os_openedr.launch_broker.socket.socket") as client, \
+        patch("all_os_openedr.launch_broker.send_message") as send, \
+        patch("all_os_openedr.launch_broker.receive_message", return_value={
+            "decision": "isolated", "reason": "catalog_unknown", "event_id": "a" * 32, "exit_code": 0,
+        }), redirect_stdout(StringIO()):
+    assert client_main() == 0
+    source.assert_not_called()
+    connection = client.return_value.__enter__.return_value
+    connection.connect.assert_called_once_with(INTAKE_SOCKET_PATH)
+    send.assert_called_once_with(connection, {"download": True, "intake_path": "/srv/Download file"})
 assert relative_intake_path("/srv/execution", "downloads/alex", "/srv/execution/downloads/alex/example") == b"downloads/alex/example"
 for request_path in ("/etc/example", "/srv/execution/downloads/alexander/example",
                      "/srv/execution/downloads/alex/../example", "/srv/execution/downloads/alex"):
@@ -1450,6 +1470,7 @@ graphical_desktop="$work/package/usr/share/applications/all-os-openedr-contain-g
 grep -Fxq 'Exec=/usr/lib/all-os-openedr/all-os-openedr-desktop-download --graphical %f' "$graphical_desktop"
 grep -Fxq 'Terminal=false' "$graphical_desktop"
 grep -Fxq 'MimeType=application/x-executable;application/x-pie-executable;' "$graphical_desktop"
+test -f "$work/package/usr/share/nautilus-python/extensions/all-os-openedr-nautilus.py"
 test -x "$work/package/usr/lib/all-os-openedr/all-os-openedr-desktop-download"
 test -x "$work/package/usr/lib/all-os-openedr/all-os-openedr-launch-broker"
 test -x "$work/package/usr/lib/all-os-openedr/all-os-openedr-containment-audit"
