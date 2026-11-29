@@ -16,7 +16,9 @@ cd nautilus-48.3
 test "$(dpkg-parsechangelog --show-field Version)" = "$source_version"
 
 install -m 0644 "$patch_dir/openedr-intake.patch" debian/patches/
+install -m 0644 "$patch_dir/COPYING.LIB" debian/openedr-intake.COPYING.LIB
 printf '\n%s\n' openedr-intake.patch >> debian/patches/series
+printf '\n%s\n' debian/openedr-intake.COPYING.LIB >> debian/nautilus.docs
 {
     printf 'nautilus (%s) trixie; urgency=medium\n\n' "$package_version"
     printf '  * Route enrolled local file activation to the OpenEDR intake.\n\n'
