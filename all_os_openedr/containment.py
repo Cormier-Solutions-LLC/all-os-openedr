@@ -313,7 +313,7 @@ def sandbox(snapshot, arguments, timeout, script, on_created, *, streams=None, d
             # Bubblewrap preserves standard input across exec. The application gets
             # only this connected Wayland stream, with no display or session mounts.
             try:
-                descriptor, cancelled = session.enter_context(connect_display(*display, cancelled=cancelled))
+                descriptor, cancelled = session.enter_context(connect_display(display, cancelled))
             except (OSError, ValueError):
                 return LAUNCH_FAILED, "graphical_display_unavailable", None
             streams = (descriptor, subprocess.DEVNULL)

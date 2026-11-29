@@ -30,7 +30,7 @@ from .download_intake import clear_ambient, intake_snapshot
 from .executable import MAX_EXECUTABLE_SIZE, file_version, read_catalog
 from .ima_policy import select_filesystem
 from .ima_probe import check_ima
-from .nested_display import COOKIE_SIZE, XAUTH_LIMIT, display_number, xauthority_cookie
+from .nested_display import connect_host_display, validate_host_display
 from .sandbox_audit import start_audit_session
 
 
@@ -162,17 +162,26 @@ def save_export(connection, path, size):
 
 
 @contextmanager
-def receive_pipes(connection):
+def receive_descriptors(connection, tag, count):
     descriptors = array.array("i")
-    space = socket.CMSG_SPACE(2 * descriptors.itemsize)
+    space = socket.CMSG_SPACE(count * descriptors.itemsize)
     connection.settimeout(3)
     data, ancillary, flags, _ = connection.recvmsg(1, space, socket.MSG_CMSG_CLOEXEC)
     try:
         for level, kind, value in ancillary:
             if (level, kind) == (socket.SOL_SOCKET, socket.SCM_RIGHTS):
                 descriptors.frombytes(value[:len(value) - len(value) % descriptors.itemsize])
-        if data != b"I" or flags & socket.MSG_CTRUNC or len(ancillary) != 1 or len(descriptors) != 2:
-            raise ValueError("Expected a pair of anonymous pipes")
+        if data != tag or flags & socket.MSG_CTRUNC or len(ancillary) != 1 or len(descriptors) != count:
+            raise ValueError("Invalid launch descriptors")
+        yield tuple(descriptors)
+    finally:
+        for fd in descriptors:
+            os.close(fd)
+
+
+@contextmanager
+def receive_pipes(connection):
+    with receive_descriptors(connection, b"I", 2) as descriptors:
         identities = []
         for fd, mode in zip(descriptors, (os.O_RDONLY, os.O_WRONLY), strict=True):
             info = os.fstat(fd)
@@ -183,10 +192,7 @@ def receive_pipes(connection):
             identities.append((info.st_dev, info.st_ino))
         if identities[0] == identities[1]:
             raise ValueError("Expected separate input and output pipes")
-        yield tuple(descriptors)
-    finally:
-        for fd in descriptors:
-            os.close(fd)
+        yield descriptors
 
 
 def valid_uids(uids):
@@ -350,16 +356,10 @@ def service(connection, *, intake_only=False):
     else:
         valid = (request.keys() <= {"application", *IO_OPTIONS} and isinstance(name, str)
                  and APPLICATION.fullmatch(name))
-    if (not valid or any(request.get(key, True) is not True for key in ("interactive", "document", "export"))
+    if (not valid or any(request.get(key, True) is not True for key in IO_OPTIONS)
             or {"interactive", "graphical"} <= request.keys()):
         block("invalid_request")
         return
-    if "graphical" in request:
-        try:
-            display_number(request["graphical"])
-        except ValueError:
-            block("invalid_request")
-            return
     try:
         filesystem, volume, catalog, applications, download_app = read_policy()
     except (OSError, ValueError, RuntimeError):
@@ -432,8 +432,9 @@ def service(connection, *, intake_only=False):
                 return
         if "graphical" in requested:
             try:
-                cookie = b"".join(receive_chunks(connection, COOKIE_SIZE, time.monotonic() + 3))
-                launch_io["display"] = request["graphical"], cookie
+                fd, = stack.enter_context(receive_descriptors(connection, b"W", 1))
+                validate_host_display(fd, uid)
+                launch_io["display"] = fd
             except (OSError, ValueError):
                 block("invalid_graphical_display")
                 return
@@ -549,7 +550,7 @@ def client_main():
     parser.add_argument("--download", type=Path, help="run a selected local executable in containment")
     display_mode = parser.add_mutually_exclusive_group()
     display_mode.add_argument("--interactive", action="store_true", help="connect standard input and plain-text output")
-    display_mode.add_argument("--graphical", action="store_true", help="open a nested Wayland window in a local X11 session")
+    display_mode.add_argument("--graphical", action="store_true", help="open a nested window in a local Wayland session")
     parser.add_argument("--document", type=Path, help="provide a read-only copy of a selected local file")
     parser.add_argument("--export", type=Path, help="save a successful export as a new local file")
     options = parser.parse_args()
@@ -586,12 +587,7 @@ def client_main():
             if options.interactive:
                 request["interactive"] = True
             if options.graphical:
-                request["graphical"] = os.environ.get("DISPLAY", "")
-                try:
-                    number = display_number(request["graphical"])
-                except ValueError as exc:
-                    print(str(exc), file=sys.stderr)
-                    return LAUNCH_FAILED
+                request["graphical"] = True
             if document is not None:
                 request["document"] = True
             if options.export is not None:
@@ -605,12 +601,13 @@ def client_main():
                     send_snapshot(connection, document, 3)
                 if options.graphical:
                     try:
-                        authority = Path(os.environ.get("XAUTHORITY") or Path.home() / ".Xauthority")
-                        cookie = xauthority_cookie(read_local_file(authority, XAUTH_LIMIT), number)
                         connection.settimeout(3)
-                        connection.sendall(cookie)
+                        with connect_host_display() as fd:
+                            descriptors = array.array("i", (fd,))
+                            if connection.sendmsg([b"W"], [(socket.SOL_SOCKET, socket.SCM_RIGHTS, descriptors)]) != 1:
+                                raise OSError("Could not send host display connection")
                     except (OSError, ValueError):
-                        print("Could not read X11 authorization for the local display", file=sys.stderr)
+                        print("Could not connect to the local Wayland session display", file=sys.stderr)
                         return LAUNCH_FAILED
                 if options.interactive and not exchange_pipes(connection):
                     print("Contained application exceeded the 256 KiB output limit", file=sys.stderr)
