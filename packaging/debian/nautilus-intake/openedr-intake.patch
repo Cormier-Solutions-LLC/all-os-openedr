@@ -33,7 +33,13 @@ License: LGPL-2.0-or-later
  } LaunchLocation;
 
  typedef struct
-@@ -69,6 +80,7 @@
+@@ -64,11 +75,13 @@
+
+ typedef struct
+ {
++    grefcount ref_count;
+     NautilusWindowSlot *slot;
+     gpointer window;
      GtkWindow *parent_window;
      GCancellable *cancellable;
      GList *locations;
@@ -41,7 +47,7 @@ License: LGPL-2.0-or-later
      GList *mountables;
      GList *start_mountables;
      GList *not_mounted;
-@@ -433,7 +445,7 @@
+@@ -433,7 +446,7 @@
  launch_location_from_file (NautilusFile *file)
  {
      LaunchLocation *location;
@@ -50,10 +56,50 @@ License: LGPL-2.0-or-later
      location->file = nautilus_file_ref (file);
      location->uri = nautilus_file_get_uri (file);
 
-@@ -1562,6 +1574,107 @@
+@@ -987,8 +1000,13 @@
  }
 
  static void
+-activation_parameters_free (ActivateParameters *parameters)
+-{
++activation_parameters_unref (ActivateParameters *parameters)
++{
++    if (!g_ref_count_dec (&parameters->ref_count))
++    {
++        return;
++    }
++
+     if (parameters->timed_wait_active)
+     {
+         eel_timed_wait_stop (cancel_activate_callback, parameters);
+@@ -1032,7 +1050,7 @@
+     {
+         nautilus_file_list_cancel_call_when_ready (parameters->files_handle);
+         parameters->files_handle = NULL;
+-        activation_parameters_free (parameters);
++        activation_parameters_unref (parameters);
+     }
+ }
+
+@@ -1099,7 +1117,7 @@
+     }
+     else
+     {
+-        activation_parameters_free (parameters);
++        activation_parameters_unref (parameters);
+     }
+ }
+
+@@ -1557,7 +1575,110 @@
+     }
+     else
+     {
+-        activation_parameters_free (activation_params);
++        activation_parameters_unref (activation_params);
++    }
++}
++
++static void
 +show_openedr_intake_error (GtkWindow  *parent_window,
 +                           const char *message)
 +{
@@ -65,8 +111,7 @@ License: LGPL-2.0-or-later
 +
 +typedef struct
 +{
-+    GWeakRef parent;
-+    gboolean had_parent;
++    ActivateParameters *parameters;
 +    char *display_name;
 +} OpenedrScriptResult;
 +
@@ -76,12 +121,13 @@ License: LGPL-2.0-or-later
 +                         gpointer      user_data)
 +{
 +    OpenedrScriptResult *script = user_data;
-+    g_autoptr (GtkWindow) parent = g_weak_ref_get (&script->parent);
++    ActivateParameters *parameters = script->parameters;
++    GtkWindow *parent = parameters->parent_window;
 +    g_autofree char *output = NULL;
 +    gboolean received = g_subprocess_communicate_utf8_finish (G_SUBPROCESS (source), result,
 +                                                               &output, NULL, NULL);
 +
-+    if (parent != NULL || !script->had_parent)
++    if (!g_cancellable_is_cancelled (parameters->cancellable))
 +    {
 +        if (received && g_subprocess_get_successful (G_SUBPROCESS (source)))
 +        {
@@ -106,15 +152,16 @@ License: LGPL-2.0-or-later
 +        }
 +    }
 +
-+    g_weak_ref_clear (&script->parent);
++    activation_parameters_unref (parameters);
 +    g_free (script->display_name);
 +    g_free (script);
 +}
 +
 +static void
-+openedr_launch (GtkWindow      *parent_window,
-+                LaunchLocation *item)
++openedr_launch (ActivateParameters *parameters,
++                LaunchLocation     *item)
 +{
++    GtkWindow *parent_window = parameters->parent_window;
 +    g_autoptr (GFile) location = g_file_new_for_uri (item->uri);
 +    g_autofree char *path = g_file_get_path (location);
 +    const gboolean script = item->openedr_mode == OPENEDR_SCRIPT;
@@ -147,18 +194,15 @@ License: LGPL-2.0-or-later
 +    else if (script)
 +    {
 +        OpenedrScriptResult *result = g_new (OpenedrScriptResult, 1);
-+        g_weak_ref_init (&result->parent, parent_window);
-+        result->had_parent = parent_window != NULL;
++        g_ref_count_inc (&parameters->ref_count);
++        result->parameters = parameters;
 +        result->display_name = g_filename_display_basename (path);
-+        g_subprocess_communicate_utf8_async (launcher, NULL, NULL, openedr_script_finished, result);
-+    }
-+}
-+
-+static void
- activate_files (ActivateParameters *parameters)
- {
-     NautilusFile *file;
-@@ -1588,6 +1701,12 @@
++        g_subprocess_communicate_utf8_async (launcher, NULL, parameters->cancellable,
++                                            openedr_script_finished, result);
+     }
+ }
+
+@@ -1588,6 +1709,12 @@
              continue;
          }
 
@@ -171,7 +215,7 @@ License: LGPL-2.0-or-later
          action = get_activation_action (file);
 
          switch (action)
-@@ -1690,6 +1809,15 @@
+@@ -1690,6 +1817,15 @@
      {
          old_working_dir = g_get_current_dir ();
          g_chdir (parameters->activation_directory);
@@ -180,17 +224,36 @@ License: LGPL-2.0-or-later
 +    for (l = parameters->locations; l != NULL; l = l->next)
 +    {
 +        LaunchLocation *item = l->data;
-+        if (item->openedr_mode != OPENEDR_NONE)
++        if (item->openedr_mode != OPENEDR_NONE && !file_was_cancelled (item->file))
 +        {
-+            openedr_launch (parameters->parent_window, item);
++            openedr_launch (parameters, item);
 +        }
      }
 
      display = gtk_widget_get_display (GTK_WIDGET (parameters->parent_window));
-@@ -1928,6 +2056,126 @@
+@@ -1823,7 +1959,7 @@
+         }
+     }
+
+-    activation_parameters_free (parameters);
++    activation_parameters_unref (parameters);
  }
 
+ static void
+@@ -1904,7 +2040,7 @@
 
+     if (parameters->locations == NULL)
+     {
+-        activation_parameters_free (parameters);
++        activation_parameters_unref (parameters);
+         return;
+     }
+
+@@ -1927,6 +2063,126 @@
+     nautilus_file_list_free (files);
+ }
+
++
 +static gboolean
 +openedr_requires_selector (void)
 +{
@@ -246,7 +309,7 @@ License: LGPL-2.0-or-later
 +
 +    if (g_cancellable_is_cancelled (parameters->cancellable))
 +    {
-+        activation_parameters_free (parameters);
++        activation_parameters_unref (parameters);
 +        return;
 +    }
 +
@@ -266,7 +329,7 @@ License: LGPL-2.0-or-later
 +    {
 +        /* Only a definite non-match may proceed to normal activation. */
 +        show_openedr_intake_error (parameters->parent_window, _("Could not check the local launch policy."));
-+        activation_parameters_free (parameters);
++        activation_parameters_unref (parameters);
 +        return;
 +    }
 +
@@ -300,7 +363,7 @@ License: LGPL-2.0-or-later
 +        if (check == NULL)
 +        {
 +            show_openedr_intake_error (parameters->parent_window, error->message);
-+            activation_parameters_free (parameters);
++            activation_parameters_unref (parameters);
 +            return;
 +        }
 +
@@ -310,19 +373,62 @@ License: LGPL-2.0-or-later
 +
 +    activate_files (parameters);
 +}
-+
+
  static void
  activate_callback (GList    *files,
-                    gpointer  callback_data)
-@@ -1972,6 +2220,11 @@
-     if (parameters->not_mounted != NULL)
+@@ -1973,6 +2229,11 @@
      {
          activation_mount_not_mounted (parameters);
-+    }
+     }
 +    else if (g_getenv ("WAYLAND_DISPLAY") != NULL && openedr_requires_selector ())
 +    {
 +        parameters->openedr_check = parameters->locations;
 +        openedr_check_next (parameters);
-     }
++    }
      else
      {
+         activate_files (parameters);
+@@ -2026,7 +2287,7 @@
+
+     if (parameters->locations == NULL)
+     {
+-        activation_parameters_free (parameters);
++        activation_parameters_unref (parameters);
+         return;
+     }
+
+@@ -2081,7 +2342,7 @@
+
+     if (parameters->locations == NULL)
+     {
+-        activation_parameters_free (parameters);
++        activation_parameters_unref (parameters);
+         return;
+     }
+
+@@ -2153,7 +2414,7 @@
+
+         if (error->code == G_IO_ERROR_CANCELLED)
+         {
+-            activation_parameters_free (parameters);
++            activation_parameters_unref (parameters);
+             return;
+         }
+     }
+@@ -2244,7 +2505,7 @@
+
+         if (error->code == G_IO_ERROR_CANCELLED)
+         {
+-            activation_parameters_free (parameters);
++            activation_parameters_unref (parameters);
+             return;
+         }
+     }
+@@ -2312,6 +2573,7 @@
+     nautilus_file_list_debug (files);
+
+     parameters = g_new0 (ActivateParameters, 1);
++    g_ref_count_init (&parameters->ref_count);
+     parameters->slot = slot;
+     g_object_add_weak_pointer (G_OBJECT (parameters->slot), (gpointer *) &parameters->slot);
+     if (parent_window)
