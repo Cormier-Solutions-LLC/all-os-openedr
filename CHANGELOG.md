@@ -2,6 +2,7 @@
 
 ## 0.6.0 preview
 
+- Keep stdout and stderr separate for contained commands in the optional Debian Bash shell, including pipelines and redirections.
 - Ship an optional, versioned Debian 13 Bash package with corresponding source for offline containment of direct launches from enrolled directories.
 - Include the systemd state of enabled kernel sensors in Debian endpoint health evidence and Wazuh alerts.
 - Add opt-in Debian 13 amd64 process and socket evidence for cleartext HTTP GET and POST and FTP RETR over segmented TCP streams.
