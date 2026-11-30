@@ -18,6 +18,8 @@ See the [installation and delivery guide](docs/all-os-openedr.md), [release note
 
 Debian 13 amd64 users can install the [optional Bash bundle](docs/all-os-openedr.md#contain-direct-bash-launches) to route direct launches from enrolled Downloads, protected intake, and selected workspaces through offline containment. The enrolled shell also contains managed script files, command strings, and noninteractive standard input passed to Debian's Bash, Dash, and `sh`. Enrolled accounts with the Python grant can route Python commands, standard input, terminal sessions, and workspace modules through the local broker.
 
+Administrators can assign OpenEDR Bash as the default login shell for an active local Debian enrollment and restore the original shell during withdrawal.
+
 Debian 13 is the priority for Windows OpenEDR feature parity. Release qualification requires endpoint protection and response, alongside monitoring, investigation, and fleet management. The project tracks the Windows agent version and edition for each outcome. Xcitium's FAQ lists full endpoint protection, ZeroDwell containment, and RMM among its paid capabilities. [Debian parity milestone](https://github.com/Cormier-Solutions-LLC/all-os-openedr/milestone/14) · [Xcitium Free EDR](https://www.xcitium.com/free-edr/)
 
 ## Upstream OpenEDR documentation

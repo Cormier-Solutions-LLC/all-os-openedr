@@ -696,6 +696,21 @@ sudo apt install "./all-os-openedr_${version}_all.deb" \
 all-os-openedr-bash --noprofile --norc
 ```
 
+To use this shell automatically at login, activate the account's managed intake with native execution protection and install the matching Bash bundle. Keep a separate administrator session open while changing the account. The command accepts an active non-root local account whose current shell is Debian Bash, saves its exact previous shell, and assigns the registered package executable.
+
+```sh
+sudo all-os-openedr-enroll-intake login-shell alex
+getent passwd alex
+```
+
+Start a new login session to use the assigned shell. Its administrator-controlled startup and sourced files can still run. User-controlled startup and sourced files are refused while the managed shell is assigned. Existing sessions keep their running shell. SSH hooks that run before the shell, sessions configured to launch a different shell, and direct launches outside this shell have separate coverage. [Debian shell registration](https://sources.debian.org/src/debianutils/5.23.2/debian/README.shells) · [OpenSSH login process](https://manpages.debian.org/trixie/openssh-server/sshd.8.en.html#LOGIN_PROCESS)
+
+Restore the saved shell before withdrawing the account or removing the Bash package. The restore record follows the local UID across username, home, and group changes, and restoration works with the local broker down. The package refuses removal while a local account still uses its registered executable.
+
+```sh
+sudo all-os-openedr-enroll-intake login-shell alex --remove
+```
+
 In that shell, run a supported executable owned by the enrolled account with its owner execute bit set. A direct launch from either managed location checks the file identity before sending the exact program to the broker. The broker receives up to 16 literal arguments of up to 256 UTF-8 bytes each and connects standard input to the contained process. Standard output and standard error carry separate filtered text streams. Bash redirections open destinations as the user. The sandbox receives only the broker's anonymous pipes. The shell returns the contained program's exit status, 141 if an output reader closes while the command is running, or 125 if the combined output exceeds 256 KiB.
 
 Native system binaries and scripts with a shebang keep Bash's normal command execution path. For a user-owned executable outside the managed folders, the enrolled account launches the checked descriptor under the kernel policy. A native script on this path can see a `/dev/fd/` script name. Unprivileged users running a file as a command in the opt-in shell need a valid executable format or shebang. Keep the booted IMA policy active for direct launches from other shells and programs.

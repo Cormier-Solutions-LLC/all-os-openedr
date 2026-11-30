@@ -21,13 +21,20 @@ from .endpoint_health import broker_health, intake_health
 from .executable import read_catalog, unique_fields
 from .ima_policy import policy_rules, select_filesystem
 from .ima_probe import PROBE_DIR, check_native, prepare_probes, verify_probes
-from .launch_broker import DOWNLOAD_FILE_OPTIONS, INTAKE_CATALOG_PATH, MAX_POLICY, POLICY_PATH, TERMINAL_SCOPE_PATH, parse_policy
+from .launch_broker import (
+    DOWNLOAD_FILE_OPTIONS, INTAKE_CATALOG_PATH, MANAGED_BASH, MANAGED_BASH_PATHS, MAX_POLICY, POLICY_PATH,
+    TERMINAL_SCOPE_PATH, parse_policy,
+)
 
 
 BOOT_POLICY = Path("/etc/ima/ima-policy")
 CATALOG = INTAKE_CATALOG_PATH
 LOG_DIR = Path("/var/log/all-os-openedr-containment")
 LOCK = Path("/run/all-os-openedr-intake-enrollment.lock")
+LOGIN_SHELL_STATE = Path("/etc/all-os-openedr-login-shells")
+DPKG_LOCK = Path("/var/lib/dpkg/lock")
+SHELL_REGISTRATION = Path("/usr/share/debianutils/shells.d/all-os-openedr-bash")
+STOCK_BASH_PATHS = ("/bin/bash", "/usr/bin/bash")
 BROKER = "openedr-broker"
 LAUNCH_GROUP = "openedr-launch"
 NOLOGIN = "/usr/sbin/nologin"
@@ -383,6 +390,8 @@ def activate(account):
 
 
 def withdraw(account):
+    if account.pw_shell in MANAGED_BASH_PATHS:
+        raise ValueError("Restore the account's login shell with login-shell --remove before withdrawing it")
     contents, policy = stored_policy(allow_withdrawal=True)
     filesystem, volume, catalog, applications, downloads = parse_policy(policy)
     uids = sorted(set(downloads["uids"]))
@@ -612,6 +621,87 @@ def activate_sockets():
         raise
 
 
+def require_login_enrollment(account):
+    _, policy = stored_policy()
+    filesystem, volume, catalog, _, downloads = parse_policy(policy)
+    uids = sorted(map(int, downloads.get("intakes", {})))
+    uid = account.pw_uid
+    if (filesystem is None or not managed_catalog(catalog, downloads) or uid not in uids
+            or uid not in downloads["uids"] or uid in downloads.get("pending_uids", ())):
+        raise ValueError("Activate the account's managed intake before assigning its login shell")
+    broker, group = broker_ids(accounts_for_uids(uids))
+    published_file(POLICY_PATH, 0o640, gid=broker.pw_gid, read_group=group)
+    published_file(BOOT_POLICY, 0o600)
+    require_contents(BOOT_POLICY, boot_contents(volume, broker, uids))
+    if (group not in os.getgrouplist(account.pw_name, account.pw_gid)
+            or intake_health(account.pw_name)["status"] != "ready"
+            or check_native(account, broker)["status"] != "ready"
+            or broker_health()[0] != "ready"):
+        raise ValueError("Activate the local broker, intake and native execution protection before assigning the login shell")
+
+
+def set_login_shell(account, *, remove):
+    # Hold the same database lock used by dpkg so package removal cannot race assignment.
+    trusted_file(DPKG_LOCK)
+    flags = os.O_RDWR | os.O_NOFOLLOW | os.O_CLOEXEC | os.O_NONBLOCK
+    with os.fdopen(os.open(DPKG_LOCK, flags), "r+b") as lock:
+        info = os.fstat(lock.fileno())
+        if not stat.S_ISREG(info.st_mode) or info.st_uid != 0 or info.st_mode & 0o022:
+            raise ValueError("Expected the regular dpkg database lock")
+        fcntl.lockf(lock.fileno(), fcntl.LOCK_EX | fcntl.LOCK_NB)
+        change_login_shell(account, remove=remove)
+
+
+def change_login_shell(account, *, remove):
+    username, current = account.pw_name, account.pw_shell
+    local = local_record("passwd", username)
+    if local is None or local[2:4] != [str(account.pw_uid), str(account.pw_gid)] or local[5:] != [account.pw_dir, current]:
+        raise ValueError("The local account changed before the login shell was selected")
+    if not remove:
+        require_login_enrollment(account)
+        shell = Path(MANAGED_BASH)
+        shell_list = Path("/etc/shells")
+        trusted_file(shell)
+        trusted_file(SHELL_REGISTRATION)
+        trusted_file(shell_list)
+        require_contents(SHELL_REGISTRATION, f"{MANAGED_BASH}\n".encode("ascii"))
+        if (not stat.S_ISREG(shell.lstat().st_mode) or not os.access(shell, os.X_OK)
+                or MANAGED_BASH not in shell_list.read_text(encoding="utf-8").splitlines()):
+            raise ValueError("Install and configure the matching OpenEDR Bash package first")
+        LOGIN_SHELL_STATE.mkdir(mode=0o700, exist_ok=True)
+    backup = LOGIN_SHELL_STATE / f"{account.pw_uid}.json"
+    identity = {"uid": account.pw_uid}
+    try:
+        executable_policy.protected_directory(LOGIN_SHELL_STATE)
+        published_file(backup, 0o600)
+    except FileNotFoundError:
+        if current in MANAGED_BASH_PATHS:
+            raise ValueError("The assigned login shell has no OpenEDR restore record") from None
+        if remove:
+            print(json.dumps({"status": "login_unmanaged", "user": username, "shell": current}))
+            return
+        if current not in STOCK_BASH_PATHS:
+            raise ValueError("Login shell enrollment requires the account's existing stock Debian Bash") from None
+        published_file(backup, 0o600, contents=json.dumps({**identity, "shell": current}).encode("utf-8"))
+    saved = json.loads(read_contents(backup, MAX_POLICY), object_pairs_hook=unique_fields)
+    previous = saved.get("shell") if isinstance(saved, dict) else None
+    if (previous not in STOCK_BASH_PATHS or saved != {**identity, "shell": previous}
+            or current not in (previous, *MANAGED_BASH_PATHS)):
+        raise ValueError("The account or its login shell differs from the OpenEDR restore record")
+    desired = previous if remove else MANAGED_BASH
+    trusted_file(Path(desired))
+    if not Path(desired).is_file() or not os.access(desired, os.X_OK):
+        raise ValueError("The selected login shell is not an executable regular file")
+    if current != desired:
+        run("/usr/sbin/usermod", "--shell", desired, "--", username)
+        changed = local_record("passwd", username)
+        if changed != [*local[:-1], desired]:
+            raise ValueError("Could not verify the local login shell change")
+    if remove:
+        backup.unlink()
+    print(json.dumps({"status": "login_restored" if remove else "login_configured", "user": username, "shell": desired}))
+
+
 def main():
     parser = argparse.ArgumentParser(description=__doc__)
     commands = parser.add_subparsers(dest="command", required=True)
@@ -624,6 +714,9 @@ def main():
     staging.add_argument("--protect-native", action="store_true", help="Require IMA signatures for user-owned native code")
     commands.add_parser("activate", help="Verify the booted kernel policy and start the launch sockets").add_argument("user")
     commands.add_parser("withdraw", help="Revoke new launches for one account and retain its intake").add_argument("user")
+    login = commands.add_parser("login-shell", help="Assign or restore the active local account's login shell")
+    login.add_argument("user")
+    login.add_argument("--remove", action="store_true", help="restore the shell saved at enrollment")
     commands.add_parser("use-signed-catalog", help="Use the applied signed executable policy for managed containment")
     commands.add_parser("workspace-apparmor-profile", help="Render stock interpreter protection for enrolled workspaces")
     files = commands.add_parser("download-files", help="Set or clear the selected account's download file grants")
@@ -669,6 +762,8 @@ def main():
                 activate(account)
             elif args.command == "withdraw":
                 withdraw(account)
+            elif args.command == "login-shell":
+                set_login_shell(account, remove=args.remove)
             elif args.command == "download-files":
                 download_files(account, document=args.document, export=args.export)
             elif args.command == "desktop-downloads":

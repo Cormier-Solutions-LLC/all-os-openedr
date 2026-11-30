@@ -2,6 +2,7 @@
 
 ## 0.6.0 preview
 
+- Apply containment at normal Debian logins when an administrator assigns the managed Bash shell.
 - Contain managed files passed to Debian's stock Bash, Dash, or sh from the enrolled shell.
 - Seal and contain noninteractive shell source from standard input in enrolled Debian Bash sessions.
 - Measure and contain Bash and Dash command strings launched from the enrolled Debian Bash shell.

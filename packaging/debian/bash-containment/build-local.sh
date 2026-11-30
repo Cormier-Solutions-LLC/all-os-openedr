@@ -15,6 +15,7 @@ case ${1-} in
     --shell-command-version) printf '%s\n' 1; exit ;;
     --shell-stdin-version) printf '%s\n' 1; exit ;;
     --stock-shell-operand-version) printf '%s\n' 1; exit ;;
+    --login-shell-version) printf '%s\n' 1; exit ;;
 esac
 source=${1:?usage: build-local.sh BASH_5.2.37-2.dsc OUTPUT_DIRECTORY}
 output=${2:?usage: build-local.sh BASH_5.2.37-2.dsc OUTPUT_DIRECTORY}

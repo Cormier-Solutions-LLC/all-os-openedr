@@ -26,14 +26,32 @@ python_module_version=$(sh "$recipe/build-local.sh" --python-module-version)
 shell_command_version=$(sh "$recipe/build-local.sh" --shell-command-version)
 shell_stdin_version=$(sh "$recipe/build-local.sh" --shell-stdin-version)
 stock_shell_operand_version=$(sh "$recipe/build-local.sh" --stock-shell-operand-version)
+login_shell_version=$(sh "$recipe/build-local.sh" --login-shell-version)
 name=all-os-openedr-bash
 work=$(mktemp -d "$output/.bash-bundle.XXXXXX")
 trap 'rm -rf -- "$work"' EXIT
 bundle="$work/bundle"
 stage="$work/package"
 docs="usr/share/doc/$name"
-install -d "$stage/DEBIAN" "$stage/usr/bin" "$stage/$docs" "$work/debian" \
+install -d "$stage/DEBIAN" "$stage/usr/bin" "$stage/$docs" "$stage/usr/share/debianutils/shells.d" "$work/debian" \
     "$bundle/packages" "$bundle/source" "$bundle/licenses"
+printf '%s\n' /usr/bin/all-os-openedr-bash > "$stage/usr/share/debianutils/shells.d/$name"
+
+cat > "$stage/DEBIAN/prerm" <<'SH'
+#!/bin/sh
+set -eu
+case "$1" in
+    remove|deconfigure)
+        accounts=$(awk -F: '$7 == "/usr/bin/all-os-openedr-bash" || $7 == "/bin/all-os-openedr-bash" { print $1 }' \
+            "${DPKG_ROOT:-}/etc/passwd")
+        if [ -n "$accounts" ]; then
+            printf '%s\n' 'Restore these local accounts to stock Bash before removing all-os-openedr-bash.' "$accounts" >&2
+            exit 1
+        fi
+        ;;
+esac
+SH
+chmod 0755 "$stage/DEBIAN/prerm"
 
 source_dir=$(CDPATH='' cd -- "$(dirname -- "$dsc")" && pwd)
 test "${dsc##*/}" = "bash_$source_version.dsc"
@@ -71,7 +89,7 @@ Architecture: amd64
 Section: shells
 Priority: optional
 Maintainer: All OS OpenEDR maintainers <all-os-openedr@users.noreply.github.com>
-Depends: ${shlib_depends#shlibs:Depends=}, all-os-openedr-shell-selector (= $selector_version), all-os-openedr-shell-operands (= $operand_version), all-os-openedr-shell-source-policy (= $source_policy_version), all-os-openedr-shell-startup-policy (= $startup_policy_version), all-os-openedr-shell-python-operand (= $python_operand_version), all-os-openedr-shell-python-command (= $python_command_version), all-os-openedr-shell-python-stdin (= $python_stdin_version), all-os-openedr-shell-python-console (= $python_console_version), all-os-openedr-shell-python-module (= $python_module_version), all-os-openedr-shell-command (= $shell_command_version), all-os-openedr-shell-stdin (= $shell_stdin_version), all-os-openedr-stock-shell-operand (= $stock_shell_operand_version)
+Depends: ${shlib_depends#shlibs:Depends=}, all-os-openedr-shell-selector (= $selector_version), all-os-openedr-shell-operands (= $operand_version), all-os-openedr-shell-source-policy (= $source_policy_version), all-os-openedr-shell-startup-policy (= $startup_policy_version), all-os-openedr-shell-python-operand (= $python_operand_version), all-os-openedr-shell-python-command (= $python_command_version), all-os-openedr-shell-python-stdin (= $python_stdin_version), all-os-openedr-shell-python-console (= $python_console_version), all-os-openedr-shell-python-module (= $python_module_version), all-os-openedr-shell-command (= $shell_command_version), all-os-openedr-shell-stdin (= $shell_stdin_version), all-os-openedr-stock-shell-operand (= $stock_shell_operand_version), all-os-openedr-login-shell (= $login_shell_version)
 Description: Opt-in Bash for Debian 13 application containment
  Use all-os-openedr-bash to route enrolled direct launches to All OS OpenEDR.
 EOF
@@ -80,6 +98,18 @@ dpkg-deb --root-owner-group --build "$stage" "$deb"
 test "$(dpkg-deb -f "$deb" Version)" = "$package_version"
 dpkg-deb -x "$deb" "$work/smoke"
 "$work/smoke/usr/bin/$name" --noprofile --norc -c 'test "$BASH_VERSION" != "" && /usr/bin/true'
+cmp "$stage/usr/share/debianutils/shells.d/$name" "$work/smoke/usr/share/debianutils/shells.d/$name"
+dpkg-deb --control "$deb" "$work/smoke/DEBIAN"
+mkdir "$work/smoke/etc"
+printf '%s\n' 'alex:x:1000:1000::/home/alex:/usr/bin/all-os-openedr-bash' > "$work/smoke/etc/passwd"
+if DPKG_ROOT="$work/smoke" "$work/smoke/DEBIAN/prerm" remove 2> "$work/removal.log"; then
+    printf '%s\n' 'Bash removal must refuse while assigned as a login shell' >&2
+    exit 1
+fi
+grep -Fx alex "$work/removal.log"
+DPKG_ROOT="$work/smoke" "$work/smoke/DEBIAN/prerm" upgrade
+printf '%s\n' 'alex:x:1000:1000::/home/alex:/bin/bash' > "$work/smoke/etc/passwd"
+DPKG_ROOT="$work/smoke" "$work/smoke/DEBIAN/prerm" remove
 
 asset="$name-debian13-amd64-$version.tar.gz"
 (cd "$bundle" && LC_ALL=C sha256sum packages/* source/* licenses/* > SHA256SUMS)
