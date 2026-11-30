@@ -1156,7 +1156,9 @@ def client_main(args=None, *, input_enabled=True):
                 if options.interactive and not exchange_pipes(
                     connection, input_enabled=input_enabled, split_output=options.split_output,
                 ):
-                    print("Contained application exceeded the 256 KiB output limit", file=sys.stderr)
+                    # The shell's stderr reader can be the stalled destination.
+                    if not options.split_output:
+                        print("Contained application exceeded the 256 KiB output limit", file=sys.stderr)
                     return LAUNCH_FAILED
                 reply = receive_message(connection, LAUNCH_TIMEOUT + 10)
             validate_reply(reply, options.export is not None)
