@@ -24,3 +24,5 @@ corresponding source alongside the locally built Nautilus packages.
 The separate [Debian Bash patch](packaging/debian/bash-containment/openedr-execute.patch)
 uses [GPL-3.0-or-later](packaging/debian/bash-containment/COPYING). Bash retains
 its Free Software Foundation copyright and the upstream and Debian notices.
+The optional Bash bundle includes the corresponding Debian source, patch,
+build scripts, and the Bash licenses alongside the executable package.

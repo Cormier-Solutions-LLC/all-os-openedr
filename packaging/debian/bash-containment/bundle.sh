@@ -1,0 +1,76 @@
+#!/bin/sh
+set -eu
+
+version=${1:?usage: bundle.sh RELEASE_VERSION BASH_DSC OUTPUT_DIRECTORY}
+dsc=${2:?usage: bundle.sh RELEASE_VERSION BASH_DSC OUTPUT_DIRECTORY}
+output=${3:?usage: bundle.sh RELEASE_VERSION BASH_DSC OUTPUT_DIRECTORY}
+case "$version" in
+    *[!a-zA-Z0-9.+-]*|[!0-9]*) printf 'Invalid release version\n' >&2; exit 2 ;;
+esac
+package_version=$(printf '%s' "$version" | sed 's/-/~/')
+dpkg --validate-version "$package_version"
+test "$(dpkg --print-architecture)" = amd64
+
+recipe=$(CDPATH='' cd -- "$(dirname -- "$0")" && pwd)
+output=$(CDPATH='' cd -- "$output" && pwd)
+source_version=$(sh "$recipe/build-local.sh" --source-version)
+selector_version=$(sh "$recipe/build-local.sh" --selector-version)
+name=all-os-openedr-bash
+work=$(mktemp -d "$output/.bash-bundle.XXXXXX")
+trap 'rm -rf -- "$work"' EXIT
+bundle="$work/bundle"
+stage="$work/package"
+docs="usr/share/doc/$name"
+install -d "$stage/DEBIAN" "$stage/usr/bin" "$stage/$docs" "$work/debian" \
+    "$bundle/packages" "$bundle/source" "$bundle/licenses"
+
+source_dir=$(CDPATH='' cd -- "$(dirname -- "$dsc")" && pwd)
+test "${dsc##*/}" = "bash_$source_version.dsc"
+for archive in "bash_$source_version.dsc" "bash_${source_version%-*}.orig.tar.xz" "bash_$source_version.debian.tar.xz"; do
+    install -m 0644 "$source_dir/$archive" "$bundle/source/"
+done
+install -m 0644 "$recipe/build-local.sh" "$recipe/bundle.sh" "$recipe/openedr-execute.patch" "$bundle/source/"
+install -m 0644 "$recipe/COPYING" "$recipe/NOTICE" "$recipe/Dockerfile" "$bundle/source/"
+sh "$bundle/source/build-local.sh" "$bundle/source/${dsc##*/}" "$stage/usr/bin"
+dpkg-source -x "$bundle/source/${dsc##*/}" "$work/debian-source"
+cmp "$recipe/COPYING" "$work/debian-source/COPYING"
+install -m 0644 "$work/debian-source/debian/copyright" "$stage/$docs/copyright"
+install -m 0644 "$recipe/COPYING" "$recipe/NOTICE" "$stage/$docs/"
+install -m 0644 "$stage/$docs/"* "$bundle/licenses/"
+
+cat > "$work/debian/control" <<EOF
+Source: $name
+Section: shells
+Priority: optional
+Maintainer: All OS OpenEDR maintainers <all-os-openedr@users.noreply.github.com>
+
+Package: $name
+Architecture: amd64
+Description: Opt-in Bash for Debian 13 application containment
+EOF
+shlib_depends=$(cd "$work" && dpkg-shlibdeps -O -e "$stage/usr/bin/$name")
+case "$shlib_depends" in
+    shlibs:Depends=libc6*) ;;
+    *) printf 'Bash runtime dependencies were not resolved\n' >&2; exit 1 ;;
+esac
+cat > "$stage/DEBIAN/control" <<EOF
+Package: $name
+Version: $package_version
+Architecture: amd64
+Section: shells
+Priority: optional
+Maintainer: All OS OpenEDR maintainers <all-os-openedr@users.noreply.github.com>
+Depends: ${shlib_depends#shlibs:Depends=}, all-os-openedr-shell-selector (= $selector_version)
+Description: Opt-in Bash for Debian 13 application containment
+ Use all-os-openedr-bash to route enrolled direct launches to All OS OpenEDR.
+EOF
+deb="$bundle/packages/${name}_${version}_amd64.deb"
+dpkg-deb --root-owner-group --build "$stage" "$deb"
+test "$(dpkg-deb -f "$deb" Version)" = "$package_version"
+dpkg-deb -x "$deb" "$work/smoke"
+"$work/smoke/usr/bin/$name" --noprofile --norc -c 'test "$BASH_VERSION" != "" && /usr/bin/true'
+
+asset="$name-debian13-amd64-$version.tar.gz"
+(cd "$bundle" && LC_ALL=C sha256sum packages/* source/* licenses/* > SHA256SUMS)
+tar -C "$bundle" -czf "$work/$asset" packages source licenses SHA256SUMS
+mv -- "$work/$asset" "$output/$asset"

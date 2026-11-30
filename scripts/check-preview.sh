@@ -1945,7 +1945,9 @@ sh packaging/debian/build.sh 0.1.0-ci "$work"
 package="$work/all-os-openedr_0.1.0-ci_all.deb"
 test "$(dpkg-deb --field "$package" Version)" = '0.1.0~ci'
 selector_version=$(sh packaging/debian/nautilus-intake/build-local.sh --selector-version)
-test "$(dpkg-deb --field "$package" Provides)" = "all-os-openedr-graphical-intake-selector (= $selector_version)"
+bash_selector_version=$(sh packaging/debian/bash-containment/build-local.sh --selector-version)
+test "$(dpkg-deb --field "$package" Provides)" = \
+    "all-os-openedr-graphical-intake-selector (= $selector_version), all-os-openedr-shell-selector (= $bash_selector_version)"
 previous=
 for version in 0.1.0-nightly.20260101.gffffffffffff 0.1.0-nightly.20260101.r.9.gffffffffffff \
     0.1.0-nightly.20260101.r.10.g000000000000 0.1.0; do

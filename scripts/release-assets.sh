@@ -25,6 +25,14 @@ if timeout --kill-after=30s 10m sh scripts/build-nautilus-container.sh --no-cach
 else
     printf 'Debian 13 Nautilus bundle unavailable for %s\n' "$version" >&2
 fi
+bash_bundle="all-os-openedr-bash-debian13-amd64-$version.tar.gz"
+if timeout --kill-after=30s 10m sh scripts/build-bash-container.sh --no-cache --target artifacts \
+    --build-arg "RELEASE_VERSION=$version" --output "type=local,dest=$work/bash" &&
+    test -s "$work/bash/$bash_bundle"; then
+    install -m 0644 "$work/bash/$bash_bundle" "$output/"
+else
+    printf 'Debian 13 Bash bundle unavailable for %s\n' "$version" >&2
+fi
 git archive --format=tar.gz --prefix="all-os-openedr-${version}/" \
     --output="$output/all-os-openedr-preview-source-${version}.tar.gz" HEAD \
     LICENSE.md NOTICE.md README.md CHANGELOG.md VERSION .dockerignore all_os_openedr deploy integrations packaging scripts docs/all-os-openedr.md
