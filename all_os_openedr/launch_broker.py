@@ -51,6 +51,7 @@ POLICY_PATH = Path("/etc/all-os-openedr-launch.json")
 INTAKE_CATALOG_PATH = Path("/etc/all-os-openedr-intake-verdicts.json")
 TERMINAL_SCOPE_PATH = Path("/etc/all-os-openedr-terminal-uids.json")
 MANAGED_BASH = "/usr/bin/all-os-openedr-bash"
+MANAGED_BASH_PATHS = (MANAGED_BASH, "/bin/all-os-openedr-bash")
 EXPORT_DIRECTORY = "/run/all-os-openedr-export"
 APPLICATION = re.compile(r"[a-z][a-z0-9-]{0,63}")
 FILE_IDENTITY = re.compile(r"[0-9a-f]{64}")
@@ -772,7 +773,7 @@ def select_shell(path, descriptor, mode):
             route, identity = LAUNCH_FAILED, None
         elif route == INTAKE_NOT_ENROLLED:
             require_admin = mode in {"python-operand", "stock-shell-operand"}
-            if host_input and pwd.getpwuid(os.getuid()).pw_shell == MANAGED_BASH:
+            if host_input and pwd.getpwuid(os.getuid()).pw_shell in MANAGED_BASH_PATHS:
                 require_admin = True
             if require_admin:
                 # Source/startup selectors verify the path of the open descriptor.

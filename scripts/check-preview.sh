@@ -1535,12 +1535,13 @@ with TemporaryDirectory() as temporary:
             with outside.open("rb") as native, redirect_stdout(StringIO()) as output, \
                     patch("all_os_openedr.launch_broker.identify_terminal_selection",
                           return_value=(INTAKE_NOT_ENROLLED, file_identity(outside.stat()))), \
-                    patch("all_os_openedr.launch_broker.pwd.getpwuid",
-                          return_value=SimpleNamespace(pw_shell="/usr/bin/all-os-openedr-bash")), \
+                    patch("all_os_openedr.launch_broker.pwd.getpwuid") as passwd, \
                     patch("all_os_openedr.launch_broker.administrator_controls_path", return_value=False) as trusted:
                 arguments = [check, str(outside), str(native.fileno())]
-                assert client_main(arguments) == LAUNCH_FAILED
-                assert output.getvalue() == ""
+                for shell in ("/usr/bin/all-os-openedr-bash", "/bin/all-os-openedr-bash"):
+                    passwd.return_value = SimpleNamespace(pw_shell=shell)
+                    assert client_main(arguments) == LAUNCH_FAILED
+                    assert output.getvalue() == ""
                 trusted.return_value = True
                 assert client_main(arguments) == INTAKE_NOT_ENROLLED
                 assert output.getvalue().strip() == file_identity(outside.stat())
@@ -2589,8 +2590,8 @@ with tempfile.TemporaryDirectory() as directory:
     backup = Path(directory) / "1000.json"
     backup.write_text('{"uid":1000,"shell":"/bin/bash"}', encoding="utf-8")
     account = SimpleNamespace(pw_name="renamed", pw_uid=1000, pw_gid=1002, pw_dir="/home/renamed",
-                              pw_shell=enrollment.MANAGED_BASH)
-    local = ["renamed", "x", "1000", "1002", "", "/home/renamed", enrollment.MANAGED_BASH]
+                              pw_shell="/bin/all-os-openedr-bash")
+    local = ["renamed", "x", "1000", "1002", "", "/home/renamed", account.pw_shell]
     with patch.object(enrollment, "LOGIN_SHELL_STATE", Path(directory)), \
             patch.object(enrollment.executable_policy, "protected_directory"), \
             patch.object(enrollment, "published_file"), \

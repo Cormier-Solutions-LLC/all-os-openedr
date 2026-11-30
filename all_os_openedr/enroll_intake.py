@@ -22,7 +22,8 @@ from .executable import read_catalog, unique_fields
 from .ima_policy import policy_rules, select_filesystem
 from .ima_probe import PROBE_DIR, check_native, prepare_probes, verify_probes
 from .launch_broker import (
-    DOWNLOAD_FILE_OPTIONS, INTAKE_CATALOG_PATH, MANAGED_BASH, MAX_POLICY, POLICY_PATH, TERMINAL_SCOPE_PATH, parse_policy,
+    DOWNLOAD_FILE_OPTIONS, INTAKE_CATALOG_PATH, MANAGED_BASH, MANAGED_BASH_PATHS, MAX_POLICY, POLICY_PATH,
+    TERMINAL_SCOPE_PATH, parse_policy,
 )
 
 
@@ -389,7 +390,7 @@ def activate(account):
 
 
 def withdraw(account):
-    if account.pw_shell == MANAGED_BASH:
+    if account.pw_shell in MANAGED_BASH_PATHS:
         raise ValueError("Restore the account's login shell with login-shell --remove before withdrawing it")
     contents, policy = stored_policy(allow_withdrawal=True)
     filesystem, volume, catalog, applications, downloads = parse_policy(policy)
@@ -674,7 +675,7 @@ def change_login_shell(account, *, remove):
         executable_policy.protected_directory(LOGIN_SHELL_STATE)
         published_file(backup, 0o600)
     except FileNotFoundError:
-        if current == MANAGED_BASH:
+        if current in MANAGED_BASH_PATHS:
             raise ValueError("The assigned login shell has no OpenEDR restore record") from None
         if remove:
             print(json.dumps({"status": "login_unmanaged", "user": username, "shell": current}))
@@ -685,7 +686,7 @@ def change_login_shell(account, *, remove):
     saved = json.loads(read_contents(backup, MAX_POLICY), object_pairs_hook=unique_fields)
     previous = saved.get("shell") if isinstance(saved, dict) else None
     if (previous not in STOCK_BASH_PATHS or saved != {**identity, "shell": previous}
-            or current not in (previous, MANAGED_BASH)):
+            or current not in (previous, *MANAGED_BASH_PATHS)):
         raise ValueError("The account or its login shell differs from the OpenEDR restore record")
     desired = previous if remove else MANAGED_BASH
     trusted_file(Path(desired))
