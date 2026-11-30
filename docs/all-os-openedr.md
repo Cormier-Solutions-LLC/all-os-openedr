@@ -647,15 +647,25 @@ On Debian 13 amd64 with AppArmor enabled, render a profile from the active works
 (
     set -eu
     profile=$(mktemp)
-    trap 'rm -- "$profile"' EXIT
+    staged=
+    trap 'if [ -n "$staged" ]; then sudo rm -- "$staged"; fi; rm -- "$profile"' EXIT
     installed=/etc/apparmor.d/all-os-openedr-workspace
+    profiles=/sys/kernel/security/apparmor/profiles
     test ! -e "$installed"
+    sudo test -r "$profiles"
+    if sudo grep -q '^all-os-openedr-workspace-' "$profiles"; then
+        printf '%s\n' 'Unload the existing workspace profiles before installing.' >&2
+        exit 1
+    fi
     sudo all-os-openedr-enroll-intake workspace-apparmor-profile > "$profile"
-    sudo apparmor_parser -Q -K "$profile"
-    sudo apparmor_parser -a -K "$profile"
-    if ! sudo grep -Fxq 'all-os-openedr-workspace-stock (enforce)' /sys/kernel/security/apparmor/profiles ||
-        ! sudo install -o root -g root -m 0644 "$profile" "$installed"; then
-        sudo apparmor_parser -R -K "$profile"
+    staged=$(sudo mktemp /etc/.all-os-openedr-workspace.XXXXXXXX)
+    sudo install -o root -g root -m 0644 "$profile" "$staged"
+    sudo apparmor_parser -Q -K "$staged"
+    active='^all-os-openedr-workspace-(stock|client|desktop|broker) \(enforce\)$'
+    if ! { sudo apparmor_parser -a -K "$staged" &&
+           test "$(sudo grep -Ec "$active" "$profiles")" -eq 4 &&
+           sudo ln -T -- "$staged" "$installed"; }; then
+        sudo apparmor_parser -R -K "$staged"
         exit 1
     fi
     sudo cmp "$profile" "$installed"
