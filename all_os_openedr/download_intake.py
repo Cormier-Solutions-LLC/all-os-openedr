@@ -2,6 +2,7 @@
 
 import ctypes
 import fcntl
+import hashlib
 import os
 import stat
 from contextlib import contextmanager
@@ -63,6 +64,34 @@ def open_beneath(libc, directory, path, *, same_mount=True):
     return check_call(libc.syscall(437, directory, ctypes.c_char_p(path), ctypes.byref(how), ctypes.sizeof(how)))
 
 
+def file_identity(metadata):
+    values = (metadata.st_dev, metadata.st_ino, *file_version(metadata))
+    return hashlib.sha256(repr(values).encode("ascii")).hexdigest()
+
+
+@contextmanager
+def open_terminal_selection(path):
+    resolved = Path(path).resolve(strict=True)
+    libc = ctypes.CDLL(None, use_errno=True)
+    parent = str(resolved.parent).removeprefix("/") or "."
+    root = os.open("/", os.O_PATH | os.O_DIRECTORY | os.O_CLOEXEC)
+    try:
+        directory = open_beneath(libc, root, os.fsencode(parent), same_mount=False)
+    finally:
+        os.close(root)
+    try:
+        fd = open_beneath(libc, directory, os.fsencode(resolved.name), same_mount=False)
+        try:
+            metadata = os.fstat(fd)
+            if not stat.S_ISREG(metadata.st_mode):
+                raise ValueError("The terminal selection must be a regular file")
+            yield resolved, directory, fd, metadata
+        finally:
+            os.close(fd)
+    finally:
+        os.close(directory)
+
+
 def intake_mount_flags(root, device, intake):
     directory = os.open(root, os.O_PATH | os.O_DIRECTORY | os.O_NOFOLLOW | os.O_CLOEXEC)
     try:
@@ -117,10 +146,12 @@ def intake_source(filesystem, volume, intake, requested, uid):
 
 
 @contextmanager
-def intake_snapshot(filesystem, volume, intake, requested, uid):
+def intake_snapshot(filesystem, volume, intake, requested, uid, *, identity=None):
     fd = os.memfd_create("openedr-intake", os.MFD_CLOEXEC | os.MFD_ALLOW_SEALING | MEMFD_NOEXEC)
     with os.fdopen(fd, "w+b") as snapshot:
         with intake_source(filesystem, volume, intake, requested, uid) as (source, before):
+            if identity is not None and identity != file_identity(before):
+                raise ValueError("The selected intake file changed before the terminal opened")
             remaining = before.st_size
             while remaining:
                 chunk = source.read(min(remaining, 65536))

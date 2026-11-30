@@ -13,7 +13,7 @@ License: LGPL-2.0-or-later
  #include <glib.h>
  #include <glib/gi18n.h>
  #include <glib/gstdio.h>
-@@ -50,10 +52,20 @@
+@@ -50,10 +52,21 @@
      ACTIVATION_ACTION_DO_NOTHING,
  } ActivationAction;
  
@@ -30,11 +30,12 @@ License: LGPL-2.0-or-later
      NautilusFile *file;
      char *uri;
 +    char *openedr_selection_uri;
++    char *openedr_terminal_identity;
 +    OpenedrLaunchMode openedr_mode;
  } LaunchLocation;
  
  typedef struct
-@@ -64,11 +76,15 @@
+@@ -64,11 +77,15 @@
  
  typedef struct
  {
@@ -50,15 +51,16 @@ License: LGPL-2.0-or-later
      GList *mountables;
      GList *start_mountables;
      GList *not_mounted;
-@@ -401,6 +417,7 @@
+@@ -401,6 +418,8 @@
  {
      nautilus_file_unref (location->file);
      g_free (location->uri);
 +    g_free (location->openedr_selection_uri);
++    g_free (location->openedr_terminal_identity);
      g_free (location);
  }
  
-@@ -433,9 +450,10 @@
+@@ -433,9 +452,10 @@
  launch_location_from_file (NautilusFile *file)
  {
      LaunchLocation *location;
@@ -70,7 +72,7 @@ License: LGPL-2.0-or-later
  
      return location;
  }
-@@ -987,8 +1005,13 @@
+@@ -987,8 +1007,13 @@
  }
  
  static void
@@ -85,7 +87,7 @@ License: LGPL-2.0-or-later
      if (parameters->timed_wait_active)
      {
          eel_timed_wait_stop (cancel_activate_callback, parameters);
-@@ -1032,7 +1055,7 @@
+@@ -1032,7 +1057,7 @@
      {
          nautilus_file_list_cancel_call_when_ready (parameters->files_handle);
          parameters->files_handle = NULL;
@@ -94,7 +96,7 @@ License: LGPL-2.0-or-later
      }
  }
  
-@@ -1099,7 +1122,7 @@
+@@ -1099,7 +1124,7 @@
      }
      else
      {
@@ -103,7 +105,7 @@ License: LGPL-2.0-or-later
      }
  }
  
-@@ -1557,7 +1580,175 @@
+@@ -1557,7 +1582,178 @@
      }
      else
      {
@@ -139,37 +141,40 @@ License: LGPL-2.0-or-later
 +        return;
 +    }
 +
-+    GdkDisplay *display = gtk_widget_get_display (GTK_WIDGET (parent));
-+    const char *command = NULL;
++    if (item->openedr_terminal_identity == NULL)
++    {
++        show_openedr_intake_error (parent, _("Could not identify the selected terminal file."));
++        return;
++    }
++
++    const char *source;
 +    switch (item->openedr_mode)
 +    {
 +        case OPENEDR_INTAKE:
-+            command = "/usr/lib/all-os-openedr/all-os-openedr-desktop-download --terminal --intake-only";
++            source = "--intake-only";
 +            break;
 +        case OPENEDR_DOWNLOAD:
-+            command = "/usr/lib/all-os-openedr/all-os-openedr-desktop-download --terminal --ordinary-download";
++            source = "--ordinary-download";
 +            break;
 +        case OPENEDR_SCRIPT:
-+            command = "/usr/lib/all-os-openedr/all-os-openedr-desktop-download --terminal --ordinary-script";
++            source = "--ordinary-script";
 +            break;
 +        case OPENEDR_NONE:
-+        {
 +            if (!parameters->openedr_allow_native_terminal)
 +            {
 +                show_openedr_intake_error (parent, _("This file cannot run directly in the terminal."));
 +                return;
 +            }
-+
-+            g_autofree char *quoted_path = g_shell_quote (path);
-+            g_autofree char *directory = g_path_get_dirname (path);
-+            g_autofree char *previous = g_get_current_dir ();
-+
-+            g_chdir (directory);
-+            nautilus_launch_application_from_command (display, quoted_path, TRUE, NULL);
-+            g_chdir (previous);
-+            return;
-+        }
++            source = "--native-selection";
++            break;
++        default:
++            g_assert_not_reached ();
 +    }
++
++    GdkDisplay *display = gtk_widget_get_display (GTK_WIDGET (parent));
++    g_autofree char *command = g_strdup_printf (
++        "/usr/lib/all-os-openedr/all-os-openedr-desktop-download --terminal %s %s",
++        source, item->openedr_terminal_identity);
 +
 +    g_autoptr (GError) error = NULL;
 +    g_autoptr (GAppInfo) launcher =
@@ -280,7 +285,7 @@ License: LGPL-2.0-or-later
      }
  }
  
-@@ -1588,6 +1779,12 @@
+@@ -1588,6 +1784,12 @@
              continue;
          }
  
@@ -293,7 +298,7 @@ License: LGPL-2.0-or-later
          action = get_activation_action (file);
  
          switch (action)
-@@ -1692,6 +1889,15 @@
+@@ -1692,6 +1894,15 @@
          g_chdir (parameters->activation_directory);
      }
  
@@ -309,7 +314,7 @@ License: LGPL-2.0-or-later
      display = gtk_widget_get_display (GTK_WIDGET (parameters->parent_window));
      for (l = g_queue_peek_head_link (parameters->launch_files); l != NULL; l = l->next)
      {
-@@ -1823,7 +2029,7 @@
+@@ -1823,7 +2034,7 @@
          }
      }
  
@@ -318,7 +323,7 @@ License: LGPL-2.0-or-later
  }
  
  static void
-@@ -1904,7 +2110,7 @@
+@@ -1904,7 +2115,7 @@
  
      if (parameters->locations == NULL)
      {
@@ -327,7 +332,7 @@ License: LGPL-2.0-or-later
          return;
      }
  
-@@ -1928,6 +2134,205 @@
+@@ -1928,6 +2139,228 @@
  }
  
  
@@ -381,8 +386,25 @@ License: LGPL-2.0-or-later
 +{
 +    ActivateParameters *parameters = user_data;
 +    LaunchLocation *item = parameters->openedr_check->data;
-+    g_autoptr (GError) error = NULL;
-+    gboolean matched = g_subprocess_wait_check_finish (G_SUBPROCESS (source), result, &error);
++    GSubprocess *check = G_SUBPROCESS (source);
++    g_autofree char *identity = NULL;
++    gboolean complete = parameters->openedr_terminal
++        ? g_subprocess_communicate_utf8_finish (check, result, &identity, NULL, NULL)
++        : g_subprocess_wait_finish (check, result, NULL);
++    int status = complete && g_subprocess_get_if_exited (check) ? g_subprocess_get_exit_status (check) : -1;
++
++    if (parameters->openedr_terminal && (status == 0 || status == 3 || status == 4 || status == 5))
++    {
++        if (identity == NULL || strlen (g_strchomp (identity)) != 64 ||
++            strspn (identity, "0123456789abcdef") != 64)
++        {
++            status = -1;
++        }
++        else
++        {
++            item->openedr_terminal_identity = g_steal_pointer (&identity);
++        }
++    }
 +
 +    if (g_cancellable_is_cancelled (parameters->cancellable))
 +    {
@@ -390,26 +412,26 @@ License: LGPL-2.0-or-later
 +        return;
 +    }
 +
-+    if (matched)
++    if (status == 0)
 +    {
 +        item->openedr_mode = OPENEDR_INTAKE;
 +    }
-+    else if (g_error_matches (error, G_SPAWN_EXIT_ERROR, 4))
++    else if (status == 4)
 +    {
 +        item->openedr_mode = OPENEDR_DOWNLOAD;
 +    }
-+    else if (g_error_matches (error, G_SPAWN_EXIT_ERROR, 5))
++    else if (status == 5)
 +    {
 +        item->openedr_mode = OPENEDR_SCRIPT;
 +    }
-+    else if (g_error_matches (error, G_SPAWN_EXIT_ERROR, 6))
++    else if (status == 6)
 +    {
 +        show_openedr_intake_error (parameters->parent_window,
 +                                   _("Open the application file directly. OpenEDR blocks desktop launchers and indirect links in managed folders."));
 +        activation_parameters_unref (parameters);
 +        return;
 +    }
-+    else if (!g_error_matches (error, G_SPAWN_EXIT_ERROR, 3))
++    else if (status != 3)
 +    {
 +        /* Only a definite non-match may proceed to normal activation. */
 +        show_openedr_intake_error (parameters->parent_window, _("Could not check the local launch policy."));
@@ -461,11 +483,10 @@ License: LGPL-2.0-or-later
 +            redirected && selected_path != NULL ? path : NULL,
 +            NULL,
 +        };
++        GSubprocessFlags flags = G_SUBPROCESS_FLAGS_STDERR_SILENCE |
++            (parameters->openedr_terminal ? G_SUBPROCESS_FLAGS_STDOUT_PIPE : G_SUBPROCESS_FLAGS_STDOUT_SILENCE);
 +        g_autoptr (GError) error = NULL;
-+        g_autoptr (GSubprocess) check =
-+            g_subprocess_newv (arguments,
-+                               G_SUBPROCESS_FLAGS_STDOUT_SILENCE | G_SUBPROCESS_FLAGS_STDERR_SILENCE,
-+                               &error);
++        g_autoptr (GSubprocess) check = g_subprocess_newv (arguments, flags, &error);
 +        if (check == NULL)
 +        {
 +            show_openedr_intake_error (parameters->parent_window, error->message);
@@ -473,7 +494,14 @@ License: LGPL-2.0-or-later
 +            return;
 +        }
 +
-+        g_subprocess_wait_check_async (check, parameters->cancellable, openedr_intake_checked, parameters);
++        if (parameters->openedr_terminal)
++        {
++            g_subprocess_communicate_utf8_async (check, NULL, parameters->cancellable, openedr_intake_checked, parameters);
++        }
++        else
++        {
++            g_subprocess_wait_async (check, parameters->cancellable, openedr_intake_checked, parameters);
++        }
 +        return;
 +    }
 +
@@ -533,7 +561,7 @@ License: LGPL-2.0-or-later
  static void
  activate_callback (GList    *files,
                     gpointer  callback_data)
-@@ -1973,6 +2378,11 @@
+@@ -1973,6 +2406,11 @@
      {
          activation_mount_not_mounted (parameters);
      }
@@ -545,7 +573,7 @@ License: LGPL-2.0-or-later
      else
      {
          activate_files (parameters);
-@@ -2026,7 +2436,7 @@
+@@ -2026,7 +2464,7 @@
  
      if (parameters->locations == NULL)
      {
@@ -554,7 +582,7 @@ License: LGPL-2.0-or-later
          return;
      }
  
-@@ -2081,7 +2491,7 @@
+@@ -2081,7 +2519,7 @@
  
      if (parameters->locations == NULL)
      {
@@ -563,7 +591,7 @@ License: LGPL-2.0-or-later
          return;
      }
  
-@@ -2153,7 +2563,7 @@
+@@ -2153,7 +2591,7 @@
  
          if (error->code == G_IO_ERROR_CANCELLED)
          {
@@ -572,7 +600,7 @@ License: LGPL-2.0-or-later
              return;
          }
      }
-@@ -2244,7 +2654,7 @@
+@@ -2244,7 +2682,7 @@
  
          if (error->code == G_IO_ERROR_CANCELLED)
          {
@@ -581,7 +609,7 @@ License: LGPL-2.0-or-later
              return;
          }
      }
-@@ -2312,6 +2722,7 @@
+@@ -2312,6 +2750,7 @@
      nautilus_file_list_debug (files);
  
      parameters = g_new0 (ActivateParameters, 1);

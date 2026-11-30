@@ -1244,11 +1244,11 @@ for invalid in ({"1001": "downloads/alex"}, {"1000": "../alex"}, {"1000": "/alex
         pass
     else:
         raise AssertionError("Accepted invalid intake authorization")
-from all_os_openedr.download_intake import relative_intake_path
+from all_os_openedr.download_intake import file_identity, relative_intake_path
 from all_os_openedr.launch_broker import (
     DESKTOP_DESCRIPTOR_REFUSED, INTAKE_NOT_ENROLLED, INTAKE_SOCKET_PATH, LAUNCH_FAILED,
     ORDINARY_DESKTOP_SCRIPT, ORDINARY_GRAPHICAL_DOWNLOAD,
-    client_main, graphical_intake_directory, match_graphical_intake, read_graphical_download,
+    client_main, graphical_intake_directory, match_graphical_intake, read_graphical_download, terminal_scope_excludes,
 )
 from tempfile import TemporaryDirectory
 with patch("all_os_openedr.launch_broker.read_policy", return_value=parse_policy({
@@ -1320,6 +1320,7 @@ with TemporaryDirectory() as temporary:
         assert match_graphical_intake(str(descriptor), ordinary=True) == DESKTOP_DESCRIPTOR_REFUSED
         assert match_graphical_intake(str(alias), ordinary=True, descriptor=True) == DESKTOP_DESCRIPTOR_REFUSED
         outside = folder.parent / "external selection"
+        outside.write_text("#!/bin/sh\nexit 0\n")
         with patch.object(sys, "argv", ["all-os-openedr-run", "--match-desktop-descriptor",
                                         str(outside), str(executable)]):
             assert client_main() == DESKTOP_DESCRIPTOR_REFUSED
@@ -1327,7 +1328,9 @@ with TemporaryDirectory() as temporary:
                                       activation_path=str(alias)) == DESKTOP_DESCRIPTOR_REFUSED
         assert match_graphical_intake(str(outside), ordinary=True, descriptor=True) == INTAKE_NOT_ENROLLED
         assert client_main(["--match-terminal-descriptor", str(outside), str(executable)]) == DESKTOP_DESCRIPTOR_REFUSED
-        assert client_main(["--match-terminal-open", str(outside)]) == INTAKE_NOT_ENROLLED
+        with redirect_stdout(StringIO()) as terminal_selection:
+            assert client_main(["--match-terminal-open", str(outside)]) == INTAKE_NOT_ENROLLED
+        assert terminal_selection.getvalue().strip() == file_identity(outside.stat())
         assert match_graphical_intake("/srv/execution/downloads/alex/launcher.desktop",
                                       ordinary=True, descriptor=True) == DESKTOP_DESCRIPTOR_REFUSED
         assert match_graphical_intake("/srv/execution/downloads/alex/Protected app", ordinary=True) == 0
@@ -1336,6 +1339,14 @@ with TemporaryDirectory() as temporary:
         assert match_graphical_intake(str(script), ordinary=True, scripts=True) == ORDINARY_DESKTOP_SCRIPT
         assert match_graphical_intake(str(script), ordinary=True, scripts=True, terminal=True) == ORDINARY_DESKTOP_SCRIPT
         assert read_graphical_download(str(script), route=ORDINARY_DESKTOP_SCRIPT) == script.read_bytes()
+        assert read_graphical_download(str(script), route=ORDINARY_DESKTOP_SCRIPT,
+                                       identity=file_identity(script.stat())) == script.read_bytes()
+        try:
+            read_graphical_download(str(script), route=ORDINARY_DESKTOP_SCRIPT, identity="a" * 64)
+        except ValueError:
+            pass
+        else:
+            raise AssertionError("Accepted a terminal selection from another file version")
         with patch("all_os_openedr.launch_broker.os.access", return_value=False):
             assert match_graphical_intake(str(script), ordinary=True, scripts=True) == INTAKE_NOT_ENROLLED
         script.chmod(0o600)
@@ -1358,22 +1369,47 @@ with TemporaryDirectory() as directory, patch("all_os_openedr.launch_broker.grp.
     launch_policy = Path(directory) / "launch.json"
     intake_catalog = Path(directory) / "intake-catalog.json"
     with patch("all_os_openedr.launch_broker.POLICY_PATH", launch_policy), \
-            patch("all_os_openedr.launch_broker.INTAKE_CATALOG_PATH", intake_catalog):
-        assert client_main(["--match-terminal-open", "/home/test/download.sh"]) == INTAKE_NOT_ENROLLED
+            patch("all_os_openedr.launch_broker.INTAKE_CATALOG_PATH", intake_catalog), \
+            patch("all_os_openedr.launch_broker.TERMINAL_SCOPE_PATH", Path(directory) / "scope.json"):
+        assert match_graphical_intake("/home/test/download.sh", ordinary=True, terminal=True) == INTAKE_NOT_ENROLLED
         launch_policy.write_text("{}")
-        assert client_main(["--match-terminal-open", "/home/test/download.sh"]) == LAUNCH_FAILED
+        assert match_graphical_intake("/home/test/download.sh", ordinary=True, terminal=True) == LAUNCH_FAILED
         launch_policy.unlink()
         intake_catalog.write_text("{}")
-        assert client_main(["--match-terminal-open", "/home/test/download.sh"]) == LAUNCH_FAILED
+        assert match_graphical_intake("/home/test/download.sh", ordinary=True, terminal=True) == LAUNCH_FAILED
 with patch("all_os_openedr.launch_broker.grp.getgrnam", return_value=SimpleNamespace(gr_gid=995, gr_mem=["enrolled"])), \
         patch("all_os_openedr.launch_broker.os.getgroups", return_value=[]), \
         patch("all_os_openedr.launch_broker.os.getegid", return_value=1000), \
         patch("all_os_openedr.launch_broker.read_policy", side_effect=PermissionError), \
-        patch("all_os_openedr.launch_broker.pwd.getpwuid") as find_account:
+        patch("all_os_openedr.launch_broker.pwd.getpwuid") as find_account, \
+        patch("all_os_openedr.launch_broker.terminal_scope_excludes", return_value=True) as scope:
     find_account.return_value = SimpleNamespace(pw_gid=1000, pw_name="enrolled")
-    assert client_main(["--match-terminal-open", "/home/test/download.sh"]) == LAUNCH_FAILED
+    assert match_graphical_intake("/home/test/download.sh", ordinary=True, terminal=True) == LAUNCH_FAILED
+    scope.assert_not_called()
     find_account.return_value = SimpleNamespace(pw_gid=1000, pw_name="other")
-    assert client_main(["--match-terminal-open", "/home/test/download.sh"]) == INTAKE_NOT_ENROLLED
+    assert match_graphical_intake("/home/test/download.sh", ordinary=True, terminal=True) == INTAKE_NOT_ENROLLED
+    scope.return_value = False
+    assert match_graphical_intake("/home/test/download.sh", ordinary=True, terminal=True) == LAUNCH_FAILED
+    scope.side_effect = ValueError
+    assert match_graphical_intake("/home/test/download.sh", ordinary=True, terminal=True) == LAUNCH_FAILED
+with TemporaryDirectory() as directory:
+    launch_policy = Path(directory) / "launch.json"
+    launch_policy.write_text("{}")
+    scope = Path(directory) / "scope.json"
+    scope.write_text(json.dumps({"policy": file_identity(launch_policy.lstat()), "uids": [1000]}))
+    with patch("all_os_openedr.launch_broker.POLICY_PATH", launch_policy), \
+            patch("all_os_openedr.launch_broker.TERMINAL_SCOPE_PATH", scope), \
+            patch("all_os_openedr.launch_broker.trusted_file"), \
+            patch("all_os_openedr.launch_broker.os.fstat", return_value=SimpleNamespace(st_mode=0o100644, st_uid=0)):
+        assert terminal_scope_excludes(1001)
+        assert not terminal_scope_excludes(1000)
+        launch_policy.write_text("{\n}\n")
+        try:
+            terminal_scope_excludes(1000)
+        except ValueError:
+            pass
+        else:
+            raise AssertionError("Accepted terminal enrollment data from a different launch policy")
 with patch.object(sys, "argv", ["all-os-openedr-run", "--intake-only", "--download", "/srv/Download file"]), \
         patch("all_os_openedr.launch_broker.read_local_file") as source, \
         patch("all_os_openedr.launch_broker.socket.socket") as client, \
@@ -1583,7 +1619,8 @@ with patch("all_os_openedr.launch_broker.PEER", SimpleNamespace(size=struct.calc
         send_message(peer, intake_request)
         service(worker, intake_only=True)
         assert receive_message(peer, 1)["exit_code"] == 0
-        snapshot.assert_called_once_with(policy["filesystem"], policy["uuid"], "downloads/alex", intake_path, 1000)
+        snapshot.assert_called_once_with(policy["filesystem"], policy["uuid"], "downloads/alex", intake_path, 1000,
+                                         identity=None)
         assert run_download.call_args.args[0] == "sealed"
     arguments = ["--mode=batch", "words with spaces", "", "café", "$(literal)"]
     for protected in (False, True):
