@@ -1255,10 +1255,12 @@ def service(connection, *, intake_only=False):
                     if python_module:
                         verify_workspace_module(snapshot, request["python_module"])
                     elif shell_source:
-                        source = snapshot.read()
+                        fd = snapshot.fileno()
+                        size = os.fstat(fd).st_size
+                        source = os.pread(fd, size, 0)
+                        if len(source) != size or b"\0" in source:
+                            raise ValueError("Invalid sealed shell command source")
                         source.decode("utf-8")
-                        if b"\0" in source:
-                            raise ValueError("Shell command source contains a NUL byte")
             except (OSError, ValueError):
                 block("invalid_download")
                 return
