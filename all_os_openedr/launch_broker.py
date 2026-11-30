@@ -444,26 +444,37 @@ def desktop_download_route(header, fd):
     return INTAKE_NOT_ENROLLED
 
 
-def match_graphical_intake(path, *, ordinary=False, scripts=False, descriptor=False, activation_path=None):
+def match_graphical_intake(path, *, ordinary=False, scripts=False, descriptor=False, activation_path=None, terminal=False):
     try:
         launch_group = grp.getgrnam("openedr-launch").gr_gid
     except KeyError:
+        if ordinary:
+            try:
+                POLICY_PATH.lstat()
+            except FileNotFoundError:
+                return INTAKE_NOT_ENROLLED
+            except OSError:
+                pass
+            return LAUNCH_FAILED
         return INTAKE_NOT_ENROLLED
     except OSError:
         return LAUNCH_FAILED
-    if launch_group not in {os.getegid(), *os.getgroups()}:
+    member = launch_group in {os.getegid(), *os.getgroups()}
+    if not member and not terminal:
         return INTAKE_NOT_ENROLLED
     try:
         uid = os.getuid()
         if ordinary:
             policy = read_policy()
             if uid in policy[-1].get("pending_uids", ()):
-                return INTAKE_NOT_ENROLLED
+                return LAUNCH_FAILED if terminal else INTAKE_NOT_ENROLLED
             directory = graphical_intake_directory(uid, policy)
             folder = policy[-1].get("folders", {}).get(str(uid))
         else:
             directory = graphical_intake_directory(uid)
             folder = None
+    except (FileNotFoundError, PermissionError):
+        return INTAKE_NOT_ENROLLED if terminal and not member else LAUNCH_FAILED
     except (OSError, ValueError, RuntimeError):
         return LAUNCH_FAILED
     for selected in (path, activation_path) if activation_path is not None else (path,):
@@ -488,6 +499,8 @@ def match_graphical_intake(path, *, ordinary=False, scripts=False, descriptor=Fa
                 route = desktop_download_route(stream.read(32), stream.fileno())
                 if route == ORDINARY_DESKTOP_SCRIPT and not scripts:
                     return INTAKE_NOT_ENROLLED
+                if terminal and route == INTAKE_NOT_ENROLLED:
+                    return LAUNCH_FAILED
                 return route
         except (OSError, ValueError, RuntimeError):
             return LAUNCH_FAILED
@@ -764,9 +777,12 @@ def client_main(args=None, *, input_enabled=True):
         return match_graphical_intake(args[1], ordinary=True)
     if len(args) == 2 and args[0] == "--match-desktop-open":
         return match_graphical_intake(args[1], ordinary=True, scripts=True)
-    if len(args) in (2, 3) and args[0] == "--match-desktop-descriptor":
+    if len(args) == 2 and args[0] == "--match-terminal-open":
+        return match_graphical_intake(args[1], ordinary=True, scripts=True, terminal=True)
+    if len(args) in (2, 3) and args[0] in {"--match-desktop-descriptor", "--match-terminal-descriptor"}:
         activation_path = args[2] if len(args) == 3 else None
-        return match_graphical_intake(args[1], ordinary=True, descriptor=True, activation_path=activation_path)
+        return match_graphical_intake(args[1], ordinary=True, descriptor=True, activation_path=activation_path,
+                                      terminal=args[0] == "--match-terminal-descriptor")
     if args == ["--query-graphical-intake"]:
         try:
             directory = query_graphical_intake()

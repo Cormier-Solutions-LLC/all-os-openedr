@@ -34,7 +34,7 @@ printf '\n%s\n' debian/openedr-intake.COPYING.LIB debian/openedr-intake.NOTICE >
 sed -i '/^Package: nautilus$/,/^Description:/s/^Depends: /Depends: all-os-openedr, all-os-openedr-graphical-intake-selector (>= 6), /' debian/control
 {
     printf 'nautilus (%s) trixie; urgency=medium\n\n' "$package_version"
-    printf '  * Route managed scripts opened with Run in Terminal through OpenEDR.\n\n'
+    printf '  * Route managed scripts opened with Run as a Program through OpenEDR.\n\n'
     printf ' -- All OS OpenEDR maintainers <all-os-openedr@users.noreply.github.com>  %s\n\n' "$(LC_ALL=C date -R)"
     cat debian/changelog
 } > debian/changelog.openedr

@@ -1314,6 +1314,7 @@ with TemporaryDirectory() as temporary:
         assert match_graphical_intake(str(executable), ordinary=True) == ORDINARY_GRAPHICAL_DOWNLOAD
         assert match_graphical_intake(str(executable)) == INTAKE_NOT_ENROLLED
         assert match_graphical_intake(str(document), ordinary=True) == INTAKE_NOT_ENROLLED
+        assert match_graphical_intake(str(document), ordinary=True, scripts=True, terminal=True) == LAUNCH_FAILED
         assert match_graphical_intake(str(alias), ordinary=True) == LAUNCH_FAILED
         descriptor = folder / "Local launcher.DESKTOP"
         assert match_graphical_intake(str(descriptor), ordinary=True) == DESKTOP_DESCRIPTOR_REFUSED
@@ -1325,17 +1326,21 @@ with TemporaryDirectory() as temporary:
         assert match_graphical_intake(str(outside), ordinary=True, descriptor=True,
                                       activation_path=str(alias)) == DESKTOP_DESCRIPTOR_REFUSED
         assert match_graphical_intake(str(outside), ordinary=True, descriptor=True) == INTAKE_NOT_ENROLLED
+        assert client_main(["--match-terminal-descriptor", str(outside), str(executable)]) == DESKTOP_DESCRIPTOR_REFUSED
+        assert client_main(["--match-terminal-open", str(outside)]) == INTAKE_NOT_ENROLLED
         assert match_graphical_intake("/srv/execution/downloads/alex/launcher.desktop",
                                       ordinary=True, descriptor=True) == DESKTOP_DESCRIPTOR_REFUSED
         assert match_graphical_intake("/srv/execution/downloads/alex/Protected app", ordinary=True) == 0
         assert read_graphical_download(str(executable)) == executable.read_bytes()
         assert match_graphical_intake(str(script), ordinary=True) == INTAKE_NOT_ENROLLED
         assert match_graphical_intake(str(script), ordinary=True, scripts=True) == ORDINARY_DESKTOP_SCRIPT
+        assert match_graphical_intake(str(script), ordinary=True, scripts=True, terminal=True) == ORDINARY_DESKTOP_SCRIPT
         assert read_graphical_download(str(script), route=ORDINARY_DESKTOP_SCRIPT) == script.read_bytes()
         with patch("all_os_openedr.launch_broker.os.access", return_value=False):
             assert match_graphical_intake(str(script), ordinary=True, scripts=True) == INTAKE_NOT_ENROLLED
         script.chmod(0o600)
         assert match_graphical_intake(str(script), ordinary=True, scripts=True) == INTAKE_NOT_ENROLLED
+        assert match_graphical_intake(str(script), ordinary=True, scripts=True, terminal=True) == LAUNCH_FAILED
         try:
             read_graphical_download(str(script), route=ORDINARY_DESKTOP_SCRIPT)
         except ValueError:
@@ -1349,6 +1354,12 @@ with TemporaryDirectory() as temporary:
                 pass
             else:
                 raise AssertionError("Accepted a changed or out-of-scope file for automatic containment")
+with TemporaryDirectory() as directory, patch("all_os_openedr.launch_broker.grp.getgrnam", side_effect=KeyError):
+    launch_policy = Path(directory) / "launch.json"
+    with patch("all_os_openedr.launch_broker.POLICY_PATH", launch_policy):
+        assert client_main(["--match-terminal-open", "/home/test/download.sh"]) == INTAKE_NOT_ENROLLED
+        launch_policy.write_text("{}")
+        assert client_main(["--match-terminal-open", "/home/test/download.sh"]) == LAUNCH_FAILED
 with patch.object(sys, "argv", ["all-os-openedr-run", "--intake-only", "--download", "/srv/Download file"]), \
         patch("all_os_openedr.launch_broker.read_local_file") as source, \
         patch("all_os_openedr.launch_broker.socket.socket") as client, \
