@@ -50,6 +50,7 @@ INTAKE_SOCKET_PATH = "/run/all-os-openedr-intake.sock"
 POLICY_PATH = Path("/etc/all-os-openedr-launch.json")
 INTAKE_CATALOG_PATH = Path("/etc/all-os-openedr-intake-verdicts.json")
 TERMINAL_SCOPE_PATH = Path("/etc/all-os-openedr-terminal-uids.json")
+MANAGED_BASH = "/usr/bin/all-os-openedr-bash"
 EXPORT_DIRECTORY = "/run/all-os-openedr-export"
 APPLICATION = re.compile(r"[a-z][a-z0-9-]{0,63}")
 FILE_IDENTITY = re.compile(r"[0-9a-f]{64}")
@@ -769,13 +770,18 @@ def select_shell(path, descriptor, mode):
         metadata = os.fstat(fd)
         if identity is None or file_identity(metadata) != identity:
             route, identity = LAUNCH_FAILED, None
-        elif mode in {"python-operand", "stock-shell-operand"} and route == INTAKE_NOT_ENROLLED:
-            # Stock interpreters reopen the operand after selection.
-            native = Path(path).absolute()
-            if (not stat.S_ISREG(metadata.st_mode) or not administrator_controls_path(native)
-                    or file_identity(native.stat()) != identity):
-                route, identity = LAUNCH_FAILED, None
-    except (OSError, ValueError, OverflowError):
+        elif route == INTAKE_NOT_ENROLLED:
+            require_admin = mode in {"python-operand", "stock-shell-operand"}
+            if host_input and pwd.getpwuid(os.getuid()).pw_shell == MANAGED_BASH:
+                require_admin = True
+            if require_admin:
+                # Source/startup selectors verify the path of the open descriptor.
+                # Stock interpreters must be able to reopen their original pathname safely.
+                native = Path(activation_path or path).absolute()
+                if (not stat.S_ISREG(metadata.st_mode) or not administrator_controls_path(native)
+                        or file_identity(native.stat()) != identity):
+                    route, identity = LAUNCH_FAILED, None
+    except (KeyError, OSError, ValueError, OverflowError):
         route, identity = LAUNCH_FAILED, None
     if host_input and route not in TERMINAL_NATIVE_ROUTES:
         verified = route in TERMINAL_DOWNLOAD_ROUTES
