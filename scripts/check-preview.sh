@@ -1758,7 +1758,9 @@ with patch("all_os_openedr.launch_broker.PEER", SimpleNamespace(size=struct.calc
                 snapshot.assert_not_called()
                 run_download.assert_not_called()
 viewer = {**policy["applications"]["fixture"], "document": True, "contain_only": True, "intake_document": "text"}
-for overrides in ({"document": False}, {"contain_only": False}, {"intake_document": "html"}, {"uids": [1001]}):
+for overrides in ({"document": False}, {"contain_only": False}, {"intake_document": "html"}, {"uids": [1001]},
+                  {"viewer_session_seconds": 120},
+                  *({"graphical": True, "viewer_session_seconds": value} for value in (True, 29, 601, "120"))):
     try:
         parse_policy({**intake_policy, "applications": {"viewer": {**viewer, **overrides}}})
     except ValueError:
@@ -1806,7 +1808,7 @@ with TemporaryDirectory() as temporary:
                 assert run_desktop_document(token, str(document)) == 0
                 launch_document.assert_called_once_with([action, f"--intake-document={document}", viewer_name],
                                                         input_enabled=False, expected_document=file_identity(document.stat()),
-                                                        report_success=False)
+                                                        report_success=False, announce_viewer=False)
                 launch_document.reset_mock()
                 document.write_bytes(b"replacement selection")
                 with redirect_stderr(StringIO()) as diagnostic:
@@ -1824,6 +1826,9 @@ with TemporaryDirectory() as temporary:
             assert options.arguments == viewer["arguments"]
             assert os.pread(io["document"], DOCUMENT_LIMIT, 0) == b"Selected document"
             assert "export" not in io
+            assert options.timeout == (120 if "display" in io else 30)
+            if "display" in io:
+                options.announce_ready()
             reporter(event, "isolated", "delegated_launch")
             return 0
 
@@ -1838,6 +1843,9 @@ with TemporaryDirectory() as temporary:
                 (document_request, True, viewer_policy, "delegated_launch"),
                 (document_request, False, viewer_policy, "invalid_request"),
                 ({"application": "viewer", "document": True}, False, viewer_policy, "intake_document_not_allowed"),
+                ({**document_request, "viewer_ready": True}, True, viewer_policy, "invalid_request"),
+                ({**document_request, "graphical": True, "viewer_ready": False}, True, viewer_policy, "invalid_request"),
+                ({**document_request, "graphical": True, "viewer_session_seconds": 120}, True, viewer_policy, "invalid_request"),
                 ({**document_request, "export": True}, True, viewer_policy, "invalid_request"),
                 ({**document_request, "document_selection": None}, True, viewer_policy, "invalid_request"),
                 (document_request, True, {**viewer_policy, "download_pending_uids": [1000]}, "request_not_authorized"),
@@ -1853,6 +1861,17 @@ with TemporaryDirectory() as temporary:
             upload.assert_not_called()
             snapshot.assert_called_with(policy["filesystem"], policy["uuid"], "downloads/alex", document_request["intake_document"],
                                         1000, identity="a" * 64, limit=DOCUMENT_LIMIT)
+            graphical_viewer = {**viewer, "graphical": True, "viewer_session_seconds": 120}
+            configured = parse_policy({**viewer_policy, "applications": {"viewer": graphical_viewer}})
+            peer, worker = socket.socketpair()
+            with peer, worker, patch("all_os_openedr.launch_broker.read_policy", return_value=configured), \
+                    patch("all_os_openedr.launch_broker.receive_descriptors", return_value=nullcontext((3,))), \
+                    patch("all_os_openedr.launch_broker.validate_host_display"):
+                send_message(peer, {**document_request, "graphical": True, "viewer_ready": True})
+                service(worker, intake_only=True)
+                assert peer.recv(len(b'{"ready_for_io":true}\n')) == b'{"ready_for_io":true}\n'
+                assert peer.recv(1) == b"R"
+                assert receive_message(peer, 1, prefix=peer.recv(1))["reason"] == "delegated_launch"
 for key in ("document", "export"):
     assert parse_policy({**download_policy, f"download_{key}_uids": [1000]})[-1][f"{key}_uids"] == [1000]
     for invalid in (True, [True], [1001], [1000, 1000]):

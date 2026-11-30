@@ -107,7 +107,7 @@ License: LGPL-2.0-or-later
      }
  }
  
-@@ -1557,7 +1584,191 @@
+@@ -1557,7 +1584,237 @@
      }
      else
      {
@@ -192,6 +192,7 @@ License: LGPL-2.0-or-later
 +typedef struct
 +{
 +    ActivateParameters *parameters;
++    GSubprocess *launcher;
 +    char *display_name;
 +    OpenedrLaunchMode mode;
 +} OpenedrLaunchResult;
@@ -205,8 +206,9 @@ License: LGPL-2.0-or-later
 +    ActivateParameters *parameters = launch->parameters;
 +    GtkWindow *parent = parameters->parent_window;
 +    g_autofree char *output = NULL;
++    g_autofree char *diagnostics = NULL;
 +    gboolean received = g_subprocess_communicate_utf8_finish (G_SUBPROCESS (source), result,
-+                                                               &output, NULL, NULL);
++                                                               &output, &diagnostics, NULL);
 +
 +    if (g_cancellable_is_cancelled (parameters->cancellable))
 +    {
@@ -215,9 +217,13 @@ License: LGPL-2.0-or-later
 +    }
 +    else if (!received || !g_subprocess_get_successful (G_SUBPROCESS (source)))
 +    {
-+        show_openedr_intake_error (parent, received && output != NULL && *output != '\0' ? output :
-+                                    launch->mode == OPENEDR_SCRIPT ? _("Could not read the contained script result.") :
-+                                    _("Could not open the protected document."));
++        const char *detail = launch->mode == OPENEDR_GRAPHICAL_DOCUMENT ? diagnostics : output;
++        if (parent != NULL)
++        {
++            show_openedr_intake_error (parent, received && detail != NULL && *detail != '\0' ? detail :
++                                        launch->mode == OPENEDR_SCRIPT ? _("Could not read the contained script result.") :
++                                        _("Could not open the protected document."));
++        }
 +    }
 +    else if (launch->mode != OPENEDR_GRAPHICAL_DOCUMENT)
 +    {
@@ -239,8 +245,32 @@ License: LGPL-2.0-or-later
 +    }
 +
 +    activation_parameters_unref (parameters);
++    g_object_unref (launch->launcher);
 +    g_free (launch->display_name);
 +    g_free (launch);
++}
++
++static void
++openedr_viewer_started (GObject      *source,
++                        GAsyncResult *result,
++                        gpointer      user_data)
++{
++    OpenedrLaunchResult *launch = user_data;
++    ActivateParameters *parameters = launch->parameters;
++    g_autoptr (GBytes) marker = g_input_stream_read_bytes_finish (G_INPUT_STREAM (source), result, NULL);
++
++    if (g_cancellable_is_cancelled (parameters->cancellable))
++    {
++        g_subprocess_force_exit (launch->launcher);
++    }
++    else if (marker != NULL && g_bytes_get_size (marker) == 1 &&
++             *(const char *) g_bytes_get_data (marker, NULL) == 'R' && parameters->timed_wait_active)
++    {
++        eel_timed_wait_stop (cancel_activate_callback, parameters);
++        parameters->timed_wait_active = FALSE;
++    }
++    g_subprocess_communicate_utf8_async (launch->launcher, NULL, parameters->cancellable,
++                                        openedr_launch_finished, launch);
 +}
 +
 +static void
@@ -251,8 +281,8 @@ License: LGPL-2.0-or-later
 +    g_autoptr (GFile) location = g_file_new_for_uri (item->uri);
 +    g_autofree char *path = g_file_get_path (location);
 +    const gboolean script = item->openedr_mode == OPENEDR_SCRIPT;
-+    const gboolean document = item->openedr_mode == OPENEDR_TEXT_DOCUMENT ||
-+                              item->openedr_mode == OPENEDR_GRAPHICAL_DOCUMENT;
++    const gboolean graphical = item->openedr_mode == OPENEDR_GRAPHICAL_DOCUMENT;
++    const gboolean document = item->openedr_mode == OPENEDR_TEXT_DOCUMENT || graphical;
 +    const char *launch_source = "--intake-only";
 +
 +    if (path == NULL)
@@ -271,7 +301,14 @@ License: LGPL-2.0-or-later
 +
 +    g_autoptr (GError) error = NULL;
 +    g_autoptr (GSubprocess) launcher = NULL;
-+    if (document)
++    if (graphical)
++    {
++        g_autofree char *parent_pid = g_strdup_printf ("%ld", (long) getpid ());
++        launcher = g_subprocess_new (G_SUBPROCESS_FLAGS_STDOUT_PIPE | G_SUBPROCESS_FLAGS_STDERR_PIPE,
++                                     &error, "/usr/bin/all-os-openedr-run", "--run-desktop-graphical-document",
++                                     parent_pid, item->openedr_identity, path, NULL);
++    }
++    else if (document)
 +    {
 +        launcher = g_subprocess_new (G_SUBPROCESS_FLAGS_STDOUT_PIPE | G_SUBPROCESS_FLAGS_STDERR_MERGE,
 +                                     &error, "/usr/bin/all-os-openedr-run", "--run-desktop-document",
@@ -293,14 +330,23 @@ License: LGPL-2.0-or-later
 +        OpenedrLaunchResult *result = g_new (OpenedrLaunchResult, 1);
 +        g_ref_count_inc (&parameters->ref_count);
 +        result->parameters = parameters;
++        result->launcher = g_object_ref (launcher);
 +        result->display_name = g_filename_display_basename (path);
 +        result->mode = item->openedr_mode;
-+        g_subprocess_communicate_utf8_async (launcher, NULL, parameters->cancellable,
-+                                            openedr_launch_finished, result);
++        if (graphical)
++        {
++            g_input_stream_read_bytes_async (g_subprocess_get_stdout_pipe (launcher), 1, G_PRIORITY_DEFAULT,
++                                             parameters->cancellable, openedr_viewer_started, result);
++        }
++        else
++        {
++            g_subprocess_communicate_utf8_async (launcher, NULL, parameters->cancellable,
++                                                openedr_launch_finished, result);
++        }
      }
  }
  
-@@ -1588,6 +1799,12 @@
+@@ -1588,6 +1845,12 @@
              continue;
          }
  
@@ -313,7 +359,7 @@ License: LGPL-2.0-or-later
          action = get_activation_action (file);
  
          switch (action)
-@@ -1692,6 +1909,15 @@
+@@ -1692,6 +1955,15 @@
          g_chdir (parameters->activation_directory);
      }
  
@@ -329,7 +375,7 @@ License: LGPL-2.0-or-later
      display = gtk_widget_get_display (GTK_WIDGET (parameters->parent_window));
      for (l = g_queue_peek_head_link (parameters->launch_files); l != NULL; l = l->next)
      {
-@@ -1823,7 +2049,7 @@
+@@ -1823,7 +2095,7 @@
          }
      }
  
@@ -338,7 +384,7 @@ License: LGPL-2.0-or-later
  }
  
  static void
-@@ -1904,7 +2130,7 @@
+@@ -1904,7 +2176,7 @@
  
      if (parameters->locations == NULL)
      {
@@ -347,7 +393,7 @@ License: LGPL-2.0-or-later
          return;
      }
  
-@@ -1928,6 +2154,237 @@
+@@ -1928,6 +2200,237 @@
  }
  
  
@@ -585,7 +631,7 @@ License: LGPL-2.0-or-later
  static void
  activate_callback (GList    *files,
                     gpointer  callback_data)
-@@ -1973,6 +2430,11 @@
+@@ -1973,6 +2476,11 @@
      {
          activation_mount_not_mounted (parameters);
      }
@@ -597,7 +643,7 @@ License: LGPL-2.0-or-later
      else
      {
          activate_files (parameters);
-@@ -2026,7 +2488,7 @@
+@@ -2026,7 +2534,7 @@
  
      if (parameters->locations == NULL)
      {
@@ -606,7 +652,7 @@ License: LGPL-2.0-or-later
          return;
      }
  
-@@ -2081,7 +2543,7 @@
+@@ -2081,7 +2589,7 @@
  
      if (parameters->locations == NULL)
      {
@@ -615,7 +661,7 @@ License: LGPL-2.0-or-later
          return;
      }
  
-@@ -2153,7 +2615,7 @@
+@@ -2153,7 +2661,7 @@
  
          if (error->code == G_IO_ERROR_CANCELLED)
          {
@@ -624,7 +670,7 @@ License: LGPL-2.0-or-later
              return;
          }
      }
-@@ -2244,7 +2706,7 @@
+@@ -2244,7 +2752,7 @@
  
          if (error->code == G_IO_ERROR_CANCELLED)
          {
@@ -633,7 +679,7 @@ License: LGPL-2.0-or-later
              return;
          }
      }
-@@ -2312,6 +2774,7 @@
+@@ -2312,6 +2820,7 @@
      nautilus_file_list_debug (files);
  
      parameters = g_new0 (ActivateParameters, 1);

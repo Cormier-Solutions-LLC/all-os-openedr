@@ -440,6 +440,9 @@ def contain_snapshot(snapshot, options, event, report, *, delegated, streams=Non
             "openedr_event": "executable.sandbox_created",
             "openedr_event_id": uuid.uuid4().hex,
         })
+        announce_ready = getattr(options, "announce_ready", None)
+        if announce_ready is not None:
+            announce_ready()
 
     exit_code, outcome, pid = sandbox(snapshot, options.arguments, options.timeout, script, on_created,
                                       streams=streams, document=document, export=export, cancelled=cancelled,

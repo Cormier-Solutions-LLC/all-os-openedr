@@ -34,7 +34,7 @@ from .containment import (
     valid_runtime_libraries,
 )
 from .download_intake import (
-    clear_ambient, file_identity, intake_snapshot, open_beneath, open_terminal_selection, relative_intake_path,
+    check_call, clear_ambient, file_identity, intake_snapshot, open_beneath, open_terminal_selection, relative_intake_path,
 )
 from .executable import MAX_EXECUTABLE_SIZE, POLICY_TARGET, file_version, read_catalog
 from .file_provenance import fd_field, visible_text
@@ -57,6 +57,7 @@ MAX_POLICY = 65536
 MAX_ARGUMENTS = 16
 MAX_ARGUMENT_BYTES = 256
 LAUNCH_TIMEOUT = 30
+MAX_VIEWER_SESSION = 600
 OUTPUT_LIMIT = 256 * 1024
 DOCUMENT_LIMIT = 8 * 1024 * 1024
 DOCUMENT_LENGTH = struct.Struct("!I")
@@ -75,6 +76,7 @@ TERMINAL_DOWNLOAD_ROUTES = {0: "--intake-only", ORDINARY_GRAPHICAL_DOWNLOAD: "--
 TERMINAL_FILE_ROUTES = {*TERMINAL_DOWNLOAD_ROUTES, *TERMINAL_NATIVE_ROUTES}
 PEER = struct.Struct("=iII")
 IO_READY = {"ready_for_io": True}
+VIEWER_READY = b"R"
 IO_OPTIONS = ("interactive", "document", "export", "graphical")
 DOWNLOAD_FILE_OPTIONS = ("document", "export")
 INTAKE_DOCUMENT_FORMATS = {".txt": "text", ".pdf": "pdf"}
@@ -92,9 +94,9 @@ HEALTH_RESULTS = frozenset({
 })
 
 
-def receive_message(connection, timeout):
+def receive_message(connection, timeout, *, prefix=b""):
     deadline = time.monotonic() + timeout
-    data = bytearray()
+    data = bytearray(prefix)
     while len(data) <= MAX_MESSAGE:
         remaining = deadline - time.monotonic()
         if remaining <= 0:
@@ -352,7 +354,9 @@ def parse_policy(value):
     desktop_defaults = set()
     for name, app in applications.items():
         if (not APPLICATION.fullmatch(name) or not isinstance(app, dict)
-                or not required <= app.keys() <= required.union(boolean_options, {"libraries", "intake_document"})
+                or not required <= app.keys() <= required.union(
+                    boolean_options, {"libraries", "intake_document", "viewer_session_seconds"},
+                )
                 or any(type(app.get(key, False)) is not bool for key in boolean_options)):
             raise ValueError("Invalid application policy")
         if not valid_runtime_libraries(app.get("libraries", []), limit=24 if "intake_document" in app else 16):
@@ -366,6 +370,11 @@ def parse_policy(value):
         if "intake_document" in app and (app["intake_document"] not in INTAKE_DOCUMENT_FORMATS.values() or not app.get("document")
                                          or not app.get("contain_only") or any(str(uid) not in intakes for uid in uids)):
             raise ValueError("An intake viewer needs containment, a supported document format, and enrolled callers")
+        if "viewer_session_seconds" in app:
+            duration = app["viewer_session_seconds"]
+            if ("intake_document" not in app or not app.get("graphical") or type(duration) is not int
+                    or not LAUNCH_TIMEOUT <= duration <= MAX_VIEWER_SESSION):
+                raise ValueError("Only a graphical intake viewer can have a 30 to 600 second session")
         if app.get("desktop_default"):
             if "intake_document" not in app or not (app.get("interactive") or app.get("graphical")):
                 raise ValueError("A default desktop viewer needs an intake format and a display mode")
@@ -629,19 +638,24 @@ def desktop_document_selection(path, policy):
     return None
 
 
-def run_desktop_document(token, path):
+def run_desktop_document(token, path, *, parent_pid=None):
     try:
+        if parent_pid is not None:
+            libc = ctypes.CDLL(None, use_errno=True)
+            check_call(libc.prctl(1, signal.SIGKILL, 0, 0, 0))  # PR_SET_PDEATHSIG
+            if parent_pid != str(os.getppid()):
+                raise ValueError("The requesting file manager ended before launch")
         if not FILE_IDENTITY.fullmatch(token):
             raise ValueError("Invalid desktop document selection")
         selection = desktop_document_selection(path, read_policy())
-        if selection is None or selection[3] != token:
+        if selection is None or selection[3] != token or (parent_pid is not None and selection[1] != "--graphical"):
             raise ValueError("The selected document or viewer changed")
     except (OSError, ValueError, RuntimeError):
         print("OpenEDR could not verify the selected document and viewer", file=sys.stderr)
         return LAUNCH_FAILED
     name, mode, identity, _ = selection
     return client_main([mode, f"--intake-document={path}", name], input_enabled=False,
-                       expected_document=identity, report_success=False)
+                       expected_document=identity, report_success=False, announce_viewer=parent_pid is not None)
 
 
 def terminal_route(path, resolved, *, descriptor=False, activation_path=None, bash_operand=False):
@@ -902,8 +916,10 @@ def service(connection, *, intake_only=False):
     operand_fields = request.keys() & SCRIPT_OPERANDS.keys()
     operand_field = next(iter(operand_fields), None)
     if intake_viewer:
-        valid = (request.keys() <= {"application", "intake_document", "document_selection", "document", "interactive", "graphical"}
+        valid = (request.keys() <= {"application", "intake_document", "document_selection", "document", "interactive",
+                                    "graphical", "viewer_ready"}
                  and isinstance(name, str) and APPLICATION.fullmatch(name) and request.get("document") is True
+                 and ("viewer_ready" not in request or request["viewer_ready"] is True and request.get("graphical") is True)
                  and isinstance(intake_document, str) and isinstance(document_selection, str)
                  and FILE_IDENTITY.fullmatch(document_selection))
     elif intake_only:
@@ -949,12 +965,20 @@ def service(connection, *, intake_only=False):
         if key in requested and not (app.get(key, False) or uid in app.get(f"{key}_uids", ())):
             block(f"{key}_not_allowed")
             return
+    graphical_viewer = intake_viewer and "graphical" in requested
     options = SimpleNamespace(
-        catalog=catalog, arguments=request.get("arguments", app["arguments"]), timeout=LAUNCH_TIMEOUT,
+        catalog=catalog, arguments=request.get("arguments", app["arguments"]),
+        timeout=app.get("viewer_session_seconds", LAUNCH_TIMEOUT) if graphical_viewer else LAUNCH_TIMEOUT,
         catalog_target=download_app.get("catalog_target"),
         script_operand=SCRIPT_OPERANDS.get(operand_field),
         allow_python=app.get("python", False) or uid in app.get("python_uids", ()),
     )
+    if request.get("viewer_ready"):
+        def announce_ready():
+            connection.settimeout(3)
+            connection.sendall(VIEWER_READY)
+
+        options.announce_ready = announce_ready
     if not download:
         options.execution_volume = filesystem, volume
         options.contain_only = app.get("contain_only", False)
@@ -1233,7 +1257,7 @@ def validate_reply(reply, export_requested):
         raise ValueError("Invalid export size")
 
 
-def client_main(args=None, *, input_enabled=True, expected_document=None, report_success=True):
+def client_main(args=None, *, input_enabled=True, expected_document=None, report_success=True, announce_viewer=False):
     if args is None:
         args = sys.argv[1:]
     if len(args) == 2 and args[0] == "--match-graphical-intake":
@@ -1246,6 +1270,8 @@ def client_main(args=None, *, input_enabled=True, expected_document=None, report
         return match_graphical_intake(args[1], ordinary=True, scripts=True, documents=True)
     if len(args) == 3 and args[0] == "--run-desktop-document":
         return run_desktop_document(args[1], args[2])
+    if len(args) == 4 and args[0] == "--run-desktop-graphical-document":
+        return run_desktop_document(args[2], args[3], parent_pid=args[1])
     if len(args) == 2 and args[0] == "--match-terminal-open":
         return select_terminal(args[1])
     if len(args) in (2, 3) and args[0] == "--match-terminal-descriptor":
@@ -1391,6 +1417,8 @@ def client_main(args=None, *, input_enabled=True, expected_document=None, report
                 request[options.operand_field] = True
             if options.graphical:
                 request["graphical"] = True
+            if announce_viewer:
+                request["viewer_ready"] = True
             if document is not None or intake_document is not None:
                 request["document"] = True
             if options.export is not None:
@@ -1420,7 +1448,22 @@ def client_main(args=None, *, input_enabled=True, expected_document=None, report
                     if not options.split_output:
                         print("Contained application exceeded the 256 KiB output limit", file=sys.stderr)
                     return LAUNCH_FAILED
-                reply = receive_message(connection, LAUNCH_TIMEOUT + 10)
+                response_timeout = LAUNCH_TIMEOUT + 10
+                if options.graphical and intake_document is not None:
+                    response_timeout = MAX_VIEWER_SESSION + 10
+                prefix = b""
+                if announce_viewer:
+                    connection.settimeout(LAUNCH_TIMEOUT + 10)
+                    prefix = connection.recv(1)
+                    if prefix == VIEWER_READY:
+                        sys.stdout.buffer.write(VIEWER_READY)
+                        sys.stdout.buffer.flush()
+                        prefix = b""
+                    elif prefix != b"{":
+                        raise ValueError("Invalid graphical viewer response")
+                    else:
+                        response_timeout = 3
+                reply = receive_message(connection, response_timeout, prefix=prefix)
             validate_reply(reply, options.export is not None)
             if "export_size" in reply:
                 try:

@@ -2,6 +2,7 @@
 
 ## 0.6.0 preview
 
+- Allow bounded reading sessions in approved Debian graphical viewers and dismiss Nautilus's opening dialog when containment starts.
 - Open protected documents in approved viewers from Nautilus on Debian 13.
 - Let enrolled Debian users read selected protected intake text and PDF documents through approved contained viewers.
 - Contain explicit managed Python script filenames passed to Debian Python 3.13 from an enrolled Bash terminal.
