@@ -10,7 +10,7 @@
 +#include <sys/wait.h>
 
  #if !defined (errno)
-@@ -5948,4 +5953,328 @@
+@@ -5948,4 +5953,342 @@
  /* Call execve (), handling interpreting shell scripts, and handling
     exec failures. */
 +static char *const openedr_environment[] = {"PATH=/usr/bin:/bin", "LANG=C.UTF-8", (char *) 0};
@@ -174,16 +174,30 @@
 +}
 +
 +static int
-+openedr_python_operand (char **args)
++openedr_python_operand (const char *command, char **args)
 +{
 +  char identity[66] = {0};
-+  int index, supported, selected, duplicate, route;
++  int index, supported, selected, duplicate, route, e;
 +
 +  index = openedr_python_filename (args, &supported);
 +  if (index == 0)
 +    return 0;
 +
 +  selected = open (args[index], O_PATH | O_CLOEXEC);
++  if (selected < 0)
++    {
++      e = errno;
++      if (e == ENOENT || e == ENOTDIR || e == EACCES || e == EPERM)
++        {
++          char *name = printable_filename (args[index], 0);
++          /* Keep Python's file-error status without reopening an unverified path. */
++          fprintf (stderr, _("%s: can't open file %s: [Errno %d] %s\n"), command, name, e, strerror (e));
++          if (name != args[index])
++            free (name);
++          return 2;
++        }
++      return EX_NOEXEC;
++    }
 +  if (selected >= 0 && selected < 3)
 +    {
 +      duplicate = fcntl (selected, F_DUPFD_CLOEXEC, 3);
@@ -226,7 +240,7 @@
 +      python.st_dev == metadata.st_dev && python.st_ino == metadata.st_ino)
 +    {
 +      close (selected);
-+      return openedr_python_operand (args);
++      return openedr_python_operand (command, args);
 +    }
 +  if (!S_ISREG (metadata.st_mode) || metadata.st_uid != current_user.uid || (metadata.st_mode & S_IXUSR) == 0)
 +    {
@@ -339,19 +353,22 @@
 +
  int
  shell_execve (command, args, env)
-@@ -5956,4 +6285,11 @@
+@@ -5956,4 +6299,14 @@
    char sample[HASH_BANG_BUFSIZ];
    int sample_len;
 +
-+  if (openedr_exec (command, args, env) != 0)
++  i = openedr_exec (command, args, env);
++  if (i == EX_NOEXEC)
 +    {
 +      internal_error (_("%s: OpenEDR refused the shell launch"), command);
 +      errno = EACCES;
 +      return EX_NOEXEC;
 +    }
++  if (i != 0)
++    return i;
 
    SETOSTYPE (0);		/* Some systems use for USG/POSIX semantics */
-@@ -5962,4 +6298,11 @@
+@@ -5962,4 +6315,11 @@
    CHECK_TERMSIG;
    SETOSTYPE (1);
 +
