@@ -1383,23 +1383,26 @@ with TemporaryDirectory() as temporary:
             send.assert_called_once_with(client_socket.return_value.__enter__.return_value,
                                          {"download": True, "interactive": True, "split_output": True,
                                           "bash_operand": True, "terminal_selection": identity, "arguments": ["arg"]})
-        with document.open("rb") as selected, outside.open("rb") as native, \
-                patch("all_os_openedr.launch_broker.identify_terminal_selection",
-                      side_effect=((ORDINARY_BASH_OPERAND, file_identity(document.stat())),
-                                   (ORDINARY_BASH_OPERAND, file_identity(document.stat())),
-                                   (INTAKE_NOT_ENROLLED, file_identity(outside.stat())))), \
-                patch("all_os_openedr.launch_broker.syslog.openlog"), \
-                patch("all_os_openedr.launch_broker.syslog.syslog") as audit, redirect_stdout(StringIO()) as source:
-            assert client_main(["--match-bash-source", str(document), str(selected.fileno())]) == LAUNCH_FAILED
-            refusal = json.loads(audit.call_args.args[1])
-            assert refusal["openedr_selection_identity"] == file_identity(document.stat())
-            assert refusal["openedr_containment_reason"] == "managed_source_requires_isolation"
-            assert client_main(["--match-bash-source", str(document), str(native.fileno())]) == LAUNCH_FAILED
-            assert json.loads(audit.call_args.args[1])["openedr_containment_reason"] == "source_selection_refused"
-            assert source.getvalue() == ""
-            assert client_main(["--match-bash-source", str(outside), str(native.fileno())]) == INTAKE_NOT_ENROLLED
-            assert source.getvalue().strip() == file_identity(outside.stat())
-            assert audit.call_count == 2
+        for mode in ("source", "startup"):
+            check = f"--match-bash-{mode}"
+            with document.open("rb") as selected, outside.open("rb") as native, \
+                    patch("all_os_openedr.launch_broker.identify_terminal_selection",
+                          side_effect=((ORDINARY_BASH_OPERAND, file_identity(document.stat())),
+                                       (ORDINARY_BASH_OPERAND, file_identity(document.stat())),
+                                       (INTAKE_NOT_ENROLLED, file_identity(outside.stat())))), \
+                    patch("all_os_openedr.launch_broker.syslog.openlog"), \
+                    patch("all_os_openedr.launch_broker.syslog.syslog") as audit, redirect_stdout(StringIO()) as output:
+                assert client_main([check, str(document), str(selected.fileno())]) == LAUNCH_FAILED
+                refusal = json.loads(audit.call_args.args[1])
+                assert refusal["openedr_event"] == f"bash.{mode}_decision"
+                assert refusal["openedr_selection_identity"] == file_identity(document.stat())
+                assert refusal["openedr_containment_reason"] == f"managed_{mode}_requires_isolation"
+                assert client_main([check, str(document), str(native.fileno())]) == LAUNCH_FAILED
+                assert json.loads(audit.call_args.args[1])["openedr_containment_reason"] == f"{mode}_selection_refused"
+                assert output.getvalue() == ""
+                assert client_main([check, str(outside), str(native.fileno())]) == INTAKE_NOT_ENROLLED
+                assert output.getvalue().strip() == file_identity(outside.stat())
+                assert audit.call_count == 2
         try:
             read_graphical_download(str(script), route=ORDINARY_DESKTOP_SCRIPT, identity="a" * 64)
         except ValueError:
@@ -1996,8 +1999,9 @@ selector_version=$(sh packaging/debian/nautilus-intake/build-local.sh --selector
 bash_selector_version=$(sh packaging/debian/bash-containment/build-local.sh --selector-version)
 bash_operand_version=$(sh packaging/debian/bash-containment/build-local.sh --operand-version)
 bash_source_policy_version=$(sh packaging/debian/bash-containment/build-local.sh --source-policy-version)
+bash_startup_policy_version=$(sh packaging/debian/bash-containment/build-local.sh --startup-policy-version)
 test "$(dpkg-deb --field "$package" Provides)" = \
-    "all-os-openedr-graphical-intake-selector (= $selector_version), all-os-openedr-shell-selector (= $bash_selector_version), all-os-openedr-shell-operands (= $bash_operand_version), all-os-openedr-shell-source-policy (= $bash_source_policy_version)"
+    "all-os-openedr-graphical-intake-selector (= $selector_version), all-os-openedr-shell-selector (= $bash_selector_version), all-os-openedr-shell-operands (= $bash_operand_version), all-os-openedr-shell-source-policy (= $bash_source_policy_version), all-os-openedr-shell-startup-policy (= $bash_startup_policy_version)"
 previous=
 for version in 0.1.0-nightly.20260101.gffffffffffff 0.1.0-nightly.20260101.r.9.gffffffffffff \
     0.1.0-nightly.20260101.r.10.g000000000000 0.1.0; do

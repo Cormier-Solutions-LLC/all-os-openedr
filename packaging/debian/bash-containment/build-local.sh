@@ -6,6 +6,7 @@ case ${1-} in
     --selector-version) printf '%s\n' 1; exit ;;
     --operand-version) printf '%s\n' 1; exit ;;
     --source-policy-version) printf '%s\n' 1; exit ;;
+    --startup-policy-version) printf '%s\n' 1; exit ;;
 esac
 source=${1:?usage: build-local.sh BASH_5.2.37-2.dsc OUTPUT_DIRECTORY}
 output=${2:?usage: build-local.sh BASH_5.2.37-2.dsc OUTPUT_DIRECTORY}
