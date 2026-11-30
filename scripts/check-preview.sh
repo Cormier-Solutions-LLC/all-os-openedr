@@ -79,8 +79,14 @@ with TemporaryDirectory() as temporary:
         assert "openedr_executable_sha256" not in observation
     catalog = Path(temporary) / "catalog.json"
     catalog.write_text(json.dumps({"schema": 1, "verdicts": {digest: "trusted"}}))
+    target = "1" * 32
+    assert read_catalog(catalog, target=target) == (None, {})
     if os.geteuid() == 0:
         assert read_catalog(catalog)[1] == {digest: "trusted"}
+        catalog.write_text(json.dumps({"schema": 2, "target": target, "revision": 1,
+                                       "signer": "test-signer", "verdicts": {digest: "untrusted"}}))
+        assert read_catalog(catalog, target=target)[1] == {digest: "untrusted"}
+        assert read_catalog(catalog, target="2" * 32) == (None, {})
     catalog.chmod(0o666)
     assert read_catalog(catalog) == (None, {})
     assert read_catalog(None) == (None, {})
@@ -506,21 +512,42 @@ with TemporaryDirectory() as temporary:
     sensor = ExecutableOpen.__new__(ExecutableOpen)
     sensor.catalog, sensor.catalog_version, sensor.catalog_id, sensor.verdicts = catalog_path, None, None, {}
 
-    def read_sample_catalog(path):
+    def read_sample_catalog(path, *, target=None, allow_unscoped_policy=True):
         data = path.read_bytes()
-        return hashlib.sha256(data).hexdigest(), parse_catalog(data)["verdicts"]
+        catalog = parse_catalog(data)
+        if target is not None and catalog.get("target") != target:
+            return None, {}
+        if target is None and not allow_unscoped_policy and catalog["schema"] == 2:
+            return None, {}
+        return hashlib.sha256(data).hexdigest(), catalog["verdicts"]
 
     with patch("all_os_openedr.executable.read_catalog", side_effect=read_sample_catalog) as read, \
             patch("all_os_openedr.executable_policy.CATALOG", catalog_path):
         sensor.refresh_catalog()
         sensor.refresh_catalog()
-        read.assert_called_once_with(catalog_path)
+        read.assert_called_once_with(catalog_path, target=None, allow_unscoped_policy=True)
         with catalog_path.open("rb") as previous:
             update_catalog(policy_payload)
             assert parse_catalog(previous.read())["schema"] == 1
         sensor.refresh_catalog()
         assert read.call_count == 2 and sensor.verdicts == policy_catalog["verdicts"]
         assert sensor.catalog_id == hashlib.sha256(policy_payload).hexdigest()
+        enrollment_path = Path(temporary) / "policy-enrollment.json"
+        with patch("all_os_openedr.executable.SIGNED_CATALOG", catalog_path), \
+                patch("all_os_openedr.executable.SIGNED_CATALOG_ENROLLMENT", enrollment_path), \
+                patch("all_os_openedr.executable.read_catalog_target", return_value="9" * 32) as target:
+            sensor.refresh_catalog()
+            assert sensor.catalog_id is None and sensor.verdicts == {}
+            target.return_value = policy_catalog["target"]
+            sensor.refresh_catalog()
+            assert sensor.catalog_id == hashlib.sha256(policy_payload).hexdigest()
+            target.return_value = None
+            sensor.refresh_catalog()
+            assert sensor.catalog_id is None and sensor.verdicts == {}
+            enrollment_path.touch()
+            catalog_path.write_bytes(b'{"schema":1,"verdicts":{}}')
+            sensor.refresh_catalog()
+            assert sensor.catalog_id is None and sensor.verdicts == {}
 policy_feed = ElementTree.parse(integration / "policy-localfile.xml")
 assert policy_feed.findtext("location") == "/var/log/all-os-openedr-policy/changes.jsonl"
 policy_receipt = policy_event("applied", policy_catalog["target"], policy_catalog, hashlib.sha256(policy_payload).hexdigest())
@@ -1694,6 +1721,8 @@ sed "s|/usr/lib/all-os-openedr|$work/package/usr/lib/all-os-openedr|g" \
     "$work/package/usr/bin/all-os-openedr-enroll-intake" | sh -s -- stage --help >/dev/null
 sed "s|/usr/lib/all-os-openedr|$work/package/usr/lib/all-os-openedr|g" \
     "$work/package/usr/bin/all-os-openedr-enroll-intake" | sh -s -- withdraw --help >/dev/null
+sed "s|/usr/lib/all-os-openedr|$work/package/usr/lib/all-os-openedr|g" \
+    "$work/package/usr/bin/all-os-openedr-enroll-intake" | sh -s -- use-signed-catalog --help >/dev/null
 python3 - <<'PY'
 import os
 import stat
@@ -1763,6 +1792,30 @@ with (patch.object(enrollment, "broker_ids", return_value=(broker, 901)),
     sockets.assert_not_called()
     assert policy["download_pending_uids"] == [1001]
     assert check.call_args_list == [call(account, broker), call(second, broker)]
+
+target = "1" * 32
+with (patch.object(enrollment, "broker_ids", return_value=(broker, 901)),
+      patch.object(enrollment, "accounts_for_uids", return_value=[account, second]),
+      patch.object(enrollment, "published_file"),
+      patch.object(enrollment, "stored_policy", return_value=(b"sample-policy", policy.copy())),
+      patch.object(enrollment.executable_policy, "protected_directory"),
+      patch.object(enrollment.executable_policy, "local_target", return_value=target),
+      patch.object(enrollment.executable_policy, "current_catalog") as catalog,
+      patch.object(enrollment.executable_policy, "publish_sensor_target") as publish_target,
+      patch.object(enrollment, "write_launch_policy") as publish):
+    catalog.return_value = ("legacy", {"schema": 1})
+    try:
+        enrollment.use_signed_catalog()
+    except ValueError as error:
+        assert "Apply a signed executable policy revision" in str(error)
+    else:
+        raise AssertionError("managed containment adopted an unsigned catalog")
+    publish.assert_not_called()
+    catalog.return_value = ("verified", {"schema": 2, "revision": 3})
+    enrollment.use_signed_catalog()
+    publish_target.assert_called_once_with(target)
+    publish.assert_called_once_with({**policy, "catalog": str(enrollment.executable_policy.CATALOG),
+                                     "catalog_target": target}, broker, 901, previous=b"sample-policy")
 PY
 for unit in all-os-openedr-health.service all-os-openedr-health.timer all-os-openedr-removable-storage.service \
     all-os-openedr-removable-copies.service all-os-openedr-tcp.service all-os-openedr-dns.service; do
