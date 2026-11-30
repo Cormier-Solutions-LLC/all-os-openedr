@@ -9,8 +9,10 @@ import grp
 import json
 import os
 import pwd
+import queue
 import re
 import select
+import signal
 import socket
 import stat
 import struct
@@ -203,18 +205,19 @@ def receive_descriptors(connection, tag, count):
 
 
 @contextmanager
-def receive_pipes(connection):
-    with receive_descriptors(connection, b"I", 2) as descriptors:
+def receive_pipes(connection, *, split_output=False):
+    modes = (os.O_RDONLY, os.O_WRONLY, os.O_WRONLY) if split_output else (os.O_RDONLY, os.O_WRONLY)
+    with receive_descriptors(connection, b"S" if split_output else b"I", len(modes)) as descriptors:
         identities = []
-        for fd, mode in zip(descriptors, (os.O_RDONLY, os.O_WRONLY), strict=True):
+        for fd, mode in zip(descriptors, modes, strict=True):
             info = os.fstat(fd)
             access = fcntl.fcntl(fd, fcntl.F_GETFL) & (os.O_PATH | os.O_ACCMODE)
             if (not stat.S_ISFIFO(info.st_mode) or os.readlink(f"/proc/self/fd/{fd}") != f"pipe:[{info.st_ino}]"
                     or access != mode):
                 raise ValueError("Unexpected interactive pipe type or direction")
             identities.append((info.st_dev, info.st_ino))
-        if identities[0] == identities[1]:
-            raise ValueError("Expected separate input and output pipes")
+        if len(set(identities)) != len(descriptors):
+            raise ValueError("Expected separate interactive pipes")
         yield descriptors
 
 
@@ -621,7 +624,7 @@ def run_shell_selection(path, identity, arguments):
     if route not in TERMINAL_DOWNLOAD_ROUTES or observed != identity:
         print("OpenEDR could not verify the selected shell executable", file=sys.stderr)
         return LAUNCH_FAILED
-    return client_main(["--interactive", TERMINAL_DOWNLOAD_ROUTES[route], f"--terminal-selection={identity}",
+    return client_main(["--interactive", "--split-output", TERMINAL_DOWNLOAD_ROUTES[route], f"--terminal-selection={identity}",
                         f"--download={path}", *(f"--argument={argument}" for argument in arguments)])
 
 
@@ -713,18 +716,20 @@ def service(connection, *, intake_only=False):
     intake_path = request.get("intake_path")
     identity = request.get("terminal_selection")
     name = request.get("application")
+    split_output = request.get("split_output", False)
     if intake_only:
-        valid = (request.keys() <= {"download", "intake_path", "arguments", "terminal_selection", *IO_OPTIONS}
+        valid = (request.keys() <= {"download", "intake_path", "arguments", "terminal_selection", "split_output", *IO_OPTIONS}
                  and request.get("download") is True and isinstance(intake_path, str)
                  and ("terminal_selection" not in request or request.get("interactive") is True
                       and isinstance(identity, str) and FILE_IDENTITY.fullmatch(identity)))
     elif download:
-        valid = request.keys() <= {"download", "arguments", *IO_OPTIONS} and request["download"] is True
+        valid = request.keys() <= {"download", "arguments", "split_output", *IO_OPTIONS} and request["download"] is True
     else:
         valid = (request.keys() <= {"application", *IO_OPTIONS} and isinstance(name, str)
                  and APPLICATION.fullmatch(name))
     if (not valid or not valid_arguments(request.get("arguments", []))
             or any(request.get(key, True) is not True for key in IO_OPTIONS)
+            or ("split_output" in request and (split_output is not True or request.get("interactive") is not True))
             or {"interactive", "graphical"} <= request.keys()):
         block("invalid_request")
         return
@@ -742,7 +747,7 @@ def service(connection, *, intake_only=False):
         block("request_not_authorized")
         return
     event["openedr_containment_application"] = "downloaded file" if download else name
-    requested = request.keys() - {"application", "download", "intake_path", "arguments", "terminal_selection"}
+    requested = request.keys() - {"application", "download", "intake_path", "arguments", "terminal_selection", "split_output"}
     for key in IO_OPTIONS:
         if key in requested and not (app.get(key, False) or uid in app.get(f"{key}_uids", ())):
             block(f"{key}_not_allowed")
@@ -797,7 +802,7 @@ def service(connection, *, intake_only=False):
                 return
         if "interactive" in requested:
             try:
-                launch_io["streams"] = stack.enter_context(receive_pipes(connection))
+                launch_io["streams"] = stack.enter_context(receive_pipes(connection, split_output=split_output))
             except (OSError, ValueError):
                 block("invalid_interactive_streams")
                 return
@@ -861,46 +866,141 @@ def forward_input(fd):
             output.flush()
 
 
+def plain_text(text):
+    return "".join(char if char.isprintable() or char in "\n\t" else "?" for char in text)
+
+
 def print_output(text):
-    sys.stdout.write("".join(char if char.isprintable() or char in "\n\t" else "?" for char in text))
+    sys.stdout.write(plain_text(text))
     sys.stdout.flush()
 
 
-def exchange_pipes(connection, *, input_enabled=True):
-    with ExitStack() as stack:
-        input_read, input_write = os.pipe2(os.O_CLOEXEC)
-        stack.callback(os.close, input_write)
-        try:
-            output_read, output_write = os.pipe2(os.O_CLOEXEC)
-            stack.callback(os.close, output_read)
+class OutputPipeClosed(Exception):
+    """A caller's output destination closed before delivery."""
+
+
+def write_split_output(fd, chunks, stopped, failures):
+    writable = select.poll()
+    writable.register(fd, select.POLLOUT)
+    try:
+        while (data := chunks.get()) is not None and not stopped.is_set():
+            remaining = memoryview(data)
+            while remaining and not stopped.is_set():
+                try:
+                    written = os.write(fd, remaining)
+                except BlockingIOError:
+                    writable.poll(50)
+                else:
+                    remaining = remaining[written:]
+    except BrokenPipeError:
+        failures.put(OutputPipeClosed())
+    except OSError as error:
+        failures.put(error)
+    finally:
+        os.close(fd)
+
+
+def forward_split_output(output_fds):
+    poll = select.poll()
+    sources = {}
+    workers = []
+    stopped = threading.Event()
+    failures = queue.SimpleQueue()
+    remaining = OUTPUT_LIMIT
+    try:
+        for source, output in zip(output_fds, (sys.stdout, sys.stderr), strict=True):
+            target = output.fileno()
+            poll.register(source, select.POLLIN)
+            poll.register(target, 0)  # Error and hangup events are reported even between writes.
+            chunks = queue.SimpleQueue()
+            decoder = codecs.getincrementaldecoder("utf-8")(errors="replace")
+            sources[source] = chunks, decoder
+            fd = os.dup(target)  # Keep the caller's descriptor flags and file position semantics.
+            worker = threading.Thread(target=write_split_output, args=(fd, chunks, stopped, failures), daemon=True)
+            workers.append((worker, chunks))
             try:
-                descriptors = array.array("i", (input_read, output_write))
-                if connection.sendmsg([b"I"], [(socket.SOL_SOCKET, socket.SCM_RIGHTS, descriptors)]) != 1:
-                    raise OSError("Could not send interactive pipes")
-            finally:
-                os.close(output_write)
-        finally:
-            os.close(input_read)
+                worker.start()
+            except RuntimeError as error:
+                os.close(fd)
+                raise OSError("Could not start the output writer") from error
+        # The shared input limit also bounds queued output. Slow user destinations
+        # must not keep the broker's pipes or the other destination from progressing.
+        while sources or any(worker.is_alive() for worker, _ in workers):
+            if not failures.empty():
+                raise failures.get_nowait()
+            for fd, events in poll.poll(50):
+                if fd not in sources:
+                    if events & (select.POLLERR | select.POLLHUP | select.POLLNVAL):
+                        raise OutputPipeClosed
+                    continue
+                chunks, decoder = sources[fd]
+                data = os.read(fd, min(4096, remaining + 1))
+                if len(data) > remaining:
+                    return False
+                remaining -= len(data)
+                text = plain_text(decoder.decode(data, final=not data))
+                if text:
+                    chunks.put(text.encode("utf-8"))
+                if not data:
+                    chunks.put(None)
+                    poll.unregister(fd)
+                    del sources[fd]
+        if not failures.empty():
+            raise failures.get_nowait()
+        return True
+    finally:
+        stopped.set()
+        for _, chunks in workers:
+            chunks.put(None)
+
+
+def exchange_pipes(connection, *, input_enabled=True, split_output=False):
+    if split_output and (sys.stdout is None or sys.stderr is None):
+        raise OutputPipeClosed
+    with ExitStack() as readers, ExitStack() as input_owner:
+        input_read, input_write = os.pipe2(os.O_CLOEXEC)
+        input_owner.callback(os.close, input_write)
+        outputs = []
+        with ExitStack() as transferred:
+            transferred.callback(os.close, input_read)
+            descriptors = array.array("i", [input_read])
+            for _ in range(2 if split_output else 1):
+                output_read, output_write = os.pipe2(os.O_CLOEXEC)
+                readers.callback(os.close, output_read)
+                transferred.callback(os.close, output_write)
+                outputs.append(output_read)
+                descriptors.append(output_write)
+            tag = b"S" if split_output else b"I"
+            if connection.sendmsg([tag], [(socket.SOL_SOCKET, socket.SCM_RIGHTS, descriptors)]) != 1:
+                raise OSError("Could not send interactive pipes")
         if input_enabled:
             # The input thread owns the write end and can signal EOF while output is still active.
             worker = threading.Thread(target=forward_input, args=(input_write,), daemon=True)
             worker.start()
+            input_owner.pop_all()
         else:
-            os.close(input_write)
-        stack.pop_all()
-        try:
-            decoder = codecs.getincrementaldecoder("utf-8")(errors="replace")
-            remaining = OUTPUT_LIMIT
-            while data := os.read(output_read, min(4096, remaining + 1)):
-                if len(data) > remaining:
+            input_owner.close()
+        if split_output:
+            try:
+                complete = forward_split_output(outputs)
+            except OutputPipeClosed:
+                with suppress(OSError):
                     connection.shutdown(socket.SHUT_RDWR)
-                    return False
-                remaining -= len(data)
-                print_output(decoder.decode(data))
-            print_output(decoder.decode(b"", final=True))
-            return True
-        finally:
-            os.close(output_read)
+                raise
+            if not complete:
+                with suppress(OSError):
+                    connection.shutdown(socket.SHUT_RDWR)
+            return complete
+        decoder = codecs.getincrementaldecoder("utf-8")(errors="replace")
+        remaining = OUTPUT_LIMIT
+        while data := os.read(outputs[0], min(4096, remaining + 1)):
+            if len(data) > remaining:
+                connection.shutdown(socket.SHUT_RDWR)
+                return False
+            remaining -= len(data)
+            print_output(decoder.decode(data))
+        print_output(decoder.decode(b"", final=True))
+        return True
 
 
 def validate_reply(reply, export_requested):
@@ -960,6 +1060,7 @@ def client_main(args=None, *, input_enabled=True):
     download_source.add_argument("--ordinary-script", action="store_true",
                                  help="require an executable script from the account's managed Downloads folder")
     parser.add_argument("--terminal-selection", help=argparse.SUPPRESS)
+    parser.add_argument("--split-output", action="store_true", help=argparse.SUPPRESS)
     display_mode = parser.add_mutually_exclusive_group()
     display_mode.add_argument("--interactive", action="store_true", help="connect standard input and plain-text output")
     display_mode.add_argument("--graphical", action="store_true", help="open a nested window in a local Wayland session")
@@ -974,6 +1075,8 @@ def client_main(args=None, *, input_enabled=True):
         parser.error("--ordinary-download requires --download FILE with --graphical or --interactive")
     if options.ordinary_script and (options.download is None or not options.interactive):
         parser.error("--ordinary-script requires --interactive --download FILE")
+    if options.split_output and (options.download is None or not options.interactive):
+        parser.error("--split-output requires --interactive --download FILE")
     if options.terminal_selection is not None and (not FILE_IDENTITY.fullmatch(options.terminal_selection)
             or not options.interactive or not (options.intake_only or options.ordinary_download or options.ordinary_script)):
         parser.error("Invalid terminal selection")
@@ -1023,6 +1126,8 @@ def client_main(args=None, *, input_enabled=True):
                     request["terminal_selection"] = options.terminal_selection
             if options.interactive:
                 request["interactive"] = True
+            if options.split_output:
+                request["split_output"] = True
             if options.graphical:
                 request["graphical"] = True
             if document is not None:
@@ -1048,8 +1153,12 @@ def client_main(args=None, *, input_enabled=True):
                     except (OSError, ValueError):
                         print("Could not connect to the local Wayland session display", file=sys.stderr)
                         return LAUNCH_FAILED
-                if options.interactive and not exchange_pipes(connection, input_enabled=input_enabled):
-                    print("Contained application exceeded the 256 KiB output limit", file=sys.stderr)
+                if options.interactive and not exchange_pipes(
+                    connection, input_enabled=input_enabled, split_output=options.split_output,
+                ):
+                    # The shell's stderr reader can be the stalled destination.
+                    if not options.split_output:
+                        print("Contained application exceeded the 256 KiB output limit", file=sys.stderr)
                     return LAUNCH_FAILED
                 reply = receive_message(connection, LAUNCH_TIMEOUT + 10)
             validate_reply(reply, options.export is not None)
@@ -1061,6 +1170,8 @@ def client_main(args=None, *, input_enabled=True):
                     return LAUNCH_FAILED
     except KeyboardInterrupt:
         return 130
+    except OutputPipeClosed:
+        return 128 + signal.SIGPIPE
     except (OSError, ValueError, RecursionError):
         print("Launch service unavailable or request refused", file=sys.stderr)
         return LAUNCH_FAILED

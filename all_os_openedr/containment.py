@@ -129,13 +129,14 @@ def run_backend(command, descriptors, status_fd, timeout, on_created, *, streams
             on_created(identity)
 
     observer = None
-    stdin, stdout = streams if streams is not None else (subprocess.DEVNULL, subprocess.DEVNULL)
+    stdin, stdout, *diagnostics = streams if streams is not None else (subprocess.DEVNULL, subprocess.DEVNULL)
+    stderr = diagnostics[0] if diagnostics else stdout
     try:
         if cancelled is not None and cancelled():
             raise ClientDisconnected
         spawn_ns = time.monotonic_ns()
         with subprocess.Popen(
-            command, stdin=stdin, stdout=stdout, stderr=stdout,
+            command, stdin=stdin, stdout=stdout, stderr=stderr,
             pass_fds=descriptors, env={"PATH": "/usr/bin"},
         ) as process:
             deadline = time.monotonic() + timeout

@@ -1355,10 +1355,18 @@ with TemporaryDirectory() as temporary:
             assert identity == file_identity(script.stat())
             assert client_main(["--run-shell-selection", identity, str(script), "--", "--quiet", "", "[a b]"]) == 126
             send.assert_called_once_with(client_socket.return_value.__enter__.return_value,
-                                         {"download": True, "interactive": True, "arguments": ["--quiet", "", "[a b]"]})
+                                         {"download": True, "interactive": True, "split_output": True,
+                                          "arguments": ["--quiet", "", "[a b]"]})
             send.reset_mock()
             assert client_main(["--run-shell-selection", "0" * 64, str(script), "--"]) == LAUNCH_FAILED
             send.assert_not_called()
+        with patch("all_os_openedr.launch_broker.socket.socket"), \
+                patch("all_os_openedr.launch_broker.send_snapshot"), \
+                patch("all_os_openedr.launch_broker.receive_message", return_value={"ready_for_io": True}), \
+                patch("all_os_openedr.launch_broker.exchange_pipes", return_value=False), \
+                redirect_stderr(StringIO()) as diagnostics:
+            assert client_main(["--interactive", "--split-output", "--download", str(script)]) == LAUNCH_FAILED
+            assert diagnostics.getvalue() == ""
         try:
             read_graphical_download(str(script), route=ORDINARY_DESKTOP_SCRIPT, identity="a" * 64)
         except ValueError:
@@ -1618,6 +1626,9 @@ with peer, worker:
         launch_app.assert_not_called()
 for request in ({"download": "path"}, {"download": True, "application": "fixture"},
                 {"download": True, "interactive": True, "graphical": True},
+                {"download": True, "split_output": True},
+                {"download": True, "interactive": True, "split_output": 1},
+                {"application": "fixture", "interactive": True, "split_output": True},
                 {"application": "fixture", "graphical": False}, {"application": "fixture", "graphical": "bad:1"},
                 {"download": True, "export": "host-file"}, {"download": True, "path": "/host/file"},
                 {"download": True, "intake_path": "/srv/execution/downloads/alex/test"},
@@ -1984,16 +1995,20 @@ test -f "$work/package/usr/share/nautilus-python/extensions/all-os-openedr-nauti
 test -x "$work/package/usr/lib/all-os-openedr/all-os-openedr-desktop-download"
 test -f "$work/package/usr/lib/all-os-openedr/all_os_openedr/desktop_script.py"
 python3 - <<'PY'
+import array
+import fcntl
 import os
+import select
 import socket
 import sys
 from concurrent.futures import ThreadPoolExecutor
-from contextlib import redirect_stdout
+from contextlib import redirect_stderr, redirect_stdout, suppress
 from io import StringIO
+from tempfile import TemporaryFile
 from unittest.mock import patch
 
 from all_os_openedr import desktop_script
-from all_os_openedr.launch_broker import OUTPUT_LIMIT, exchange_pipes, receive_pipes
+from all_os_openedr.launch_broker import OUTPUT_LIMIT, OutputPipeClosed, exchange_pipes, receive_pipes
 
 def client(args, *, input_enabled):
     assert args == ["--interactive", "--ordinary-script", "--download", "fixture"]
@@ -2021,6 +2036,68 @@ for payload, success in ((b"caf\xc3\xa9\x1b\xff\n", True), (b"A" * OUTPUT_LIMIT 
             assert len(output.getvalue()) <= OUTPUT_LIMIT
             assert "X" not in output.getvalue()
             assert writer.recv(1) == b""
+
+for stdout, stderr, success in ((b"caf\xc3\xa9\n", b"warning\x1b\n", True),
+                                (b"A" * (OUTPUT_LIMIT // 2), b"B" * (OUTPUT_LIMIT // 2) + b"X", False)):
+    reader, writer = socket.socketpair()
+    with (reader, writer, ThreadPoolExecutor(max_workers=1) as pool,
+          TemporaryFile(mode="w+", encoding="utf-8") as output, TemporaryFile(mode="w+", encoding="utf-8") as errors,
+          redirect_stdout(output), redirect_stderr(errors)):
+        capture = pool.submit(exchange_pipes, reader, input_enabled=False, split_output=True)
+        with receive_pipes(writer, split_output=True) as (input_fd, output_fd, error_fd):
+            assert os.read(input_fd, 1) == b""
+            assert os.write(output_fd, stdout) == len(stdout)
+            with suppress(BrokenPipeError):
+                os.write(error_fd, stderr)
+        assert capture.result(timeout=5) is success
+        output.seek(0)
+        errors.seek(0)
+        if success:
+            assert output.read() == "caf\u00e9\n"
+            assert errors.read() == "warning?\n"
+        else:
+            combined = output.read() + errors.read()
+            assert len(combined) <= OUTPUT_LIMIT and "X" not in combined
+
+blocked_read, blocked_write = os.pipe()
+diagnostic_read, diagnostic_write = os.pipe()
+reader, writer = socket.socketpair()
+with (reader, writer, ThreadPoolExecutor(max_workers=1) as pool,
+      os.fdopen(blocked_write, "w") as output, os.fdopen(diagnostic_write, "w") as errors,
+      redirect_stdout(output), redirect_stderr(errors)):
+    available = fcntl.fcntl(blocked_write, fcntl.F_GETPIPE_SZ)
+    assert os.write(blocked_write, b"A" * available) == available
+    capture = pool.submit(exchange_pipes, reader, input_enabled=False, split_output=True)
+    try:
+        with receive_pipes(writer, split_output=True) as (_, output_fd, error_fd):
+            os.write(output_fd, b"waiting\n")
+            os.write(error_fd, b"independent\n")
+            assert select.select([diagnostic_read], [], [], 3)[0]
+            assert os.read(diagnostic_read, 32) == b"independent\n"
+    finally:
+        os.close(blocked_read)
+        os.close(diagnostic_read)
+    try:
+        capture.result(timeout=5)
+        raise AssertionError("Did not report the closed output pipe")
+    except OutputPipeClosed:
+        assert writer.recv(1) == b""
+
+reader, writer = socket.socketpair()
+input_read, input_write = os.pipe()
+output_read, output_write = os.pipe()
+try:
+    with reader, writer:
+        duplicated = array.array("i", [input_read, output_write, output_write])
+        writer.sendmsg([b"S"], [(socket.SOL_SOCKET, socket.SCM_RIGHTS, duplicated)])
+        try:
+            with receive_pipes(reader, split_output=True):
+                raise AssertionError("Accepted duplicated stream pipe")
+        except ValueError:
+            pass
+finally:
+    for fd in (input_read, input_write, output_read, output_write):
+        os.close(fd)
 PY
 test -x "$work/package/usr/lib/all-os-openedr/all-os-openedr-launch-broker"
 test -x "$work/package/usr/lib/all-os-openedr/all-os-openedr-containment-audit"
