@@ -455,7 +455,8 @@ def contain_snapshot(snapshot, options, event, report, *, delegated, streams=Non
     return exit_code
 
 
-def launch_download(snapshot, options, event, *, reporter, streams=None, cancelled=None, libraries=(), display=None):
+def launch_download(snapshot, options, event, *, reporter, streams=None, document=None, export=None, cancelled=None,
+                    libraries=(), display=None):
     fd = snapshot.fileno()
     if fcntl.fcntl(fd, fcntl.F_GET_SEALS) & IMMUTABLE_SEALS != IMMUTABLE_SEALS:
         reporter(event, "blocked", "invalid_download")
@@ -469,8 +470,8 @@ def launch_download(snapshot, options, event, *, reporter, streams=None, cancell
     event.update(evidence)
     if not check_verdict(event, verdicts, reporter):
         return LAUNCH_FAILED
-    return contain_snapshot(snapshot, options, event, reporter, delegated=True, streams=streams, cancelled=cancelled,
-                            libraries=libraries, display=display)
+    return contain_snapshot(snapshot, options, event, reporter, delegated=True, streams=streams, document=document,
+                            export=export, cancelled=cancelled, libraries=libraries, display=display)
 
 
 def launch(options, event, *, delegated=False, reporter=None, streams=None, document=None, export=None, cancelled=None,

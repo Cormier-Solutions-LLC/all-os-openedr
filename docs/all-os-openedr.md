@@ -478,6 +478,19 @@ gio mime application/x-pie-executable all-os-openedr-contain-graphical-download.
 
 On a GIO-based desktop, set the containment entry as the default for eligible file types for the enrolled account. For example, use `gio mime application/x-pie-executable all-os-openedr-contain-download.desktop` for PIE binaries. Thunar can launch a file with execute permission directly on an executable mount. For a managed Downloads directory, use a `noexec` mount together with the MIME association. On Debian 13, Thunar routed an ELF with execute permission from a `noexec` Downloads mount through containment. Apply the account IMA policy to cover direct native launches from other locations. [GIO application associations](https://manpages.debian.org/trixie/libglib2.0-bin/gio.1.en.html)
 
+#### Exchange selected files with a contained download
+
+On a managed endpoint, grant document input, file export, or both to an active local account. Each grant applies to the account's explicitly requested launches through either download socket.
+
+```bash
+sudo all-os-openedr-enroll-intake download-files alex --document --export
+all-os-openedr-run --interactive --download ./converter --document ./report.txt --export ./converted.txt
+```
+
+The program receives a read-only snapshot at `/run/openedr/document` followed by a private writable file at `/run/openedr/export` when both options are requested. The input and output each have an 8 MiB limit. The client publishes the export under the requesting account after a successful contained exit. Use a new destination on a local filesystem such as ext4. The client rejects an existing destination, including a symlink, and publishes the output with owner-only permissions. The program receives only the two sandbox paths. Kernel isolation and the active executable verdict still apply with Wazuh offline.
+
+`download-files USER` replaces that account's grants with the flags supplied. Run it with neither flag to clear both. Withdrawing the account also removes its grants. Automatic desktop opens continue without file grants unless the caller supplies explicit input or output options.
+
 #### Enroll a Debian 13 endpoint for offline containment
 
 On a fresh Debian 13 amd64 endpoint with the standard IMA-enabled kernel, install the All OS OpenEDR package, `acl`, `bubblewrap`, and `python3-seccomp`. Give a dedicated ext4 filesystem its own UUID and root-owned mount path, such as `/srv/openedr-intake`. Mount it persistently with `noexec,nodev,nosuid`. Ensure it comes up at boot before the account uses it. Choose an existing local account and keep its normal data on other filesystems.

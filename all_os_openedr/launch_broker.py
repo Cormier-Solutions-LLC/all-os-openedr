@@ -54,6 +54,7 @@ ORDINARY_DESKTOP_SCRIPT = 5
 PEER = struct.Struct("=iII")
 IO_READY = {"ready_for_io": True}
 IO_OPTIONS = ("interactive", "document", "export", "graphical")
+DOWNLOAD_FILE_OPTIONS = ("document", "export")
 HEALTH_CANARY = br"""#!/bin/sh
 [ ! -e /etc/passwd ] || exit 2
 printf 'probe\n' > /tmp/openedr-health || exit 3
@@ -209,7 +210,8 @@ def parse_policy(value):
     staged = {"filesystem", "uuid", "applications"}
     download_settings = {"download_uids", "download_libraries", "download_python", "download_python_uids",
                          "download_intakes", "download_pending_uids", "download_withdrawing_uid",
-                         "download_graphical", "download_graphical_folders"}
+                         "download_graphical", "download_graphical_folders",
+                         *(f"download_{key}_uids" for key in DOWNLOAD_FILE_OPTIONS)}
     if (not isinstance(value, dict) or not base <= value.keys() <= base | staged | download_settings | {"catalog_target"}
             or type(value["schema"]) is not int or value["schema"] != 1):
         raise ValueError("Invalid launch policy schema")
@@ -240,6 +242,13 @@ def parse_policy(value):
                 or len(set(python_uids)) != len(python_uids) or not set(python_uids) <= set(download_uids)):
             raise ValueError("Python requires a list of enrolled download UIDs or the legacy global permission")
         download_app["python_uids"] = python_uids
+    for key in DOWNLOAD_FILE_OPTIONS:
+        if f"download_{key}_uids" in value:
+            file_uids = value[f"download_{key}_uids"]
+            if (not valid_uids(file_uids) or len(set(file_uids)) != len(file_uids)
+                    or not set(file_uids) <= set(download_uids)):
+                raise ValueError(f"Download {key} requires a list of enrolled download UIDs")
+            download_app[f"{key}_uids"] = file_uids
     if "download_graphical" in value:
         if type(value["download_graphical"]) is not bool:
             raise ValueError("Invalid download graphical permission")
@@ -525,10 +534,10 @@ def service(connection, *, intake_only=False):
     intake_path = request.get("intake_path")
     name = request.get("application")
     if intake_only:
-        valid = (request.keys() <= {"download", "interactive", "graphical", "intake_path"}
+        valid = (request.keys() <= {"download", "intake_path", *IO_OPTIONS}
                  and request.get("download") is True and isinstance(intake_path, str))
     elif download:
-        valid = request.keys() <= {"download", "interactive", "graphical"} and request["download"] is True
+        valid = request.keys() <= {"download", *IO_OPTIONS} and request["download"] is True
     else:
         valid = (request.keys() <= {"application", *IO_OPTIONS} and isinstance(name, str)
                  and APPLICATION.fullmatch(name))
@@ -552,7 +561,7 @@ def service(connection, *, intake_only=False):
     event["openedr_containment_application"] = "downloaded file" if download else name
     requested = request.keys() - {"application", "download", "intake_path"}
     for key in IO_OPTIONS:
-        if key in requested and not app.get(key, False):
+        if key in requested and not (app.get(key, False) or uid in app.get(f"{key}_uids", ())):
             block(f"{key}_not_allowed")
             return
     options = SimpleNamespace(
@@ -766,8 +775,6 @@ def client_main(args=None, *, input_enabled=True):
         parser.error("--ordinary-download requires --graphical --download FILE")
     if options.ordinary_script and (options.download is None or not options.interactive):
         parser.error("--ordinary-script requires --interactive --download FILE")
-    if options.download is not None and (options.document is not None or options.export is not None):
-        parser.error("Document and export options require an enrolled application")
     if options.application is not None and not APPLICATION.fullmatch(options.application):
         parser.error("Use a lowercase application name with letters, digits, and hyphens")
     try:

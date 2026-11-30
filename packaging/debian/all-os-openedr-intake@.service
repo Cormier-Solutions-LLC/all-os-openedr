@@ -15,6 +15,7 @@ AmbientCapabilities=CAP_SETUID
 ProtectHome=yes
 ProtectSystem=strict
 PrivateTmp=yes
+TemporaryFileSystem=/run/all-os-openedr-export:rw,nosuid,nodev,noexec,size=16M,mode=1777
 UMask=0077
 RuntimeMaxSec=60s
 TasksMax=48
