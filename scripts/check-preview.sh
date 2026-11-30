@@ -1248,7 +1248,8 @@ from all_os_openedr.download_intake import file_identity, relative_intake_path
 from all_os_openedr.launch_broker import (
     DESKTOP_DESCRIPTOR_REFUSED, INTAKE_NOT_ENROLLED, INTAKE_SOCKET_PATH, LAUNCH_FAILED,
     ORDINARY_DESKTOP_SCRIPT, ORDINARY_GRAPHICAL_DOWNLOAD, TERMINAL_UNENROLLED,
-    client_main, graphical_intake_directory, match_graphical_intake, read_graphical_download, run_terminal_native,
+    ORDINARY_BASH_OPERAND, client_main, graphical_intake_directory, match_graphical_intake, read_graphical_download,
+    run_terminal_native,
     terminal_scope_excludes,
 )
 from tempfile import TemporaryDirectory
@@ -1315,6 +1316,7 @@ with TemporaryDirectory() as temporary:
         assert match_graphical_intake(str(executable), ordinary=True) == ORDINARY_GRAPHICAL_DOWNLOAD
         assert match_graphical_intake(str(executable)) == INTAKE_NOT_ENROLLED
         assert match_graphical_intake(str(document), ordinary=True) == INTAKE_NOT_ENROLLED
+        assert match_graphical_intake(str(document), ordinary=True, terminal=True, bash_operand=True) == ORDINARY_BASH_OPERAND
         assert match_graphical_intake(str(document), ordinary=True, scripts=True, terminal=True) == LAUNCH_FAILED
         assert match_graphical_intake(str(alias), ordinary=True) == LAUNCH_FAILED
         descriptor = folder / "Local launcher.DESKTOP"
@@ -1367,6 +1369,20 @@ with TemporaryDirectory() as temporary:
                 redirect_stderr(StringIO()) as diagnostics:
             assert client_main(["--interactive", "--split-output", "--download", str(script)]) == LAUNCH_FAILED
             assert diagnostics.getvalue() == ""
+        document.chmod(0o600)
+        with document.open("rb") as selected, patch("all_os_openedr.launch_broker.identify_terminal_selection",
+                   return_value=(ORDINARY_BASH_OPERAND, file_identity(document.stat()))), \
+                patch("all_os_openedr.launch_broker.socket.socket") as client_socket, \
+                patch("all_os_openedr.launch_broker.send_message") as send, \
+                patch("all_os_openedr.launch_broker.receive_message", return_value={
+                    "decision": "blocked", "reason": "catalog_denied", "event_id": "a" * 32, "exit_code": 126,
+                }), redirect_stdout(StringIO()) as operand_selection, redirect_stderr(StringIO()):
+            assert client_main(["--match-bash-operand", str(document), str(selected.fileno())]) == 0
+            identity = operand_selection.getvalue().strip()
+            assert client_main(["--run-bash-operand", identity, str(document), "--", "arg"]) == 126
+            send.assert_called_once_with(client_socket.return_value.__enter__.return_value,
+                                         {"download": True, "interactive": True, "split_output": True,
+                                          "bash_operand": True, "terminal_selection": identity, "arguments": ["arg"]})
         try:
             read_graphical_download(str(script), route=ORDINARY_DESKTOP_SCRIPT, identity="a" * 64)
         except ValueError:
@@ -1629,6 +1645,10 @@ for request in ({"download": "path"}, {"download": True, "application": "fixture
                 {"download": True, "split_output": True},
                 {"download": True, "interactive": True, "split_output": 1},
                 {"application": "fixture", "interactive": True, "split_output": True},
+                {"download": True, "interactive": True, "bash_operand": True},
+                {"download": True, "interactive": True, "split_output": True, "bash_operand": "bash"},
+                {"download": True, "interactive": True, "split_output": True, "bash_operand": True},
+                {"download": True, "interactive": True, "split_output": True, "terminal_selection": "a" * 64},
                 {"application": "fixture", "graphical": False}, {"application": "fixture", "graphical": "bad:1"},
                 {"download": True, "export": "host-file"}, {"download": True, "path": "/host/file"},
                 {"download": True, "intake_path": "/srv/execution/downloads/alex/test"},
@@ -1957,8 +1977,9 @@ package="$work/all-os-openedr_0.1.0-ci_all.deb"
 test "$(dpkg-deb --field "$package" Version)" = '0.1.0~ci'
 selector_version=$(sh packaging/debian/nautilus-intake/build-local.sh --selector-version)
 bash_selector_version=$(sh packaging/debian/bash-containment/build-local.sh --selector-version)
+bash_operand_version=$(sh packaging/debian/bash-containment/build-local.sh --operand-version)
 test "$(dpkg-deb --field "$package" Provides)" = \
-    "all-os-openedr-graphical-intake-selector (= $selector_version), all-os-openedr-shell-selector (= $bash_selector_version)"
+    "all-os-openedr-graphical-intake-selector (= $selector_version), all-os-openedr-shell-selector (= $bash_selector_version), all-os-openedr-shell-operands (= $bash_operand_version)"
 previous=
 for version in 0.1.0-nightly.20260101.gffffffffffff 0.1.0-nightly.20260101.r.9.gffffffffffff \
     0.1.0-nightly.20260101.r.10.g000000000000 0.1.0; do
@@ -2004,11 +2025,42 @@ import sys
 from concurrent.futures import ThreadPoolExecutor
 from contextlib import redirect_stderr, redirect_stdout, suppress
 from io import StringIO
-from tempfile import TemporaryFile
+from pathlib import Path
+from tempfile import TemporaryDirectory, TemporaryFile
 from unittest.mock import patch
 
 from all_os_openedr import desktop_script
-from all_os_openedr.launch_broker import OUTPUT_LIMIT, OutputPipeClosed, exchange_pipes, receive_pipes
+from all_os_openedr.containment import IMMUTABLE_SEALS
+from all_os_openedr.download_intake import file_identity
+from all_os_openedr.launch_broker import (
+    OUTPUT_LIMIT, OutputPipeClosed, exchange_pipes, forward_input, receive_bash_operand, receive_pipes, send_descriptor,
+)
+
+input_read, input_write = os.pipe()
+os.close(input_read)
+with patch("all_os_openedr.launch_broker.os.read", side_effect=(b"unread input", b"")):
+    forward_input(input_write)
+
+with TemporaryDirectory() as directory:
+    path = Path(directory) / "script"
+    path.write_bytes(b"exit 0\n")
+    with path.open("rb") as operand:
+        identity = file_identity(os.fstat(operand.fileno()))
+        sender, receiver = socket.socketpair()
+        with sender, receiver:
+            send_descriptor(sender, b"B", operand.fileno())
+            with receive_bash_operand(receiver, folder=directory, uid=os.getuid(), identity=identity) as snapshot:
+                assert snapshot.read() == b"exit 0\n"
+                assert fcntl.fcntl(snapshot, fcntl.F_GET_SEALS) & IMMUTABLE_SEALS == IMMUTABLE_SEALS
+        for folder, expected in ((directory, "0" * 64), (f"{directory}/elsewhere", identity)):
+            sender, receiver = socket.socketpair()
+            with sender, receiver:
+                send_descriptor(sender, b"B", operand.fileno())
+                try:
+                    with receive_bash_operand(receiver, folder=folder, uid=os.getuid(), identity=expected):
+                        raise AssertionError("Accepted an out-of-scope Bash operand")
+                except ValueError:
+                    pass
 
 def client(args, *, input_enabled):
     assert args == ["--interactive", "--ordinary-script", "--download", "fixture"]

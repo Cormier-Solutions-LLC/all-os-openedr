@@ -70,7 +70,7 @@ def file_identity(metadata):
 
 
 @contextmanager
-def open_terminal_selection(path):
+def open_terminal_selection(path, *, require_regular=True):
     resolved = Path(path).resolve(strict=True)
     libc = ctypes.CDLL(None, use_errno=True)
     parent = str(resolved.parent).removeprefix("/") or "."
@@ -83,7 +83,7 @@ def open_terminal_selection(path):
         fd = open_beneath(libc, directory, os.fsencode(resolved.name), same_mount=False)
         try:
             metadata = os.fstat(fd)
-            if not stat.S_ISREG(metadata.st_mode):
+            if require_regular and not stat.S_ISREG(metadata.st_mode):
                 raise ValueError("The terminal selection must be a regular file")
             yield resolved, directory, fd, metadata
         finally:

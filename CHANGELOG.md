@@ -2,6 +2,7 @@
 
 ## 0.6.0 preview
 
+- Contain regular script-file operands passed to the optional Debian Bash shell from enrolled Downloads or protected intake, including non-executable scripts.
 - Keep stdout and stderr separate for contained commands in the optional Debian Bash shell, including pipelines and redirections.
 - Ship an optional, versioned Debian 13 Bash package with corresponding source for offline containment of direct launches from enrolled directories.
 - Include the systemd state of enabled kernel sensors in Debian endpoint health evidence and Wazuh alerts.

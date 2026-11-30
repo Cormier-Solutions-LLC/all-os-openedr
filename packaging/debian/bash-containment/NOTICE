@@ -1,6 +1,7 @@
 This is a modified GNU Bash built from Debian's Bash 5.2.37-2 source.
 All OS OpenEDR added an opt-in executable selector for local containment
 on 2026-11-29.
+The opt-in shell gained script operand containment on 2026-11-30.
 This Bash build and its source patch use GNU GPL version 3 or later.
 The enclosed COPYING and Debian copyright files retain the license terms
 and copyright notices for Bash and its bundled sources.
