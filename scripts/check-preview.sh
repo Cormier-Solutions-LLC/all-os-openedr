@@ -1399,6 +1399,11 @@ with TemporaryDirectory() as temporary:
             trusted.return_value = True
             assert client_main(command) == INTAKE_NOT_ENROLLED
             assert output.getvalue().strip() == file_identity(outside.stat())
+        with patch("all_os_openedr.launch_broker.match_graphical_intake", return_value=TERMINAL_UNENROLLED) as scope:
+            command = ["--match-python-operand", str(outside.with_name("missing.py")), "-1"]
+            assert client_main(command) == TERMINAL_UNENROLLED
+            scope.return_value = INTAKE_NOT_ENROLLED
+            assert client_main(command) == LAUNCH_FAILED
         for mode in ("source", "startup"):
             check = f"--match-bash-{mode}"
             with document.open("rb") as selected, outside.open("rb") as native, \

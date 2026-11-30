@@ -1154,6 +1154,10 @@ def client_main(args=None, *, input_enabled=True):
     shell_checks = {"--match-shell-open": "shell", "--match-bash-operand": "operand", "--match-python-operand": "python-operand",
                     "--match-bash-source": "source", "--match-bash-startup": "startup"}
     if len(args) == 3 and args[0] in shell_checks:
+        if args[0] == "--match-python-operand" and args[2] == "-1":
+            # An unsuccessful file open can only establish that the account has no enrollment.
+            route = match_graphical_intake(args[1], ordinary=True, terminal=True, bash_operand=True)
+            return TERMINAL_UNENROLLED if route == TERMINAL_UNENROLLED else LAUNCH_FAILED
         return select_shell(args[1], args[2], shell_checks[args[0]])
     shell_runs = {"--run-shell-selection": None, "--run-bash-operand": "--bash-operand",
                   "--run-python-operand": "--python-operand"}

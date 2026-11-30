@@ -10,7 +10,7 @@
 +#include <sys/wait.h>
 
  #if !defined (errno)
-@@ -5948,4 +5953,348 @@
+@@ -5948,4 +5953,351 @@
  /* Call execve (), handling interpreting shell scripts, and handling
     exec failures. */
 +static char *const openedr_environment[] = {"PATH=/usr/bin:/bin", "LANG=C.UTF-8", (char *) 0};
@@ -55,7 +55,7 @@
 +      char *probe[] = {(char *) openedr_client, (char *) selector, (char *) command, descriptor, (char *) 0};
 +      snprintf (descriptor, sizeof descriptor, "%d", selected);
 +      if (dup2 (output, STDOUT_FILENO) < 0 || fcntl (STDOUT_FILENO, F_SETFD, 0) < 0 ||
-+          fcntl (selected, F_SETFD, 0) < 0)
++          (selected >= 0 && fcntl (selected, F_SETFD, 0) < 0))
 +        _exit (EX_NOEXEC);
 +      if (output != STDOUT_FILENO)
 +        close (output);
@@ -188,6 +188,9 @@
 +  if (selected < 0)
 +    {
 +      e = errno;
++      if (openedr_selection (args[index], -1, "--match-python-operand", identity) == OPENEDR_UNENROLLED &&
++          identity[0] == '\0')
++        return 0;
 +      if (e == ENOENT || e == ENOTDIR || e == EACCES || e == EPERM)
 +        {
 +          char *name = printable_filename (args[index], 0);
@@ -359,7 +362,7 @@
 +
  int
  shell_execve (command, args, env)
-@@ -5956,4 +6305,14 @@
+@@ -5956,4 +6308,14 @@
    char sample[HASH_BANG_BUFSIZ];
    int sample_len;
 +
@@ -374,7 +377,7 @@
 +    return i;
 
    SETOSTYPE (0);		/* Some systems use for USG/POSIX semantics */
-@@ -5962,4 +6321,11 @@
+@@ -5962,4 +6324,11 @@
    CHECK_TERMSIG;
    SETOSTYPE (1);
 +
