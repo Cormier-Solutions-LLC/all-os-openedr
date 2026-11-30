@@ -1248,7 +1248,7 @@ from all_os_openedr.download_intake import file_identity, relative_intake_path
 from all_os_openedr.launch_broker import (
     DESKTOP_DESCRIPTOR_REFUSED, DESKTOP_GRAPHICAL_DOCUMENT, DESKTOP_TEXT_DOCUMENT, INTAKE_NOT_ENROLLED, INTAKE_SOCKET_PATH, LAUNCH_FAILED,
     ORDINARY_DESKTOP_SCRIPT, ORDINARY_GRAPHICAL_DOWNLOAD, TERMINAL_UNENROLLED,
-    ORDINARY_BASH_OPERAND, client_main, graphical_intake_directory, match_graphical_intake, read_graphical_download,
+    ORDINARY_BASH_OPERAND, client_main, graphical_intake_directory, match_graphical_intake, open_account_download,
     run_desktop_document, run_terminal_native,
     terminal_scope_excludes,
 )
@@ -1293,6 +1293,20 @@ for invalid in ({"1001": "/home/alex/Downloads"}, {"1000": "/"}, {"1000": "/home
         pass
     else:
         raise AssertionError("Accepted an invalid ordinary graphical downloads folder")
+for invalid in ({"1000": []}, {"1000": "/home/alex/Project"}, {"1001": ["/home/alex/Project"]},
+                {"1000": ["/home/alex/./Project"]}, {"1000": ["/home/alex/Project"] * 2}):
+    try:
+        parse_policy({**intake_policy, "download_graphical": True, "download_workspace_folders": invalid})
+    except ValueError:
+        pass
+    else:
+        raise AssertionError("Accepted an invalid workspace grant")
+
+def read_graphical_download(path, *, route=ORDINARY_GRAPHICAL_DOWNLOAD, identity=None):
+    with open_account_download(path, route=route, identity=identity) as (_, selected, observed):
+        assert observed == file_identity(os.fstat(selected.fileno()))
+        return selected.read()
+
 with TemporaryDirectory() as temporary:
     folder = Path(temporary) / "Downloads"
     folder.mkdir()
@@ -1305,14 +1319,36 @@ with TemporaryDirectory() as temporary:
     script.chmod(0o700)
     alias = folder / "app alias"
     alias.symlink_to(executable)
-    selected_policy = parse_policy({**intake_policy, "download_graphical": True,
-                                    "download_graphical_folders": {"1000": str(folder)}})
+    project = folder.parent / "Project"
+    unpacked = folder.parent / "Unpacked app"
+    project.mkdir()
+    unpacked.mkdir()
+    managed_script = project / "Build script"
+    managed_script.write_bytes(script.read_bytes())
+    managed_script.chmod(0o700)
+    managed_executable = unpacked / "Native app"
+    managed_executable.write_bytes(executable.read_bytes())
+    uid = os.getuid()
+    if uid == 0:
+        uid = 1000
+        for path in (folder, executable, document, script, project, unpacked, managed_script, managed_executable):
+            os.chown(path, uid, -1)
+    selected_policy = parse_policy({**intake_policy, "download_graphical": True, "download_uids": [uid],
+                                    "download_intakes": {str(uid): "downloads/alex"},
+                                    "download_graphical_folders": {str(uid): str(folder)},
+                                    "download_workspace_folders": {str(uid): [str(project), str(unpacked)]}})
     with (patch("all_os_openedr.launch_broker.read_policy", return_value=selected_policy),
-          patch("all_os_openedr.launch_broker.os.getuid", return_value=1000),
+          patch("all_os_openedr.launch_broker.os.getuid", return_value=uid),
           patch("all_os_openedr.launch_broker.os.getegid", return_value=123),
           patch("all_os_openedr.launch_broker.os.getgroups", return_value=[]),
           patch("all_os_openedr.launch_broker.grp.getgrnam") as launch_group):
         launch_group.return_value.gr_gid = 123
+        for path, route in ((managed_script, ORDINARY_DESKTOP_SCRIPT), (managed_executable, ORDINARY_GRAPHICAL_DOWNLOAD)):
+            with redirect_stdout(StringIO()) as selection:
+                assert client_main(["--match-desktop-activation", str(path)]) == route
+            assert selection.getvalue().strip() == file_identity(path.stat())
+            assert match_graphical_intake(str(path), ordinary=True, scripts=True, terminal=True) == route
+            assert read_graphical_download(str(path), route=route) == path.read_bytes()
         assert match_graphical_intake(str(executable), ordinary=True) == ORDINARY_GRAPHICAL_DOWNLOAD
         assert match_graphical_intake(str(executable)) == INTAKE_NOT_ENROLLED
         assert match_graphical_intake(str(document), ordinary=True) == INTAKE_NOT_ENROLLED
@@ -1358,6 +1394,7 @@ with TemporaryDirectory() as temporary:
             assert client_main(["--run-shell-selection", identity, str(script), "--", "--quiet", "", "[a b]"]) == 126
             send.assert_called_once_with(client_socket.return_value.__enter__.return_value,
                                          {"download": True, "interactive": True, "split_output": True,
+                                          "ordinary_kind": "script", "terminal_selection": identity,
                                           "arguments": ["--quiet", "", "[a b]"]})
             send.reset_mock()
             assert client_main(["--run-shell-selection", "0" * 64, str(script), "--"]) == LAUNCH_FAILED
@@ -2195,7 +2232,7 @@ from all_os_openedr import desktop_script
 from all_os_openedr.containment import IMMUTABLE_SEALS
 from all_os_openedr.download_intake import file_identity
 from all_os_openedr.launch_broker import (
-    OUTPUT_LIMIT, OutputPipeClosed, exchange_pipes, forward_input, open_graphical_download, receive_script_operand,
+    OUTPUT_LIMIT, OutputPipeClosed, exchange_pipes, forward_input, open_graphical_download, receive_ordinary_selection,
     receive_pipes, send_descriptors,
 )
 
@@ -2212,7 +2249,7 @@ with TemporaryDirectory() as directory:
         sender, receiver = socket.socketpair()
         with sender, receiver:
             send_descriptors(sender, b"B", folder_fd, operand.fileno())
-            with receive_script_operand(receiver, folder=directory, uid=os.getuid(), identity=identity) as snapshot:
+            with receive_ordinary_selection(receiver, folders=(directory,), uid=os.getuid(), identity=identity) as snapshot:
                 assert snapshot.read() == b"exit 0\n"
                 assert fcntl.fcntl(snapshot, fcntl.F_GET_SEALS) & IMMUTABLE_SEALS == IMMUTABLE_SEALS
         for folder, expected in ((directory, "0" * 64), (f"{directory}/elsewhere", identity)):
@@ -2220,7 +2257,7 @@ with TemporaryDirectory() as directory:
             with sender, receiver:
                 send_descriptors(sender, b"B", folder_fd, operand.fileno())
                 try:
-                    with receive_script_operand(receiver, folder=folder, uid=os.getuid(), identity=expected):
+                    with receive_ordinary_selection(receiver, folders=(folder,), uid=os.getuid(), identity=expected):
                         raise AssertionError("Accepted an out-of-scope Bash operand")
                 except ValueError:
                     pass
@@ -2228,7 +2265,7 @@ with TemporaryDirectory() as directory:
         with sender, receiver, patch("all_os_openedr.launch_broker.fd_field", side_effect=("3", "4")):
             send_descriptors(sender, b"B", folder_fd, operand.fileno())
             try:
-                with receive_script_operand(receiver, folder=directory, uid=os.getuid(), identity=identity):
+                with receive_ordinary_selection(receiver, folders=(directory,), uid=os.getuid(), identity=identity):
                     raise AssertionError("Accepted a Bash operand from a different mount")
             except ValueError as error:
                 assert "mount" in str(error)

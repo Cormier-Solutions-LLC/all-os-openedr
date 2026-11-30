@@ -56,6 +56,7 @@ MAX_MESSAGE = 4096
 MAX_POLICY = 65536
 MAX_ARGUMENTS = 16
 MAX_ARGUMENT_BYTES = 256
+MAX_WORKSPACES = 16
 LAUNCH_TIMEOUT = 30
 MAX_VIEWER_SESSION = 600
 OUTPUT_LIMIT = 256 * 1024
@@ -80,6 +81,7 @@ VIEWER_READY = b"R"
 IO_OPTIONS = ("interactive", "document", "export", "graphical")
 DOWNLOAD_FILE_OPTIONS = ("document", "export")
 INTAKE_DOCUMENT_FORMATS = {".txt": "text", ".pdf": "pdf"}
+ORDINARY_ROUTES = {"elf": ORDINARY_GRAPHICAL_DOWNLOAD, "script": ORDINARY_DESKTOP_SCRIPT}
 HEALTH_CANARY = br"""#!/bin/sh
 [ ! -e /etc/passwd ] || exit 2
 printf 'probe\n' > /tmp/openedr-health || exit 3
@@ -253,12 +255,18 @@ def valid_arguments(arguments):
         return False
 
 
+def canonical_folder(folder):
+    return isinstance(folder, str) and "\0" not in folder and folder.startswith("/") and all(
+        part not in ("", ".", "..") for part in folder.split("/")[1:]
+    )
+
+
 def parse_policy(value):
     base = {"schema", "catalog"}
     staged = {"filesystem", "uuid", "applications"}
     download_settings = {"download_uids", "download_libraries", "download_python", "download_python_uids",
                          "download_intakes", "download_pending_uids", "download_withdrawing_uid",
-                         "download_graphical", "download_graphical_folders",
+                         "download_graphical", "download_graphical_folders", "download_workspace_folders",
                          *(f"download_{key}_uids" for key in DOWNLOAD_FILE_OPTIONS)}
     if (not isinstance(value, dict) or not base <= value.keys() <= base | staged | download_settings | {"catalog_target"}
             or type(value["schema"]) is not int or value["schema"] != 1):
@@ -324,14 +332,21 @@ def parse_policy(value):
         withdrawing = value["download_withdrawing_uid"]
         if type(withdrawing) is not int or withdrawing not in download_app.get("pending_uids", ()):
             raise ValueError("A withdrawing account must be blocked in the launch policy")
-    folders = value.get("download_graphical_folders", {})
-    if not isinstance(folders, dict) or len(folders) > 256:
+    primary = value.get("download_graphical_folders", {})
+    workspaces = value.get("download_workspace_folders", {})
+    if not isinstance(primary, dict) or len(primary) > 256 or not isinstance(workspaces, dict) or len(workspaces) > 256:
         raise ValueError("Invalid graphical download folder mapping")
-    for account, folder in folders.items():
-        if (account not in intakes or not download_app.get("graphical") or not isinstance(folder, str)
-                or "\0" in folder or not folder.startswith("/")
-                or any(part in ("", ".", "..") for part in folder.split("/")[1:])):
-            raise ValueError("A graphical download folder needs an enrolled intake UID and an absolute directory")
+    folders = {}
+    for account, folder in primary.items():
+        if account not in intakes or not download_app.get("graphical") or not canonical_folder(folder):
+            raise ValueError("A graphical download folder needs an enrolled intake UID and a canonical absolute directory")
+        folders[account] = [folder]
+    for account, paths in workspaces.items():
+        if (account not in intakes or not download_app.get("graphical") or not isinstance(paths, list)
+                or not 1 <= len(paths) <= MAX_WORKSPACES or not all(map(canonical_folder, paths))
+                or len(set(paths)) != len(paths) or primary.get(account) in paths):
+            raise ValueError("Workspace folders require an enrolled graphical intake UID and distinct canonical paths")
+        folders.setdefault(account, []).extend(paths)
     if folders:
         download_app["folders"] = folders
     if not staged.intersection(value):
@@ -495,6 +510,15 @@ def desktop_download_route(header, fd):
     return INTAKE_NOT_ENROLLED
 
 
+def ordinary_folder(folders, path):
+    for folder in sorted(folders, key=len, reverse=True):
+        try:
+            return folder, relative_intake_path(folder, ".", path)
+        except ValueError:
+            continue
+    return None
+
+
 def enrollment_artifacts_exist(paths):
     for path in paths:
         try:
@@ -555,10 +579,10 @@ def match_graphical_intake(path, *, ordinary=False, scripts=False, descriptor=Fa
             if terminal and uid not in policy[-1]["uids"]:
                 return TERMINAL_UNENROLLED
             directory = graphical_intake_directory(uid, policy, require_graphical=not bash_operand)
-            folder = policy[-1].get("folders", {}).get(str(uid))
+            folders = policy[-1].get("folders", {}).get(str(uid), ())
         else:
             directory = graphical_intake_directory(uid)
-            folder = None
+            folders = ()
     except (PermissionError, FileNotFoundError) as error:
         if terminal and not member:
             try:
@@ -594,23 +618,29 @@ def match_graphical_intake(path, *, ordinary=False, scripts=False, descriptor=Fa
                         print(token)
                         return DESKTOP_GRAPHICAL_DOCUMENT if mode == "--graphical" else DESKTOP_TEXT_DOCUMENT
                 return 0
-        if folder is None:
+        ordinary_selection = ordinary_folder(folders, selected)
+        if ordinary_selection is None:
             continue
-        try:
-            relative = relative_intake_path(folder, ".", selected)
-        except ValueError:
-            continue
+        folder, relative = ordinary_selection
         if refuse:
             return DESKTOP_DESCRIPTOR_REFUSED
         if bash_operand:
             return ORDINARY_BASH_OPERAND
         try:
-            with open_graphical_download(folder, relative) as (_, stream):
+            with open_graphical_download(folder, relative) as (root, stream):
+                metadata = os.fstat(stream.fileno())
                 route = desktop_download_route(stream.read(32), stream.fileno())
                 if route == ORDINARY_DESKTOP_SCRIPT and not scripts:
                     return INTAKE_NOT_ENROLLED
                 if terminal and route == INTAKE_NOT_ENROLLED:
                     return LAUNCH_FAILED
+                if route in ORDINARY_ROUTES.values():
+                    identity = file_identity(metadata)
+                    if (metadata.st_uid != uid or metadata.st_nlink != 1 or os.fstat(root).st_uid != uid
+                            or file_identity(os.fstat(stream.fileno())) != identity):
+                        return LAUNCH_FAILED
+                    if documents:
+                        print(identity)
                 return route
         except (OSError, ValueError, RuntimeError):
             return LAUNCH_FAILED
@@ -790,42 +820,40 @@ def run_terminal_native(identity, path):
 
 
 @contextmanager
-def open_account_download(path):
+def open_account_download(path, *, route=None, identity=None):
     _, _, _, _, downloads = read_policy()
     uid = os.getuid()
-    folder = downloads.get("folders", {}).get(str(uid))
-    if folder is None or uid in downloads.get("pending_uids", ()):
-        raise ValueError("The account has no graphical downloads folder")
-    relative = relative_intake_path(folder, ".", path)
-    with open_graphical_download(folder, relative) as selection:
-        yield selection
-
-
-def read_graphical_download(path, *, route=ORDINARY_GRAPHICAL_DOWNLOAD, identity=None):
-    with open_account_download(path) as (_, stream):
+    selection = ordinary_folder(downloads.get("folders", {}).get(str(uid), ()), path)
+    if selection is None or uid in downloads.get("pending_uids", ()):
+        raise ValueError("The selected file is outside the account's managed folders")
+    folder, relative = selection
+    with open_graphical_download(folder, relative) as (directory, stream):
         before = os.fstat(stream.fileno())
         if identity is not None and identity != file_identity(before):
-            raise ValueError("The selected download changed before the terminal opened")
-        if not 0 < before.st_size <= MAX_EXECUTABLE_SIZE:
+            raise ValueError("The selected file changed before launch")
+        if before.st_size > MAX_EXECUTABLE_SIZE or (route is not None and not before.st_size):
             raise ValueError("Expected an executable file within the size limit")
-        data = stream.read(before.st_size + 1)
-        if (len(data) != before.st_size or desktop_download_route(data[:32], stream.fileno()) != route
-                or file_version(before) != file_version(os.fstat(stream.fileno()))):
-            raise ValueError("The selected file must remain the same executable type while it is read")
-        return data
+        if route is not None and desktop_download_route(os.pread(stream.fileno(), 32, 0), stream.fileno()) != route:
+            raise ValueError("The selected file does not match the launch type")
+        if (before.st_uid != uid or before.st_nlink != 1 or os.fstat(directory).st_uid != uid
+                or file_identity(before) != file_identity(os.fstat(stream.fileno()))):
+            raise ValueError("The selected file or folder changed before launch")
+        yield directory, stream, file_identity(before)
 
 
-def script_operand_chunks(directory, fd, folder, uid, identity):
+def ordinary_selection_chunks(directory, fd, folder, uid, identity, kind):
     before = os.fstat(fd)
     access = fcntl.fcntl(fd, fcntl.F_GETFL) & (os.O_PATH | os.O_ACCMODE)
     descriptor = f"/proc/self/fd/{fd}"
     directory_descriptor = f"/proc/self/fd/{directory}"
     if (access != os.O_RDONLY or not stat.S_ISREG(before.st_mode) or before.st_uid != uid or before.st_nlink != 1
-            or before.st_size > MAX_EXECUTABLE_SIZE or file_identity(before) != identity):
-        raise ValueError("Invalid script operand descriptor")
+            or before.st_size > MAX_EXECUTABLE_SIZE or file_identity(before) != identity
+            or (kind == "script" and not before.st_mode & stat.S_IXUSR)):
+        raise ValueError("Invalid managed file descriptor")
     # ProtectHome hides the caller's directory from the broker. Check the passed folder and mount directly.
     mount = fd_field(directory, "mnt_id")
-    if (not stat.S_ISDIR(os.fstat(directory).st_mode) or os.readlink(directory_descriptor) != folder
+    root = os.fstat(directory)
+    if (not stat.S_ISDIR(root.st_mode) or root.st_uid != uid or os.readlink(directory_descriptor) != folder
             or not mount or fd_field(fd, "mnt_id") != mount):
         raise ValueError("Invalid script operand directory or mount")
     path = os.readlink(descriptor)
@@ -845,12 +873,18 @@ def script_operand_chunks(directory, fd, folder, uid, identity):
 
 
 @contextmanager
-def receive_script_operand(connection, *, folder, uid, identity):
-    if folder is None:
-        raise ValueError("The account has no managed downloads folder")
-    with receive_descriptors(connection, b"B", 2) as (directory, fd), \
-            sealed_snapshot("openedr-script-operand", script_operand_chunks(directory, fd, folder, uid, identity)) as snapshot:
-        yield snapshot
+def receive_ordinary_selection(connection, *, folders, uid, identity, kind=None):
+    with receive_descriptors(connection, b"B", 2) as (directory, fd):
+        folder = os.readlink(f"/proc/self/fd/{directory}")
+        if folder not in folders:
+            raise ValueError("The selected directory is outside the account's managed folders")
+        chunks = ordinary_selection_chunks(directory, fd, folder, uid, identity, kind)
+        with sealed_snapshot("openedr-ordinary-selection", chunks) as snapshot:
+            if kind is not None:
+                header = os.pread(snapshot.fileno(), 32, 0)
+                if not (header.startswith(b"#!") if kind == "script" else graphical_elf(header)):
+                    raise ValueError("The selected executable does not match the launch type")
+            yield snapshot
 
 
 SCRIPT_OPERANDS = {"bash_operand": "bash", "python_operand": "python3.13"}
@@ -915,6 +949,7 @@ def service(connection, *, intake_only=False):
     split_output = request.get("split_output", False)
     operand_fields = request.keys() & SCRIPT_OPERANDS.keys()
     operand_field = next(iter(operand_fields), None)
+    ordinary_kind = request.get("ordinary_kind")
     if intake_viewer:
         valid = (request.keys() <= {"application", "intake_document", "document_selection", "document", "interactive",
                                     "graphical", "viewer_ready"}
@@ -929,8 +964,13 @@ def service(connection, *, intake_only=False):
                  and ("terminal_selection" not in request or request.get("interactive") is True
                       and isinstance(identity, str) and FILE_IDENTITY.fullmatch(identity)))
     elif download:
-        valid = (request.keys() <= {"download", "arguments", "split_output", "terminal_selection", *SCRIPT_OPERANDS, *IO_OPTIONS}
-                 and request["download"] is True and ("terminal_selection" not in request or operand_field is not None))
+        valid = (request.keys() <= {"download", "arguments", "split_output", "terminal_selection", "ordinary_kind",
+                                    *SCRIPT_OPERANDS, *IO_OPTIONS}
+                 and request["download"] is True
+                 and ("terminal_selection" not in request or operand_field is not None or ordinary_kind is not None)
+                 and ("ordinary_kind" not in request or isinstance(ordinary_kind, str) and ordinary_kind in ORDINARY_ROUTES
+                      and operand_field is None and isinstance(identity, str) and FILE_IDENTITY.fullmatch(identity)
+                      and (request.get("interactive") is True or ordinary_kind == "elf" and request.get("graphical") is True)))
     else:
         valid = (request.keys() <= {"application", *IO_OPTIONS} and isinstance(name, str)
                  and APPLICATION.fullmatch(name))
@@ -1019,9 +1059,10 @@ def service(connection, *, intake_only=False):
             launch_io["cancelled"] = cancelled
         if download and not intake_only:
             try:
-                if operand_field is not None:
-                    snapshot = stack.enter_context(receive_script_operand(
-                        connection, folder=app.get("folders", {}).get(str(uid)), uid=uid, identity=identity,
+                if operand_field is not None or ordinary_kind is not None:
+                    snapshot = stack.enter_context(receive_ordinary_selection(
+                        connection, folders=app.get("folders", {}).get(str(uid), ()), uid=uid,
+                        identity=identity, kind=ordinary_kind,
                     ))
                 else:
                     snapshot = stack.enter_context(receive_snapshot(
@@ -1309,9 +1350,9 @@ def client_main(args=None, *, input_enabled=True, expected_document=None, report
     download_source = parser.add_mutually_exclusive_group()
     download_source.add_argument("--intake-only", action="store_true", help="use the protected intake for a selected download")
     download_source.add_argument("--ordinary-download", action="store_true",
-                                 help="require a native executable from the account's managed Downloads folder")
+                                 help="require a native executable from an account's managed folder")
     download_source.add_argument("--ordinary-script", action="store_true",
-                                 help="require an executable script from the account's managed Downloads folder")
+                                 help="require an executable script from an account's managed folder")
     parser.add_argument("--terminal-selection", help=argparse.SUPPRESS)
     parser.add_argument("--split-output", action="store_true", help=argparse.SUPPRESS)
     operand_options = parser.add_mutually_exclusive_group()
@@ -1342,8 +1383,8 @@ def client_main(args=None, *, input_enabled=True, expected_document=None, report
                                  or not (options.ordinary_script or options.intake_only)):
         parser.error("Invalid script operand selection")
     if options.terminal_selection is not None and (not FILE_IDENTITY.fullmatch(options.terminal_selection)
-            or not options.interactive or not (options.intake_only or options.ordinary_download or options.ordinary_script)):
-        parser.error("Invalid terminal selection")
+            or not (options.intake_only and options.interactive or options.ordinary_download or options.ordinary_script)):
+        parser.error("Invalid managed file selection")
     if options.application is not None and not APPLICATION.fullmatch(options.application):
         parser.error("Use a lowercase application name with letters, digits, and hyphens")
     if options.argument is not None:
@@ -1358,17 +1399,13 @@ def client_main(args=None, *, input_enabled=True, expected_document=None, report
         intake_path = None
         intake_document = None
         document_selection = None
+        ordinary_kind = None
         if options.download is not None:
             if options.intake_only:
                 intake_path = str(options.download.absolute())
             elif options.ordinary_download or options.ordinary_script:
                 if not options.operand_field:
-                    route = ORDINARY_DESKTOP_SCRIPT if options.ordinary_script else ORDINARY_GRAPHICAL_DOWNLOAD
-                    try:
-                        download = read_graphical_download(str(options.download.absolute()), route=route, identity=options.terminal_selection)
-                    except (OSError, ValueError, RuntimeError):
-                        print("Could not read the selected executable in the configured graphical downloads folder", file=sys.stderr)
-                        return LAUNCH_FAILED
+                    ordinary_kind = "script" if options.ordinary_script else "elf"
             else:
                 try:
                     download = read_local_file(options.download, MAX_EXECUTABLE_SIZE)
@@ -1392,12 +1429,13 @@ def client_main(args=None, *, input_enabled=True, expected_document=None, report
                 if expected_document is not None and document_selection != expected_document:
                     raise ValueError("The desktop document changed before launch")
         with ExitStack() as stack:
-            operand = None
-            if options.operand_field and intake_path is None:
-                directory, stream = stack.enter_context(open_account_download(str(options.download.absolute())))
-                operand = directory, stream.fileno()
-                if file_identity(os.fstat(stream.fileno())) != options.terminal_selection:
-                    raise ValueError("The selected script operand changed before it could be sent")
+            selection = None
+            selection_identity = options.terminal_selection
+            if intake_path is None and (options.operand_field or ordinary_kind is not None):
+                directory, stream, selection_identity = stack.enter_context(open_account_download(
+                    str(options.download.absolute()), route=ORDINARY_ROUTES.get(ordinary_kind), identity=selection_identity,
+                ))
+                selection = directory, stream.fileno()
             connection = stack.enter_context(socket.socket(socket.AF_UNIX, socket.SOCK_STREAM))
             connection.settimeout(3)
             connection.connect(INTAKE_SOCKET_PATH if intake_path is not None or intake_document is not None else SOCKET_PATH)
@@ -1407,8 +1445,10 @@ def client_main(args=None, *, input_enabled=True, expected_document=None, report
             if intake_document is not None:
                 request["intake_document"] = str(intake_document)
                 request["document_selection"] = document_selection
-            if (intake_path is not None or options.operand_field) and options.terminal_selection is not None:
-                request["terminal_selection"] = options.terminal_selection
+            if selection_identity is not None:
+                request["terminal_selection"] = selection_identity
+            if ordinary_kind is not None:
+                request["ordinary_kind"] = ordinary_kind
             if options.interactive:
                 request["interactive"] = True
             if options.split_output:
@@ -1428,8 +1468,8 @@ def client_main(args=None, *, input_enabled=True, expected_document=None, report
             send_message(connection, request)
             reply = receive_message(connection, LAUNCH_TIMEOUT + 10)
             if (options.download is not None or len(request) > 1) and reply == IO_READY:
-                if operand is not None:
-                    send_descriptors(connection, b"B", *operand)
+                if selection is not None:
+                    send_descriptors(connection, b"B", *selection)
                 if download is not None:
                     send_snapshot(connection, download, DOWNLOAD_TIMEOUT)
                 if document is not None:

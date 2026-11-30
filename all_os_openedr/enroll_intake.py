@@ -292,8 +292,8 @@ def stage(account, mount, graphical, libraries, *, protect_native=False, additio
     broker, group = broker_ids(accounts, create=not (launch_exists or boot_exists))
     baseline = boot_contents(identity, broker)
     boot = boot_contents(identity, broker, uids) if protect_native else baseline
-    if policy.get("download_graphical_folders") and not protect_native:
-        raise ValueError("Ordinary graphical downloads require native execution protection")
+    if (policy.get("download_graphical_folders") or policy.get("download_workspace_folders")) and not protect_native:
+        raise ValueError("Ordinary managed folders require native execution protection")
     replace_boot = None
     if boot_exists:
         published_file(BOOT_POLICY, 0o600)
@@ -356,7 +356,7 @@ def activate(account):
     if boot not in (boot_contents(volume, broker), native_policy):
         raise ValueError(f"Existing {BOOT_POLICY} differs from the staged account policy")
     if downloads.get("folders") and boot != native_policy:
-        raise ValueError("The ordinary graphical downloads folder requires the native execution boot policy")
+        raise ValueError("Ordinary managed folders require the native execution boot policy")
     reports = {}
     for user in accounts:
         if group not in os.getgrouplist(user.pw_name, user.pw_gid):
@@ -431,8 +431,11 @@ def withdraw(account):
         policy.pop("download_pending_uids")
     policy["download_uids"] = remaining
     intake = policy["download_intakes"].pop(str(uid))
-    if "download_graphical_folders" in policy:
-        policy["download_graphical_folders"].pop(str(uid), None)
+    for key in ("download_graphical_folders", "download_workspace_folders"):
+        if key in policy:
+            policy[key].pop(str(uid), None)
+            if not policy[key]:
+                del policy[key]
     grants = [user for user in download_python_uids(downloads) if user != uid]
     policy.pop("download_python", None)
     policy.pop("download_python_uids", None)
@@ -446,43 +449,60 @@ def withdraw(account):
                       "retained_intake": str(Path(filesystem) / intake), "boot_policy": str(BOOT_POLICY)}))
 
 
-def desktop_downloads(account, folder, *, allow_python=False):
-    home = Path(account.pw_dir).resolve(strict=True)
-    path = Path(folder)
-    if (folder != str(path) or not path.is_absolute() or path.resolve(strict=True) != path
-            or not path.is_relative_to(home) or path == home):
-        raise ValueError("Select an existing canonical directory below the enrolled account's home")
-    metadata = path.stat()
-    if not stat.S_ISDIR(metadata.st_mode) or metadata.st_uid != account.pw_uid:
-        raise ValueError("The graphical downloads directory must be owned by the enrolled account")
-
+def configure_ordinary_folder(account, folder, *, allow_python=False, workspace=False, remove=False):
     broker, group = broker_ids([account])
     published_file(POLICY_PATH, 0o640, gid=broker.pw_gid, read_group=group)
     contents, policy = stored_policy()
     filesystem, volume, catalog, _, downloads = parse_policy(policy)
     uid = str(account.pw_uid)
+    path = Path(folder)
     if (filesystem is None or not managed_catalog(catalog, downloads) or uid not in downloads.get("intakes", {})
             or account.pw_uid in downloads.get("pending_uids", ())
             or not downloads.get("graphical") or path.is_relative_to(filesystem)):
         raise ValueError("Stage and activate a graphical protected intake before adding an ordinary folder")
-    published_file(BOOT_POLICY, 0o600)
-    require_contents(BOOT_POLICY, boot_contents(volume, broker, sorted(map(int, downloads["intakes"]))))
-    if check_native(account, broker)["status"] != "ready" or intake_health(account.pw_name)["status"] != "ready":
-        raise ValueError("The native and intake kernel protections must be active. Reboot and activate the enrollment")
+    if not remove:
+        home = Path(account.pw_dir).resolve(strict=True)
+        if (folder != str(path) or not path.is_absolute() or path.resolve(strict=True) != path
+                or not path.is_relative_to(home) or path == home):
+            raise ValueError("Select an existing canonical directory below the enrolled account's home")
+        metadata = path.stat()
+        if not stat.S_ISDIR(metadata.st_mode) or metadata.st_uid != account.pw_uid:
+            raise ValueError("An ordinary managed directory must be owned by the enrolled account")
+        published_file(BOOT_POLICY, 0o600)
+        require_contents(BOOT_POLICY, boot_contents(volume, broker, sorted(map(int, downloads["intakes"]))))
+        if check_native(account, broker)["status"] != "ready" or intake_health(account.pw_name)["status"] != "ready":
+            raise ValueError("The native and intake kernel protections must be active. Reboot and activate the enrollment")
 
-    folders = policy.setdefault("download_graphical_folders", {})
-    if folders.get(uid, folder) != folder:
-        raise ValueError("The account already has a different configured graphical downloads directory")
+    key = "download_workspace_folders" if workspace else "download_graphical_folders"
+    folders = policy.setdefault(key, {})
+    before = folders.get(uid)
+    if workspace:
+        paths = list(before or ())
+        if remove:
+            if folder not in paths:
+                raise ValueError("The selected folder is not an enrolled workspace")
+            paths.remove(folder)
+        elif folder not in paths:
+            paths.append(folder)
+        if paths:
+            folders[uid] = paths
+        else:
+            folders.pop(uid, None)
+    else:
+        if before is not None and before != folder:
+            raise ValueError("The account already has a different configured graphical downloads directory")
+        folders[uid] = folder
+    if not folders:
+        del policy[key]
     grants = download_python_uids(downloads)
     enable_python = allow_python and account.pw_uid not in grants
     if enable_python:
         python_runtime_bindings()
         policy.pop("download_python", None)
         policy["download_python_uids"] = sorted([*grants, account.pw_uid])
-    if uid not in folders or enable_python:
-        folders[uid] = folder
+    if before != folders.get(uid) or enable_python:
         write_launch_policy(policy, broker, group, previous=contents)
-    print(json.dumps({"status": "ready", "desktop_downloads": folder,
+    print(json.dumps({"status": "removed" if remove else "ready", "workspace" if workspace else "desktop_downloads": folder,
                       "download_python": enable_python or account.pw_uid in grants}))
 
 
@@ -583,6 +603,12 @@ def main():
     desktop.add_argument("user")
     desktop.add_argument("folder")
     desktop.add_argument("--allow-python", action="store_true", help="allow sandboxed Python for the enrolled download account")
+    workspace = commands.add_parser("workspace", help="Add or remove a managed desktop and shell folder")
+    workspace.add_argument("user")
+    workspace.add_argument("folder")
+    scope_action = workspace.add_mutually_exclusive_group()
+    scope_action.add_argument("--remove", action="store_true", help="remove the configured workspace path")
+    scope_action.add_argument("--allow-python", action="store_true", help="allow sandboxed Python for the enrolled account")
     args = parser.parse_args()
     try:
         if os.geteuid() != 0 or platform.machine() != "x86_64":
@@ -611,8 +637,10 @@ def main():
                 withdraw(account)
             elif args.command == "download-files":
                 download_files(account, document=args.document, export=args.export)
+            elif args.command == "desktop-downloads":
+                configure_ordinary_folder(account, args.folder, allow_python=args.allow_python)
             else:
-                desktop_downloads(account, args.folder, allow_python=args.allow_python)
+                configure_ordinary_folder(account, args.folder, allow_python=args.allow_python, workspace=True, remove=args.remove)
     except (KeyError, OSError, ValueError, RuntimeError, subprocess.SubprocessError) as error:
         parser.exit(1, f"all-os-openedr-enroll-intake: {error}\n")
     return 0

@@ -626,6 +626,19 @@ sudo all-os-openedr-enroll-intake desktop-downloads alex /home/alex/Downloads --
 
 The desktop action covers a script selected from the enrolled folder. Explicit reads by host interpreters from ordinary filesystems require separate protection. Use the read-protected intake when the kernel must deny ordinary users access to unsigned script contents.
 
+#### Contain launches from home workspaces
+
+With an active graphical intake and native execution protection, enroll ordinary project and application directories below the account's home. Use the matching Nautilus `+allosedr10` bundle and the enrolled All OS OpenEDR Bash. The existing Downloads setting remains available.
+
+```sh
+sudo all-os-openedr-enroll-intake workspace alex /home/alex/Projects/example
+sudo all-os-openedr-enroll-intake workspace alex /home/alex/Applications/unpacked
+```
+
+Open a regular ELF or executable shebang script in Nautilus, or run it from the enrolled shell. The broker checks the enrolled account, the directory and file descriptors, and the selected file identity before sealing the bytes and applying the local verdict. Ordinary documents keep their registered handlers. Symlinks, indirect desktop launchers, and nested mounts are refused in these directories. Add `--allow-python` when enabling the account's isolated Python runtime.
+
+Run the same workspace command with `--remove` to remove that directory from routing. The directory contents, other grants, and native IMA protection stay in place. Stock interpreters can still read scripts from ordinary workspaces. Use the read-protected intake where that access must be denied. [Debian path resolution](https://manpages.debian.org/trixie/manpages-dev/openat2.2.en.html)
+
 #### Contain direct Bash launches
 
 On Debian 13 amd64, install the optional Bash bundle for direct commands such as `./program` and `./script.sh`. Activate enrollment with native execution protection and configure the managed Downloads folder and protected intake as described above. Download the core `.deb`, the Bash bundle, and the `SHA256SUMS` manifest from one release into an empty directory. Use that release's full version in the commands below.
@@ -672,7 +685,7 @@ sha256sum --check SHA256SUMS
 sudo apt install ./packages/*.deb
 ```
 
-The bundle includes corresponding Debian source and license notices. Publication omits the bundle if the build fails or Debian offers a newer Nautilus version than the one this patch targets. The `+allosedr9` revision sorts before Debian's `+deb13u` security revisions. Allow Debian updates normally. Keep the root-owned IMA volume and broker configuration in place while switching Nautilus packages.
+The bundle includes corresponding Debian source and license notices. Publication omits the bundle if the build fails or Debian offers a newer Nautilus version than the one this patch targets. The `+allosedr10` revision sorts before Debian's `+deb13u` security revisions. Allow Debian updates normally. Keep the root-owned IMA volume and broker configuration in place while switching Nautilus packages.
 
 To build from the All OS OpenEDR source archive, run these commands on a Debian 13 build host with authenticated `deb-src` entries for trixie.
 
