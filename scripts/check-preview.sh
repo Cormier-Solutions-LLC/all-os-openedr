@@ -1451,7 +1451,7 @@ with TemporaryDirectory() as temporary:
                 patch("all_os_openedr.launch_broker.receive_message", side_effect=[{"ready_for_io": True}, {
                     "decision": "isolated", "reason": "catalog_unknown", "event_id": "a" * 32, "exit_code": 17,
                 }]), redirect_stderr(StringIO()):
-            source = "print('cafÃ©')\nprint('line two')"
+            source = "print('café')\nprint('line two')"
             assert client_main(["--run-python-command", "", source, "--", "a b", ""]) == 17
             connection = client_socket.return_value.__enter__.return_value
             send.assert_called_once_with(connection, {"download": True, "interactive": True, "split_output": True,
@@ -1467,9 +1467,10 @@ with TemporaryDirectory() as temporary:
             ("--run-bash-stdin", "/usr/bin/bash", [], {"shell_stdin": "bash", "shell_name": "/usr/bin/bash"}),
             ("--run-dash-stdin", "sh", ["a b", ""], {"shell_stdin": "dash", "shell_name": "sh"}),
         ):
+            stdin_source = b"# coding: latin1\n# \xe9\n" if mode == "--run-python-stdin" else b"printf 'source\n'\n"
             with patch("all_os_openedr.launch_broker.socket.socket") as client_socket, \
                     patch("all_os_openedr.launch_broker.send_message") as send, \
-                    patch("all_os_openedr.launch_broker.read_stdin_source", return_value=b"# coding: latin1\n# \xe9\n"), \
+                    patch("all_os_openedr.launch_broker.read_stdin_source", return_value=stdin_source), \
                     patch("all_os_openedr.launch_broker.send_snapshot") as snapshot, \
                     patch("all_os_openedr.launch_broker.exchange_pipes", return_value=True) as streams, \
                     patch("all_os_openedr.launch_broker.receive_message", side_effect=[{"ready_for_io": True}, {
@@ -1479,7 +1480,7 @@ with TemporaryDirectory() as temporary:
                 connection = client_socket.return_value.__enter__.return_value
                 send.assert_called_once_with(connection, {"download": True, "interactive": True, "split_output": True,
                                                           "arguments": arguments, **selection})
-                assert snapshot.call_args.args[:2] == (connection, b"# coding: latin1\n# \xe9\n")
+                assert snapshot.call_args.args[:2] == (connection, stdin_source)
                 streams.assert_called_once_with(connection, input_enabled=False, split_output=True)
         with patch("all_os_openedr.launch_broker.sys.stdin") as terminal, \
                 patch("all_os_openedr.launch_broker.socket.socket") as client_socket, \
@@ -1758,8 +1759,8 @@ with client, display:
     wait_for_display(client)
     assert display.recv(12) == struct.pack("=3I", 1, 12 << 16, 2)
 with redirect_stdout(StringIO()) as rendered:
-    print_output("cafÃ©\t\x1b]0;title\x07\r\n")
-assert rendered.getvalue() == "cafÃ©\t?]0;title??\n"
+    print_output("café\t\x1b]0;title\x07\r\n")
+assert rendered.getvalue() == "café\t?]0;title??\n"
 peer, worker = socket.socketpair()
 with peer, worker:
     send_message(peer, {"application": "fixture", "uid": 1000})
@@ -1819,7 +1820,7 @@ for request in ({"download": "path"}, {"download": True, "application": "fixture
                 {"download": True, "python": True}, {"application": "fixture", "python": True},
                 {"application": "fixture", "arguments": ["override"]},
                 *({"download": True, "arguments": value} for value in
-                  (None, "literal", [1], ["a\0b"], ["\udcff"], ["Ã©" * 129], [""] * 17))):
+                  (None, "literal", [1], ["a\0b"], ["\udcff"], ["é" * 129], [""] * 17))):
     peer, worker = socket.socketpair()
     with peer, worker:
         send_message(peer, request)
@@ -1895,7 +1896,18 @@ with patch("all_os_openedr.launch_broker.PEER", SimpleNamespace(size=struct.calc
         snapshot.assert_called_once_with(policy["filesystem"], policy["uuid"], "downloads/alex", intake_path, 1000,
                                          identity=None)
         assert run_download.call_args.args[0] == "sealed"
-    arguments = ["--mode=batch", "words with spaces", "", "cafÃ©", "$(literal)"]
+    for source in (b"printf hello\0\n", b"printf '\xe9'\n"):
+        peer, worker = socket.socketpair()
+        with peer, worker:
+            run_download.reset_mock()
+            send_message(peer, {"download": True, "interactive": True, "split_output": True,
+                                "shell_stdin": "dash", "shell_name": "sh"})
+            peer.sendall(DOCUMENT_LENGTH.pack(len(source)) + source)
+            service(worker)
+            assert receive_message(peer, 1) == {"ready_for_io": True}
+            assert receive_message(peer, 1)["reason"] == "invalid_download"
+            run_download.assert_not_called()
+    arguments = ["--mode=batch", "words with spaces", "", "café", "$(literal)"]
     for protected in (False, True):
         peer, worker = socket.socketpair()
         def receive_download(*args, **kwargs):
@@ -2048,7 +2060,7 @@ for key in ("document", "export"):
 peer, worker = socket.socketpair()
 with peer, worker:
     try:
-        send_message(peer, {"download": True, "arguments": ["Ã©" * 128] * 16})
+        send_message(peer, {"download": True, "arguments": ["é" * 128] * 16})
     except ValueError:
         pass
     else:
