@@ -44,6 +44,7 @@ SYSTEMCTL = "/usr/bin/systemctl"
 SSHD = Path("/usr/sbin/sshd")
 SSHD_CONFIG = Path("/etc/ssh/sshd_config")
 SSH_LOGIN_GROUP = "openedr-ssh-login"
+SSH_CLIENT_ENV = {"LANG", "LC_*", "COLORTERM", "NO_COLOR", "TERM"}
 
 
 def run(*args, capture=False):
@@ -730,9 +731,14 @@ def ssh_login_policy(account, connection, config):
     if not {"host", "addr", "laddr", "lport"} <= fields.keys():
         raise ValueError("Specify host, addr, laddr and lport for the expected OpenSSH connection")
     trusted_file(SSHD)
-    effective = run(SSHD, "-T", "-f", config, "-C", f"user={username},{connection}", capture=True)
-    if "permituserrc no" not in effective.splitlines():
+    effective = run(SSHD, "-T", "-f", config, "-C", f"user={username},{connection}", capture=True).splitlines()
+    if "permituserrc no" not in effective:
         raise ValueError(f"OpenSSH still permits user startup hooks for {username} on this connection")
+    if "permituserenvironment no" not in effective:
+        raise ValueError("The OpenSSH daemon must use PermitUserEnvironment no")
+    accepted = {name for line in effective if line.startswith("acceptenv ") for name in line.split()[1:]}
+    if accepted - SSH_CLIENT_ENV:
+        raise ValueError("Limit OpenSSH AcceptEnv to Debian's default entries and TERM")
     print(json.dumps({"status": "ssh_user_rc_disabled", "user": username}))
 
 

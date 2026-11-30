@@ -2596,13 +2596,23 @@ with patch.object(enrollment, "local_record", return_value=[group, "x", "400", "
         patch.object(enrollment.os, "getgrouplist", return_value=[1000, 400]), patch("builtins.print") as output:
     enrollment.ssh_login_policy(ssh_account, None, enrollment.SSHD_CONFIG)
     output.assert_called_once_with(f"Match Group {group}\n    PermitUserRC no")
-    with patch.object(enrollment, "trusted_file"), patch.object(enrollment, "run", return_value="permituserrc no\n") as sshd:
+    effective = "permituserrc no\npermituserenvironment no\nacceptenv LANG\nacceptenv LC_*\n"
+    with patch.object(enrollment, "trusted_file"), patch.object(enrollment, "run", return_value=effective) as sshd:
         enrollment.ssh_login_policy(ssh_account, connection, enrollment.SSHD_CONFIG)
         sshd.assert_called_once_with(enrollment.SSHD, "-T", "-f", enrollment.SSHD_CONFIG, "-C",
                                      f"user=alex-1,{connection}", capture=True)
-        sshd.return_value = "permituserrc yes\n"
-        for account, spec in ((ssh_account, connection), (ssh_account, f"user=root,{connection}"),
-                              (ssh_account, "addr=127.0.0.1"),
+        for insecure in (effective.replace("permituserrc no", "permituserrc yes"),
+                         effective.replace("permituserenvironment no", "permituserenvironment yes"),
+                         effective + "acceptenv *\n"):
+            sshd.return_value = insecure
+            try:
+                enrollment.ssh_login_policy(ssh_account, connection, enrollment.SSHD_CONFIG)
+            except ValueError:
+                pass
+            else:
+                raise AssertionError("Accepted ineffective OpenSSH startup protection")
+        sshd.return_value = effective
+        for account, spec in ((ssh_account, f"user=root,{connection}"), (ssh_account, "addr=127.0.0.1"),
                               (SimpleNamespace(pw_name="alex*", pw_shell=ssh_account.pw_shell), None),
                               (SimpleNamespace(pw_name="alex-1", pw_shell="/bin/bash"), None)):
             try:
@@ -2610,7 +2620,7 @@ with patch.object(enrollment, "local_record", return_value=[group, "x", "400", "
             except ValueError:
                 pass
             else:
-                raise AssertionError("Accepted an unsafe target or ineffective OpenSSH policy")
+                raise AssertionError("Accepted an unsafe OpenSSH validation target")
     with patch.object(enrollment.os, "getgrouplist", return_value=[1000]):
         try:
             enrollment.ssh_login_policy(ssh_account, None, enrollment.SSHD_CONFIG)
