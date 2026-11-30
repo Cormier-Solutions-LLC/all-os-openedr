@@ -2,6 +2,7 @@
 
 ## 0.6.0 preview
 
+- Apply local verdicts and containment to direct Python command input from the enrolled Debian Bash shell.
 - Render a Debian AppArmor policy that blocks stock Bash, Dash, and Python script reads from enrolled workspaces.
 - Contain unknown applications opened from enrolled Debian home workspaces in Nautilus and All OS OpenEDR Bash.
 - Allow bounded reading sessions in approved Debian graphical viewers and dismiss Nautilus's opening dialog when containment starts.

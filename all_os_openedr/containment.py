@@ -285,7 +285,12 @@ def sandbox(snapshot, arguments, timeout, script, on_created, *, streams=None, d
         entrypoint = [PROGRAM]
         if python:
             permissions = "0444"
-            entrypoint = [str(PYTHON_EXECUTABLE), "-I", "-S", "-B", "-u", "--", PROGRAM]
+            entrypoint = [str(PYTHON_EXECUTABLE), "-I", "-S", "-B", "-u"]
+            if script[1] == ("command",):
+                bootstrap = f"exec(compile(open({PROGRAM!r}, 'rb').read().decode('utf-8'), '<string>', 'exec'))"
+                entrypoint.extend(("-c", bootstrap))
+            else:
+                entrypoint.extend(("--", PROGRAM))
         elif script is not None:
             shell, options = script
             permissions = "0444"
@@ -423,7 +428,7 @@ def contain_snapshot(snapshot, options, event, report, *, delegated, streams=Non
             if operand is None:
                 script = script_runtime(snapshot)
             else:
-                script = (operand, ())
+                script = (operand, ("command",) if getattr(options, "python_command", False) else ())
         if script is None:
             report(event, "blocked", "unsupported_interpreter")
             return LAUNCH_FAILED
