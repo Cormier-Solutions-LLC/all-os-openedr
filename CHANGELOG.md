@@ -2,6 +2,7 @@
 
 ## 0.6.0 preview
 
+- Render and verify a per-account OpenSSH policy that stops user-owned startup hooks before the managed Debian login shell runs.
 - Apply containment at normal Debian logins when an administrator assigns the managed Bash shell.
 - Contain managed files passed to Debian's stock Bash, Dash, or sh from the enrolled shell.
 - Seal and contain noninteractive shell source from standard input in enrolled Debian Bash sessions.

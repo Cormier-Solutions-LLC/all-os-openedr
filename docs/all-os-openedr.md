@@ -703,7 +703,21 @@ sudo all-os-openedr-enroll-intake login-shell alex
 getent passwd alex
 ```
 
-Start a new login session to use the assigned shell. Its administrator-controlled startup and sourced files can still run. User-controlled startup and sourced files are refused while the managed shell is assigned. Existing sessions keep their running shell. SSH hooks that run before the shell, sessions configured to launch a different shell, and direct launches outside this shell have separate coverage. [Debian shell registration](https://sources.debian.org/src/debianutils/5.23.2/debian/README.shells) · [OpenSSH login process](https://manpages.debian.org/trixie/openssh-server/sshd.8.en.html#LOGIN_PROCESS)
+Start a new login session to use the assigned shell. Its administrator-controlled startup and sourced files can still run. The managed shell refuses user-controlled startup and sourced files. Existing sessions keep their running shell. [Debian shell registration](https://sources.debian.org/src/debianutils/5.23.2/debian/README.shells)
+
+OpenSSH can run `~/.ssh/rc` before the assigned login shell starts. On an OpenSSH server, install the rendered account policy in the configuration used by the daemon. The example uses Debian's default configuration and loopback for validation. Keep your administrator session open and use the expected client hostname, client and server addresses, and listener port for each deployed connection path. Supply `rdomain` if the listener uses a routing domain. [OpenSSH login process](https://manpages.debian.org/trixie/openssh-server/sshd.8.en.html#LOGIN_PROCESS) · [OpenSSH Match precedence](https://manpages.debian.org/trixie/openssh-server/sshd_config.5.en.html#Match)
+
+```sh
+policy=$(mktemp)
+sudo all-os-openedr-enroll-intake ssh-login-policy alex > "$policy" &&
+    sudo install -o root -g root -m 0644 "$policy" /etc/ssh/sshd_config.d/10-openedr-alex.conf
+rm -- "$policy"
+sudo all-os-openedr-enroll-intake ssh-login-policy alex \
+    --check host=localhost,addr=127.0.0.1,laddr=127.0.0.1,lport=22 &&
+    sudo systemctl reload ssh.service
+```
+
+The check evaluates the effective configuration for the supplied connection, including earlier matching rules. For daemons that use an alternate configuration, pass `--config` with the file path and reload the corresponding service after validation. Test a fresh connection after reload. The snippet leaves server-wide administrator hooks and other accounts' startup policy in place. Re-render the policy if the account name changes. To undo the setting, remove the installed snippet, validate the configuration with `sudo /usr/sbin/sshd -t`, and reload the service. SSH subsystems, alternate shell entry points, and direct launches outside the enrolled shell have separate coverage.
 
 Restore the saved shell before withdrawing the account or removing the Bash package. The restore record follows the local UID across username, home, and group changes, and restoration works with the local broker down. The package refuses removal while a local account still uses its registered executable.
 

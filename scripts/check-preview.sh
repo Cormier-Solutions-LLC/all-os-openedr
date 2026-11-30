@@ -2575,6 +2575,8 @@ sed "s|/usr/lib/all-os-openedr|$work/package/usr/lib/all-os-openedr|g" \
     "$work/package/usr/bin/all-os-openedr-enroll-intake" | sh -s -- workspace-apparmor-profile --help >/dev/null
 sed "s|/usr/lib/all-os-openedr|$work/package/usr/lib/all-os-openedr|g" \
     "$work/package/usr/bin/all-os-openedr-enroll-intake" | sh -s -- login-shell --help >/dev/null
+sed "s|/usr/lib/all-os-openedr|$work/package/usr/lib/all-os-openedr|g" \
+    "$work/package/usr/bin/all-os-openedr-enroll-intake" | sh -s -- ssh-login-policy --help >/dev/null
 python3 - <<'PY'
 import os
 import stat
@@ -2585,6 +2587,27 @@ from types import SimpleNamespace
 from unittest.mock import call, patch
 
 from all_os_openedr import enroll_intake as enrollment
+
+ssh_account = SimpleNamespace(pw_name="alex-1", pw_shell="/bin/all-os-openedr-bash")
+connection = "host=localhost,addr=127.0.0.1,laddr=127.0.0.1,lport=22"
+with patch("builtins.print") as output:
+    enrollment.ssh_login_policy(ssh_account, None, enrollment.SSHD_CONFIG)
+    output.assert_called_once_with("Match User alex-1\n    PermitUserRC no")
+with patch.object(enrollment, "trusted_file"), patch.object(enrollment, "run", return_value="permituserrc no\n") as sshd:
+    enrollment.ssh_login_policy(ssh_account, connection, enrollment.SSHD_CONFIG)
+    sshd.assert_called_once_with(enrollment.SSHD, "-T", "-f", enrollment.SSHD_CONFIG, "-C",
+                                 f"user=alex-1,{connection}", capture=True)
+with patch.object(enrollment, "trusted_file"), patch.object(enrollment, "run", return_value="permituserrc yes\n"):
+    for account, spec in ((ssh_account, connection), (ssh_account, f"user=root,{connection}"),
+                          (ssh_account, "addr=127.0.0.1"),
+                          (SimpleNamespace(pw_name="alex*", pw_shell=ssh_account.pw_shell), None),
+                          (SimpleNamespace(pw_name="alex-1", pw_shell="/bin/bash"), None)):
+        try:
+            enrollment.ssh_login_policy(account, spec, enrollment.SSHD_CONFIG)
+        except ValueError:
+            pass
+        else:
+            raise AssertionError("Accepted an unsafe target or ineffective OpenSSH policy")
 
 with tempfile.TemporaryDirectory() as directory:
     backup = Path(directory) / "1000.json"
