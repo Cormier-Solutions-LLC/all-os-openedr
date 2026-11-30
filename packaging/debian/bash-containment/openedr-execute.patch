@@ -10,7 +10,7 @@
 +#include <sys/wait.h>
 
  #if !defined (errno)
-@@ -5948,4 +5953,155 @@
+@@ -5948,4 +5953,223 @@
  /* Call execve (), handling interpreting shell scripts, and handling
     exec failures. */
 +static char *const openedr_environment[] = {"PATH=/usr/bin:/bin", "LANG=C.UTF-8", (char *) 0};
@@ -29,7 +29,7 @@
 +
 +/* Wait for the selector to exit before reading its fixed-size response. */
 +static int
-+openedr_selection (const char *command, int selected, char identity[66])
++openedr_selection (const char *command, int selected, const char *selector, char identity[66])
 +{
 +  struct pollfd completion;
 +  sigset_t blocked, saved;
@@ -51,7 +51,7 @@
 +  if (child == 0)
 +    {
 +      char descriptor[24];
-+      char *probe[] = {(char *) openedr_client, "--match-shell-open", (char *) command, descriptor, (char *) 0};
++      char *probe[] = {(char *) openedr_client, (char *) selector, (char *) command, descriptor, (char *) 0};
 +      snprintf (descriptor, sizeof descriptor, "%d", selected);
 +      if (dup2 (output, STDOUT_FILENO) < 0 || fcntl (STDOUT_FILENO, F_SETFD, 0) < 0 ||
 +          fcntl (selected, F_SETFD, 0) < 0)
@@ -75,7 +75,8 @@
 +              length = pread (output, identity, 66, 0);
 +              if (WEXITSTATUS (status) == OPENEDR_UNENROLLED && length == 0)
 +                result = OPENEDR_UNENROLLED;
-+              else if ((WEXITSTATUS (status) == OPENEDR_CONTAINED || WEXITSTATUS (status) == OPENEDR_NATIVE) &&
++              else if ((WEXITSTATUS (status) == OPENEDR_CONTAINED || WEXITSTATUS (status) == OPENEDR_NATIVE ||
++                        WEXITSTATUS (status) == OPENEDR_UNENROLLED) &&
 +                       length == 65 && identity[64] == '\n')
 +                {
 +                  identity[64] = '\0';
@@ -100,14 +101,34 @@
 +  return result;
 +}
 +
++static int
++openedr_client_launch (const char *mode, const char *command, char identity[66], char **arguments)
++{
++  int count, index;
++  char **forward;
++
++  for (count = 0; arguments[count]; count++)
++    ;
++  forward = xmalloc ((count + 6) * sizeof (char *));
++  forward[0] = (char *) openedr_client;
++  forward[1] = (char *) mode;
++  forward[2] = identity;
++  forward[3] = (char *) command;
++  forward[4] = "--";
++  for (index = 0; index <= count; index++)
++    forward[index + 5] = arguments[index];
++  execve (openedr_client, forward, openedr_environment);
++  free (forward);
++  return EX_NOEXEC;
++}
++
 +/* Return 0 when Bash should use its normal execution path. */
 +static int
 +openedr_exec (const char *command, char **args, char **env)
 +{
 +  char identity[66];
 +  struct stat metadata;
-+  int selected, duplicate, route, count, index;
-+  char **forward;
++  int selected, duplicate, route;
 +
 +  if (current_user.uid == 0 || current_user.uid != current_user.euid ||
 +      current_user.gid != current_user.egid || privileged_mode || restricted)
@@ -134,7 +155,7 @@
 +    }
 +  if (selected < 0)
 +    return EX_NOEXEC;
-+  route = openedr_selection (command, selected, identity);
++  route = openedr_selection (command, selected, "--match-shell-open", identity);
 +  if (route == OPENEDR_NATIVE)
 +    {
 +      execveat (selected, "", args, env, AT_EMPTY_PATH);
@@ -148,25 +169,72 @@
 +  if (route != OPENEDR_CONTAINED)
 +    return EX_NOEXEC;
 +
-+  for (count = 1; args[count]; count++)
-+    ;
-+  forward = xmalloc ((count + 5) * sizeof (char *));
-+  forward[0] = (char *) openedr_client;
-+  forward[1] = "--run-shell-selection";
-+  forward[2] = identity;
-+  forward[3] = (char *) command;
-+  forward[4] = "--";
-+  for (index = 1; index <= count; index++)
-+    forward[index + 4] = args[index];
-+  execve (openedr_client, forward, openedr_environment);
-+  free (forward);
-+  return EX_NOEXEC;
++  return openedr_client_launch ("--run-shell-selection", command, identity, args + 1);
++}
++
++/* Check an operand before startup and verify the descriptor Bash will read. */
++int
++openedr_script_input (const char *script, char **arguments, int allowed, int input_fd, char native_identity[66])
++{
++  char identity[66] = {0};
++  char *found = 0;
++  int selected, duplicate, route, e, result = EX_NOEXEC;
++
++  if (current_user.uid == 0 || current_user.uid != current_user.euid || current_user.gid != current_user.egid)
++    return 0;
++  if (input_fd >= 0)
++    selected = fcntl (input_fd, F_DUPFD_CLOEXEC, 3);
++  else
++    {
++      selected = open (script, O_PATH | O_CLOEXEC);
++      if (selected < 0 && errno == ENOENT && absolute_program (script) == 0)
++        {
++          e = errno;
++          found = find_path_file (script);
++          if (found)
++            selected = open (found, O_PATH | O_CLOEXEC);
++          else
++            errno = e;
++        }
++      if (selected < 0)
++        {
++          e = errno;
++          free (found);
++          errno = e;
++          return e == ENOENT ? EX_NOTFOUND : EX_NOINPUT;
++        }
++    }
++  if (selected >= 0 && selected < 3)
++    {
++      duplicate = fcntl (selected, F_DUPFD_CLOEXEC, 3);
++      close (selected);
++      selected = duplicate;
++    }
++  if (selected >= 0)
++    {
++      route = openedr_selection (found ? found : script, selected, "--match-bash-operand", identity);
++      if ((route == OPENEDR_NATIVE || route == OPENEDR_UNENROLLED) && identity[0])
++        {
++          if (input_fd < 0)
++            {
++              memcpy (native_identity, identity, 65);
++              result = 0;
++            }
++          else if (STREQ (native_identity, identity))
++            result = 0;
++        }
++      else if (input_fd < 0 && route == OPENEDR_CONTAINED && allowed)
++        result = openedr_client_launch ("--run-bash-operand", found ? found : script, identity, arguments);
++      close (selected);
++    }
++  free (found);
++  return result;
 +}
 +
 +
  int
  shell_execve (command, args, env)
-@@ -5956,4 +6112,11 @@
+@@ -5956,4 +6180,11 @@
    char sample[HASH_BANG_BUFSIZ];
    int sample_len;
 +
@@ -178,7 +246,7 @@
 +    }
 
    SETOSTYPE (0);		/* Some systems use for USG/POSIX semantics */
-@@ -5962,4 +6125,11 @@
+@@ -5962,4 +6193,11 @@
    CHECK_TERMSIG;
    SETOSTYPE (1);
 +
@@ -190,3 +258,67 @@
 +    }
 
    /* If we get to this point, then start checking out the file.
+--- a/execute_cmd.h
++++ b/execute_cmd.h
+@@ -77,4 +77,5 @@
+ extern int execute_command_internal PARAMS((COMMAND *, int, int, int, struct fd_bitmap *));
+ extern int shell_execve PARAMS((char *, char **, char **));
++extern int openedr_script_input PARAMS((const char *, char **, int, int, char *));
+ extern void setup_async_signals PARAMS((void));
+ extern void async_redirect_stdin PARAMS((void));
+--- a/shell.c
++++ b/shell.c
+@@ -323,4 +323,5 @@
+ static void run_startup_files PARAMS((void));
+ static int open_shell_script PARAMS((char *));
++static char openedr_native_identity[66];
+ static void set_bash_input PARAMS((void));
+ static int run_one_command PARAMS((char *));
+@@ -441,4 +442,5 @@
+     arg_index = argc;
+   command_execution_string = shell_script_filename = (char *)NULL;
++  openedr_native_identity[0] = '\0';
+   want_pending_command = locally_skip_execution = read_from_stdin = 0;
+   default_input = stdin;
+@@ -694,5 +696,25 @@
+   else if (arg_index != argc && read_from_stdin == 0)
+     {
++      int openedr_status, openedr_script_supported;
++
+       shell_script_filename = argv[arg_index++];
++      openedr_script_supported = login_shell == 0 && act_like_sh == 0;
++#if defined (RESTRICTED_SHELL)
++      openedr_script_supported = openedr_script_supported && saverst == 0 && restricted_shell == 0;
++#endif
++      for (i = 1; i < arg_index - 1; i++)
++        if (STREQ (argv[i], "--") == 0 && STREQ (argv[i], "-") == 0 &&
++            STREQ (argv[i], "--noprofile") == 0 && STREQ (argv[i], "--norc") == 0)
++          openedr_script_supported = 0;
++      openedr_status = openedr_script_input (shell_script_filename, argv + arg_index,
++                                            openedr_script_supported, -1, openedr_native_identity);
++      if (openedr_status)
++        {
++          if (openedr_status == EX_NOEXEC)
++            internal_error (_("%s: OpenEDR refused the Bash script operand"), shell_script_filename);
++          else
++            file_error (shell_script_filename);
++          sh_exit (openedr_status);
++        }
+       arg_index = bind_args (argv, arg_index, argc, 1);	/* $1 ... $n */
+     }
+@@ -1594,4 +1616,15 @@
+     }
+
++  if (fd >= 0 && openedr_native_identity[0])
++    {
++      SET_CLOSE_ON_EXEC (fd);
++      if (openedr_script_input (filename, (char **) 0, 0, fd, openedr_native_identity))
++        {
++          close (fd);
++          internal_error (_("%s: OpenEDR refused the Bash script operand"), filename);
++          sh_exit (EX_NOEXEC);
++        }
++    }
++
+   if (fd < 0)
+     {

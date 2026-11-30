@@ -4,6 +4,7 @@ set -eu
 case ${1-} in
     --source-version) printf '%s\n' 5.2.37-2; exit ;;
     --selector-version) printf '%s\n' 1; exit ;;
+    --operand-version) printf '%s\n' 1; exit ;;
 esac
 source=${1:?usage: build-local.sh BASH_5.2.37-2.dsc OUTPUT_DIRECTORY}
 output=${2:?usage: build-local.sh BASH_5.2.37-2.dsc OUTPUT_DIRECTORY}
