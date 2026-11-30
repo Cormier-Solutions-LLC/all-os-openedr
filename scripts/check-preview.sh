@@ -26,7 +26,7 @@ import threading
 import uuid
 from argparse import ArgumentTypeError
 from concurrent.futures import ThreadPoolExecutor
-from contextlib import ExitStack, nullcontext, redirect_stdout
+from contextlib import ExitStack, nullcontext, redirect_stderr, redirect_stdout
 from io import BytesIO, StringIO
 from pathlib import Path
 from tempfile import TemporaryDirectory
@@ -1342,6 +1342,23 @@ with TemporaryDirectory() as temporary:
         assert read_graphical_download(str(script), route=ORDINARY_DESKTOP_SCRIPT) == script.read_bytes()
         assert read_graphical_download(str(script), route=ORDINARY_DESKTOP_SCRIPT,
                                        identity=file_identity(script.stat())) == script.read_bytes()
+        with script.open("rb") as selected, patch("all_os_openedr.launch_broker.identify_terminal_selection",
+                   return_value=(ORDINARY_DESKTOP_SCRIPT, file_identity(script.stat()))), \
+                patch("all_os_openedr.launch_broker.socket.socket") as client_socket, \
+                patch("all_os_openedr.launch_broker.send_message") as send, \
+                patch("all_os_openedr.launch_broker.receive_message", return_value={
+                    "decision": "blocked", "reason": "catalog_denied", "event_id": "a" * 32, "exit_code": 126,
+                }), redirect_stdout(StringIO()) as shell_selection, redirect_stderr(StringIO()):
+            assert client_main(["--match-shell-open", str(script), str(selected.fileno())]) == 0
+            assert client_main(["--match-shell-open", str(script), "-1"]) == LAUNCH_FAILED
+            identity = shell_selection.getvalue().strip()
+            assert identity == file_identity(script.stat())
+            assert client_main(["--run-shell-selection", identity, str(script), "--", "--quiet", "", "[a b]"]) == 126
+            send.assert_called_once_with(client_socket.return_value.__enter__.return_value,
+                                         {"download": True, "interactive": True, "arguments": ["--quiet", "", "[a b]"]})
+            send.reset_mock()
+            assert client_main(["--run-shell-selection", "0" * 64, str(script), "--"]) == LAUNCH_FAILED
+            send.assert_not_called()
         try:
             read_graphical_download(str(script), route=ORDINARY_DESKTOP_SCRIPT, identity="a" * 64)
         except ValueError:
@@ -1928,7 +1945,9 @@ sh packaging/debian/build.sh 0.1.0-ci "$work"
 package="$work/all-os-openedr_0.1.0-ci_all.deb"
 test "$(dpkg-deb --field "$package" Version)" = '0.1.0~ci'
 selector_version=$(sh packaging/debian/nautilus-intake/build-local.sh --selector-version)
-test "$(dpkg-deb --field "$package" Provides)" = "all-os-openedr-graphical-intake-selector (= $selector_version)"
+bash_selector_version=$(sh packaging/debian/bash-containment/build-local.sh --selector-version)
+test "$(dpkg-deb --field "$package" Provides)" = \
+    "all-os-openedr-graphical-intake-selector (= $selector_version), all-os-openedr-shell-selector (= $bash_selector_version)"
 previous=
 for version in 0.1.0-nightly.20260101.gffffffffffff 0.1.0-nightly.20260101.r.9.gffffffffffff \
     0.1.0-nightly.20260101.r.10.g000000000000 0.1.0; do

@@ -602,6 +602,27 @@ sudo all-os-openedr-enroll-intake desktop-downloads alex /home/alex/Downloads --
 
 The desktop action covers a script selected from the enrolled folder. Explicit reads by host interpreters from ordinary filesystems require separate protection. Use the read-protected intake when the kernel must deny ordinary users access to unsigned script contents.
 
+#### Contain direct Bash launches
+
+On Debian 13 amd64, install the optional Bash bundle for direct commands such as `./program` and `./script.sh`. Activate enrollment with native execution protection and configure the managed Downloads folder and protected intake as described above. Download the core `.deb`, the Bash bundle, and the `SHA256SUMS` manifest from one release into an empty directory. Use that release's full version in the commands below.
+
+```sh
+version=RELEASE_VERSION
+sha256sum --check --ignore-missing "SHA256SUMS-$version.txt"
+mkdir bash-bundle
+tar -xzf "all-os-openedr-bash-debian13-amd64-$version.tar.gz" -C bash-bundle
+(cd bash-bundle && sha256sum --check SHA256SUMS)
+sudo apt install "./all-os-openedr_${version}_all.deb" \
+    "./bash-bundle/packages/all-os-openedr-bash_${version}_amd64.deb"
+all-os-openedr-bash --noprofile --norc
+```
+
+In that shell, run a supported executable owned by the enrolled account with its owner execute bit set. A direct launch from either managed location checks the file identity before sending the exact program to the broker. The broker receives up to 16 literal arguments of up to 256 UTF-8 bytes each and connects standard input to the contained process. The client's stdout carries bounded plain text combining the contained program's stdout and stderr. The shell returns the contained program's exit status.
+
+Native system binaries and scripts with a shebang keep Bash's normal launch path. For a user-owned executable outside the managed folders, the enrolled account launches the checked descriptor under the kernel policy. A native script on this path can see a `/dev/fd/` script name. Unprivileged users running the opt-in shell need a valid executable format or shebang. Keep the booted IMA policy active for direct launches from other shells and programs. Explicit interpreter invocations such as `bash script.sh` are outside the direct launch hook.
+
+Remove `all-os-openedr-bash` to withdraw the optional shell. To rebuild the binary, run `sh build-local.sh bash_5.2.37-2.dsc build` from the bundle's `source` directory on a Debian 13 build host with `build-essential`, `dpkg-dev`, `bison`, and `libncurses-dev`. The bundle also carries the packaging script and GNU and Debian notices.
+
 #### Configure a protected Downloads directory manually
 
 For a Downloads directory on an IMA read-protected volume, add a `download_intakes` object to the managed volume launch policy. Map each enrolled UID to its relative intake directory. Keep the account in `download_uids` and configure the existing `filesystem`, `uuid`, and `applications` settings. Enable `all-os-openedr-intake.socket` after setting up the root-owned volume and the broker's existing IMA read exemption. The ordinary `--download` command and desktop action use the intake socket when the client encounters a permission error opening a file.
