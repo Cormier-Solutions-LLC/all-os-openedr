@@ -1246,10 +1246,10 @@ for invalid in ({"1001": "downloads/alex"}, {"1000": "../alex"}, {"1000": "/alex
         raise AssertionError("Accepted invalid intake authorization")
 from all_os_openedr.download_intake import file_identity, relative_intake_path
 from all_os_openedr.launch_broker import (
-    DESKTOP_DESCRIPTOR_REFUSED, INTAKE_NOT_ENROLLED, INTAKE_SOCKET_PATH, LAUNCH_FAILED,
+    DESKTOP_DESCRIPTOR_REFUSED, DESKTOP_GRAPHICAL_DOCUMENT, DESKTOP_TEXT_DOCUMENT, INTAKE_NOT_ENROLLED, INTAKE_SOCKET_PATH, LAUNCH_FAILED,
     ORDINARY_DESKTOP_SCRIPT, ORDINARY_GRAPHICAL_DOWNLOAD, TERMINAL_UNENROLLED,
     ORDINARY_BASH_OPERAND, client_main, graphical_intake_directory, match_graphical_intake, read_graphical_download,
-    run_terminal_native,
+    run_desktop_document, run_terminal_native,
     terminal_scope_excludes,
 )
 from tempfile import TemporaryDirectory
@@ -1766,6 +1766,53 @@ for overrides in ({"document": False}, {"contain_only": False}, {"intake_documen
     else:
         raise AssertionError("Accepted an invalid intake viewer")
 viewer_policy = {**intake_policy, "applications": {"viewer": viewer}}
+default_viewer = {**viewer, "desktop_default": True, "interactive": True}
+assert parse_policy({**viewer_policy, "applications": {"viewer": default_viewer}})[3]["viewer"]["desktop_default"]
+for applications in ({"viewer": {**default_viewer, "interactive": False}},
+                     {"one": default_viewer, "two": default_viewer}):
+    try:
+        parse_policy({**viewer_policy, "applications": applications})
+    except ValueError:
+        pass
+    else:
+        raise AssertionError("Accepted an invalid default desktop viewer configuration")
+with TemporaryDirectory() as temporary:
+    root = Path(temporary)
+    folder = root / "intake"
+    folder.mkdir()
+    text_file = folder / "selected.txt"
+    text_file.write_text("Selected document", encoding="utf-8")
+    pdf_file = folder / "selected.pdf"
+    pdf_file.write_bytes(b"%PDF-1.7\n")
+    uid = os.getuid()
+    chosen_viewers = {
+        "read-text": {**default_viewer, "uids": [uid]},
+        "read-pdf": {**default_viewer, "uids": [uid], "intake_document": "pdf", "graphical": True},
+    }
+    downloads = {**empty_download, "uids": [uid], "intakes": {str(uid): "intake"}, "graphical": True}
+    selected_policy = (str(root), policy["uuid"], policy["catalog"], chosen_viewers, downloads)
+    with patch("all_os_openedr.launch_broker.read_policy", return_value=selected_policy), \
+            patch("all_os_openedr.launch_broker.grp.getgrnam", return_value=SimpleNamespace(gr_gid=os.getegid())):
+        assert client_main(["--match-desktop-activation", str(root / "outside.txt")]) == INTAKE_NOT_ENROLLED
+        assert client_main(["--match-desktop-open", str(text_file)]) == 0
+        for document, route, action, viewer_name in (
+            (text_file, DESKTOP_TEXT_DOCUMENT, "--interactive", "read-text"),
+            (pdf_file, DESKTOP_GRAPHICAL_DOCUMENT, "--graphical", "read-pdf"),
+        ):
+            with redirect_stdout(StringIO()) as selector_output:
+                assert client_main(["--match-desktop-activation", str(document)]) == route
+            token = selector_output.getvalue().strip()
+            with patch("all_os_openedr.launch_broker.client_main", return_value=0) as launch_document:
+                assert run_desktop_document(token, str(document)) == 0
+                launch_document.assert_called_once_with([action, f"--intake-document={document}", viewer_name],
+                                                        input_enabled=False, expected_document=file_identity(document.stat()),
+                                                        report_success=False)
+                launch_document.reset_mock()
+                document.write_bytes(b"replacement selection")
+                with redirect_stderr(StringIO()) as diagnostic:
+                    assert run_desktop_document(token, str(document)) == LAUNCH_FAILED
+                assert "could not verify the selected document" in diagnostic.getvalue()
+                launch_document.assert_not_called()
 document_request = {"application": "viewer", "intake_document": f"{intake_path}.txt",
                     "document_selection": "a" * 64, "document": True}
 with TemporaryDirectory() as temporary:
