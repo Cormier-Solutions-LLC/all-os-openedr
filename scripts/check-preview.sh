@@ -1247,7 +1247,7 @@ for invalid in ({"1001": "downloads/alex"}, {"1000": "../alex"}, {"1000": "/alex
 from all_os_openedr.download_intake import file_identity, relative_intake_path
 from all_os_openedr.launch_broker import (
     DESKTOP_DESCRIPTOR_REFUSED, INTAKE_NOT_ENROLLED, INTAKE_SOCKET_PATH, LAUNCH_FAILED,
-    ORDINARY_DESKTOP_SCRIPT, ORDINARY_GRAPHICAL_DOWNLOAD,
+    ORDINARY_DESKTOP_SCRIPT, ORDINARY_GRAPHICAL_DOWNLOAD, TERMINAL_UNENROLLED,
     client_main, graphical_intake_directory, match_graphical_intake, read_graphical_download, terminal_scope_excludes,
 )
 from tempfile import TemporaryDirectory
@@ -1371,7 +1371,7 @@ with TemporaryDirectory() as directory, patch("all_os_openedr.launch_broker.grp.
     with patch("all_os_openedr.launch_broker.POLICY_PATH", launch_policy), \
             patch("all_os_openedr.launch_broker.INTAKE_CATALOG_PATH", intake_catalog), \
             patch("all_os_openedr.launch_broker.TERMINAL_SCOPE_PATH", Path(directory) / "scope.json"):
-        assert match_graphical_intake("/home/test/download.sh", ordinary=True, terminal=True) == INTAKE_NOT_ENROLLED
+        assert match_graphical_intake("/home/test/download.sh", ordinary=True, terminal=True) == TERMINAL_UNENROLLED
         launch_policy.write_text("{}")
         assert match_graphical_intake("/home/test/download.sh", ordinary=True, terminal=True) == LAUNCH_FAILED
         launch_policy.unlink()
@@ -1387,7 +1387,7 @@ with patch("all_os_openedr.launch_broker.grp.getgrnam", return_value=SimpleNames
     assert match_graphical_intake("/home/test/download.sh", ordinary=True, terminal=True) == LAUNCH_FAILED
     scope.assert_not_called()
     find_account.return_value = SimpleNamespace(pw_gid=1000, pw_name="other")
-    assert match_graphical_intake("/home/test/download.sh", ordinary=True, terminal=True) == INTAKE_NOT_ENROLLED
+    assert match_graphical_intake("/home/test/download.sh", ordinary=True, terminal=True) == TERMINAL_UNENROLLED
     scope.return_value = False
     assert match_graphical_intake("/home/test/download.sh", ordinary=True, terminal=True) == LAUNCH_FAILED
     scope.side_effect = ValueError

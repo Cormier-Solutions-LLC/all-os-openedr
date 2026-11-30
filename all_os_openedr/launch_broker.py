@@ -60,6 +60,9 @@ INTAKE_NOT_ENROLLED = 3
 ORDINARY_GRAPHICAL_DOWNLOAD = 4
 ORDINARY_DESKTOP_SCRIPT = 5
 DESKTOP_DESCRIPTOR_REFUSED = 6
+TERMINAL_UNENROLLED = 7
+TERMINAL_NATIVE_ROUTES = {INTAKE_NOT_ENROLLED, TERMINAL_UNENROLLED}
+TERMINAL_FILE_ROUTES = {0, ORDINARY_GRAPHICAL_DOWNLOAD, ORDINARY_DESKTOP_SCRIPT, *TERMINAL_NATIVE_ROUTES}
 PEER = struct.Struct("=iII")
 IO_READY = {"ready_for_io": True}
 IO_OPTIONS = ("interactive", "document", "export", "graphical")
@@ -491,7 +494,7 @@ def match_graphical_intake(path, *, ordinary=False, scripts=False, descriptor=Fa
         markers = (POLICY_PATH, INTAKE_CATALOG_PATH, TERMINAL_SCOPE_PATH) if terminal else (POLICY_PATH,) if ordinary else ()
         try:
             if not enrollment_artifacts_exist(markers):
-                return INTAKE_NOT_ENROLLED
+                return TERMINAL_UNENROLLED if terminal else INTAKE_NOT_ENROLLED
         except OSError:
             pass
         return LAUNCH_FAILED
@@ -506,6 +509,8 @@ def match_graphical_intake(path, *, ordinary=False, scripts=False, descriptor=Fa
             policy = read_policy()
             if uid in policy[-1].get("pending_uids", ()):
                 return LAUNCH_FAILED if terminal else INTAKE_NOT_ENROLLED
+            if terminal and uid not in policy[-1]["uids"]:
+                return TERMINAL_UNENROLLED
             directory = graphical_intake_directory(uid, policy)
             folder = policy[-1].get("folders", {}).get(str(uid))
         else:
@@ -520,7 +525,7 @@ def match_graphical_intake(path, *, ordinary=False, scripts=False, descriptor=Fa
                     else:
                         outside = terminal_scope_excludes(uid)
                     if outside:
-                        return INTAKE_NOT_ENROLLED
+                        return TERMINAL_UNENROLLED
             except (KeyError, OSError, ValueError, RecursionError):
                 pass
         return LAUNCH_FAILED
@@ -559,11 +564,13 @@ def match_graphical_intake(path, *, ordinary=False, scripts=False, descriptor=Fa
 def terminal_route(path, resolved, *, descriptor=False, activation_path=None):
     route = match_graphical_intake(path, ordinary=True, scripts=True, descriptor=descriptor,
                                   activation_path=activation_path, terminal=True)
-    if route in {0, INTAKE_NOT_ENROLLED, ORDINARY_GRAPHICAL_DOWNLOAD, ORDINARY_DESKTOP_SCRIPT}:
+    if route in TERMINAL_FILE_ROUTES:
         if resolved != Path(activation_path or path):
             alias = match_graphical_intake(str(resolved), ordinary=True, scripts=True, descriptor=True, terminal=True)
-            if route != INTAKE_NOT_ENROLLED or alias != INTAKE_NOT_ENROLLED:
+            if route not in TERMINAL_NATIVE_ROUTES or alias not in TERMINAL_NATIVE_ROUTES:
                 return LAUNCH_FAILED if alias == LAUNCH_FAILED else DESKTOP_DESCRIPTOR_REFUSED
+            if route != alias:
+                return LAUNCH_FAILED
     return route
 
 
@@ -571,12 +578,12 @@ def select_terminal(path, *, descriptor=False, activation_path=None):
     try:
         with open_terminal_selection(activation_path or path) as (resolved, _, descriptor_fd, metadata):
             route = terminal_route(path, resolved, descriptor=descriptor, activation_path=activation_path)
-            if route in {0, INTAKE_NOT_ENROLLED, ORDINARY_GRAPHICAL_DOWNLOAD, ORDINARY_DESKTOP_SCRIPT}:
+            if route in TERMINAL_FILE_ROUTES:
                 identity = file_identity(metadata)
                 if identity != file_identity(os.fstat(descriptor_fd)):
                     return LAUNCH_FAILED
                 print(identity)
-            return route
+            return INTAKE_NOT_ENROLLED if route == TERMINAL_UNENROLLED else route
     except (OSError, ValueError, RuntimeError):
         return LAUNCH_FAILED
 
@@ -584,11 +591,17 @@ def select_terminal(path, *, descriptor=False, activation_path=None):
 def run_terminal_native(identity, path):
     try:
         with open_terminal_selection(path) as (resolved, directory, descriptor, metadata):
-            if (identity != file_identity(metadata) or terminal_route(path, resolved) != INTAKE_NOT_ENROLLED
+            route = terminal_route(path, resolved)
+            if (identity != file_identity(metadata) or route not in TERMINAL_NATIVE_ROUTES
                     or identity != file_identity(os.fstat(descriptor))):
                 raise ValueError("The selected file or its launch policy changed")
             os.fchdir(directory)
-            # Keep the original script name on administrator-controlled paths. Else use the pinned descriptor.
+            # Outside enrollment, retain the ordinary script path. Enrolled users can execute native
+            # files by name only when the canonical path is controlled by the administrator.
+            if route == TERMINAL_UNENROLLED:
+                if identity != file_identity(Path(path).stat()):
+                    raise ValueError("The selected native file changed")
+                os.execve(path, [path], os.environ)
             if all(info.st_uid == 0 and not info.st_mode & 0o022 and not stat.S_ISLNK(info.st_mode)
                    for info in (component.lstat() for component in (resolved, *resolved.parents))):
                 if identity != file_identity(resolved.stat()):
