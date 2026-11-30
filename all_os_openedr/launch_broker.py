@@ -783,9 +783,9 @@ def client_main(args=None, *, input_enabled=True):
     download_source = parser.add_mutually_exclusive_group()
     download_source.add_argument("--intake-only", action="store_true", help="use the protected intake for a selected download")
     download_source.add_argument("--ordinary-download", action="store_true",
-                                 help="require a native executable from the account's graphical downloads folder")
+                                 help="require a native executable from the account's managed Downloads folder")
     download_source.add_argument("--ordinary-script", action="store_true",
-                                 help="require an executable script from the account's graphical downloads folder")
+                                 help="require an executable script from the account's managed Downloads folder")
     display_mode = parser.add_mutually_exclusive_group()
     display_mode.add_argument("--interactive", action="store_true", help="connect standard input and plain-text output")
     display_mode.add_argument("--graphical", action="store_true", help="open a nested window in a local Wayland session")
@@ -796,8 +796,8 @@ def client_main(args=None, *, input_enabled=True):
         parser.error("Choose an enrolled application or use --download FILE")
     if options.intake_only and options.download is None:
         parser.error("--intake-only requires --download FILE")
-    if options.ordinary_download and (options.download is None or not options.graphical):
-        parser.error("--ordinary-download requires --graphical --download FILE")
+    if options.ordinary_download and (options.download is None or not (options.graphical or options.interactive)):
+        parser.error("--ordinary-download requires --download FILE with --graphical or --interactive")
     if options.ordinary_script and (options.download is None or not options.interactive):
         parser.error("--ordinary-script requires --interactive --download FILE")
     if options.application is not None and not APPLICATION.fullmatch(options.application):

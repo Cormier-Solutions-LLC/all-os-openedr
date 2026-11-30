@@ -33,11 +33,20 @@ $result" || :
     exit "$status"
 fi
 
+source=
+if [ "${1-}" = --terminal ]; then
+    shift
+    case ${1-} in
+        --intake-only|--ordinary-download|--ordinary-script) source=$1; shift ;;
+        *) echo 'OpenEDR could not identify the managed launch source.' >&2; exit 2 ;;
+    esac
+fi
+
 if [ "$#" -ne 1 ]; then
     echo "Select one file to open in All OS OpenEDR containment." >&2
     status=2
 else
-    /usr/bin/all-os-openedr-run --interactive --download "$1"
+    /usr/bin/all-os-openedr-run --interactive ${source:+"$source"} --download "$1"
     status=$?
 fi
 
