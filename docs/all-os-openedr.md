@@ -737,24 +737,30 @@ On Debian 13 amd64, an administrator can attach an AppArmor execution allowlist 
 Select the programs required by the account's services and list each protected local or mounted directory. The profile permits executable library mappings from Debian's amd64 runtime directory. For approved jobs that use a root-controlled library elsewhere, identify it explicitly with `--allow-library`. Use a privileged administrator session to install the two rendered files. Restarting the user manager stops its current services, so schedule that change with the user.
 
 ```sh
-uid=$(id -u alex)
-name="all-os-openedr-user-manager-$uid"
-work=$(mktemp -d)
-sudo all-os-openedr-enroll-intake user-service-policy alex \
-    --allow-executable /usr/bin/tee \
-    --protect-tree /srv/protected-records \
-    --protect-tree /mnt/protected-share > "$work/profile" &&
-    sudo all-os-openedr-enroll-intake user-service-policy alex --drop-in > "$work/drop-in" &&
-    sudo apparmor_parser -a "$work/profile" &&
-    sudo install -o root -g root -m 0644 "$work/profile" "/etc/apparmor.d/$name" &&
-    sudo install -d -m 0755 "/etc/systemd/system/user@$uid.service.d" &&
-    sudo install -o root -g root -m 0644 "$work/drop-in" "/etc/systemd/system/user@$uid.service.d/71-openedr.conf" &&
-    sudo systemctl daemon-reload && sudo systemctl restart "user@$uid.service"
-rm -- "$work/profile" "$work/drop-in"
-rmdir -- "$work"
+(
+    set -eu
+    uid=$(id -u alex)
+    name="all-os-openedr-user-manager-$uid"
+    work=$(mktemp -d)
+    trap 'rm -f -- "$work/profile" "$work/drop-in"; rmdir -- "$work"' EXIT
+    sudo all-os-openedr-enroll-intake user-service-policy alex \
+        --allow-executable /usr/bin/tee \
+        --protect-tree /srv/protected-records \
+        --protect-tree /mnt/protected-share > "$work/profile"
+    sudo all-os-openedr-enroll-intake user-service-policy alex --drop-in > "$work/drop-in"
+    sudo apparmor_parser -a "$work/profile"
+    sudo install -o root -g root -m 0644 "$work/profile" "/etc/apparmor.d/$name"
+    sudo install -d -m 0755 "/etc/systemd/system/user@$uid.service.d"
+    sudo install -o root -g root -m 0644 "$work/drop-in" "/etc/systemd/system/user@$uid.service.d/71-openedr.conf"
+    sudo systemctl daemon-reload
+    sudo systemctl restart "user@$uid.service"
+    pid=$(systemctl show -p MainPID --value "user@$uid.service")
+    test "$pid" -gt 0
+    sudo grep -Fx "$name (enforce)" "/proc/$pid/attr/current"
+)
 ```
 
-Check the service's main process label in `/proc/PID/attr/current`. The drop-in requires the profile to be loaded in enforce mode at manager startup. Test a normal approved service, a refused unapproved executable, and a denied write before relying on the policy. Inspect the apparmor denials in `journalctl -k`. Approving an interpreter allows it to run interpreter source with the same profile. Keep alternate paths to protected data within your policy. Login processes launched separately by sshd or a display manager and requests processed by other service managers have their own controls. [systemd execution settings](https://manpages.debian.org/trixie/systemd/systemd.exec.5.en.html#AppArmorProfile=)
+The drop-in requires the profile to be loaded in enforce mode at manager startup. The installation prints the running manager's profile label. Test a normal approved service, a refused unapproved executable, and a denied write before relying on the policy. Inspect the AppArmor denials in `journalctl -k`. Approving an interpreter allows it to run interpreter source with the same profile. Keep alternate paths to protected data within your policy. Login processes launched separately by sshd or a display manager and requests processed by other service managers have their own controls. [systemd execution settings](https://manpages.debian.org/trixie/systemd/systemd.exec.5.en.html#AppArmorProfile=)
 
 To roll back, remove the installed `71-openedr.conf`, reload systemd, and restart the same user manager. Remove the AppArmor profile after the affected services have stopped or restarted without it.
 
