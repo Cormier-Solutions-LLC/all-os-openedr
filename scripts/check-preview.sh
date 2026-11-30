@@ -1246,7 +1246,8 @@ for invalid in ({"1001": "downloads/alex"}, {"1000": "../alex"}, {"1000": "/alex
         raise AssertionError("Accepted invalid intake authorization")
 from all_os_openedr.download_intake import relative_intake_path
 from all_os_openedr.launch_broker import (
-    INTAKE_NOT_ENROLLED, INTAKE_SOCKET_PATH, LAUNCH_FAILED, ORDINARY_DESKTOP_SCRIPT, ORDINARY_GRAPHICAL_DOWNLOAD,
+    DESKTOP_DESCRIPTOR_REFUSED, INTAKE_NOT_ENROLLED, INTAKE_SOCKET_PATH, LAUNCH_FAILED,
+    ORDINARY_DESKTOP_SCRIPT, ORDINARY_GRAPHICAL_DOWNLOAD,
     client_main, graphical_intake_directory, match_graphical_intake, read_graphical_download,
 )
 from tempfile import TemporaryDirectory
@@ -1314,6 +1315,18 @@ with TemporaryDirectory() as temporary:
         assert match_graphical_intake(str(executable)) == INTAKE_NOT_ENROLLED
         assert match_graphical_intake(str(document), ordinary=True) == INTAKE_NOT_ENROLLED
         assert match_graphical_intake(str(alias), ordinary=True) == LAUNCH_FAILED
+        descriptor = folder / "Local launcher.DESKTOP"
+        assert match_graphical_intake(str(descriptor), ordinary=True) == DESKTOP_DESCRIPTOR_REFUSED
+        assert match_graphical_intake(str(alias), ordinary=True, descriptor=True) == DESKTOP_DESCRIPTOR_REFUSED
+        outside = folder.parent / "external selection"
+        with patch.object(sys, "argv", ["all-os-openedr-run", "--match-desktop-descriptor",
+                                        str(outside), str(executable)]):
+            assert client_main() == DESKTOP_DESCRIPTOR_REFUSED
+        assert match_graphical_intake(str(outside), ordinary=True, descriptor=True,
+                                      activation_path=str(alias)) == DESKTOP_DESCRIPTOR_REFUSED
+        assert match_graphical_intake(str(outside), ordinary=True, descriptor=True) == INTAKE_NOT_ENROLLED
+        assert match_graphical_intake("/srv/execution/downloads/alex/launcher.desktop",
+                                      ordinary=True, descriptor=True) == DESKTOP_DESCRIPTOR_REFUSED
         assert match_graphical_intake("/srv/execution/downloads/alex/Protected app", ordinary=True) == 0
         assert read_graphical_download(str(executable)) == executable.read_bytes()
         assert match_graphical_intake(str(script), ordinary=True) == INTAKE_NOT_ENROLLED
@@ -1812,7 +1825,7 @@ fi
 sh packaging/debian/build.sh 0.1.0-ci "$work"
 package="$work/all-os-openedr_0.1.0-ci_all.deb"
 test "$(dpkg-deb --field "$package" Version)" = '0.1.0~ci'
-test "$(dpkg-deb --field "$package" Provides)" = 'all-os-openedr-graphical-intake-selector (= 4)'
+test "$(dpkg-deb --field "$package" Provides)" = 'all-os-openedr-graphical-intake-selector (= 5)'
 previous=
 for version in 0.1.0-nightly.20260101.gffffffffffff 0.1.0-nightly.20260101.r.9.gffffffffffff \
     0.1.0-nightly.20260101.r.10.g000000000000 0.1.0; do

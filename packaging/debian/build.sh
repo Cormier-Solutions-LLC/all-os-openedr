@@ -28,7 +28,7 @@ Priority: optional
 Architecture: all
 Maintainer: All OS OpenEDR maintainers <all-os-openedr@users.noreply.github.com>
 Depends: python3 (>= 3.10), init-system-helpers
-Provides: all-os-openedr-graphical-intake-selector (= 4)
+Provides: all-os-openedr-graphical-intake-selector (= 5)
 Suggests: acl, apparmor, auditd, bpftrace, bubblewrap, clang-19, libbpf-dev, libc6-dev, linux-libc-dev, nftables, openssh-client, python3-nautilus, python3-pyudev, python3-seccomp, rsyslog, samba, samba-vfs-modules, wazuh-agent, weston, zenity
 Description: OpenEDR endpoint detection and protection preview for Linux
  The unprivileged collector writes local JSON process observations for Wazuh.
