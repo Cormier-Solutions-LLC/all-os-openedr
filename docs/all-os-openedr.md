@@ -479,6 +479,26 @@ MimeType=text/plain;
 
 Set `export` to `true` for a command that can write to a pre-created output file. `all-os-openedr-run --document "./document.txt" --export "./edited.txt" my-app` passes `/run/openedr/document` followed by `/run/openedr/export` after any fixed arguments. The application can modify the export file in place within a private memory-backed filesystem. The client saves the result only when the isolated application exits successfully and the export is at most 8 MiB. The user chooses a new destination on a local filesystem that supports anonymous temporary files, such as ext4. The client creates the destination atomically with owner-only permissions and leaves existing files and symlinks untouched. The client keeps the destination out of the broker request and sandbox. [Linux anonymous temporary files](https://manpages.debian.org/trixie/manpages-dev/open.2.en.html)
 
+#### Read documents from protected intake
+
+After activating a Debian 13 amd64 intake, an administrator can stage a viewer on its managed volume. Keep the executable and its parent directories root-controlled. Add the viewer's SHA-256 as `trusted` in the enrollment's active verdict catalog. For a signed catalog, publish a new signed revision. Stage `/usr/bin/cat` as `viewers/cat` for plain text and add this entry under `applications` in the existing launch policy. Replace `1000` with the enrolled user's UID. Preserve the policy's ownership and read ACL, then run `sudo all-os-openedr-enroll-intake activate USER` to refresh enrollment health and the terminal scope.
+
+```json
+"protected-text": {
+  "program": "viewers/cat",
+  "uids": [1000],
+  "arguments": [],
+  "interactive": true,
+  "contain_only": true,
+  "document": true,
+  "intake_document": "text"
+}
+```
+
+Run `all-os-openedr-run --interactive --intake-document "$FILE" protected-text`, using the selected file's path in your intake. Text viewers accept UTF-8 `.txt` files. For PDF text, stage Debian's `/usr/bin/mutool` in a separate viewer entry with `"intake_document": "pdf"` and fixed arguments `["draw", "-q", "-F", "txt", "-o", "-"]`. Use `ldd /usr/bin/mutool` to identify the trusted Debian shared libraries and list them by `/usr/lib/x86_64-linux-gnu/` path in the entry's `libraries`, excluding the loader, libc, and libm already provided by the sandbox. PDF mode displays extractable text. Page layout, images, and scanned pages require a different viewer. [Debian MuPDF tools](https://manpages.debian.org/trixie/mupdf-tools/mutool.1.en.html)
+
+The broker checks the active account, the document's intake and file identity, the viewer's catalog verdict, and an 8 MiB limit. The sandbox sees the selected intake file as a read-only copy at `/run/openedr/document`. The original file and the rest of the intake stay outside the sandbox. Export is disabled for this route. The intake's kernel policy still governs direct reads by stock applications. Account withdrawal removes that account's viewer grants.
+
 #### Open a downloaded program in containment
 
 Add `"download_uids": [1000]` to the root-owned launch policy for the ordinary accounts allowed to open selected programs. Keep the same broker account, socket group, catalog ownership, and package dependencies. An installation that only handles downloads can use `schema`, `catalog`, and `download_uids` and omit the staged application settings. Apply the account IMA policy to the same users to restrict direct native execution.

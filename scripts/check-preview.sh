@@ -1757,6 +1757,55 @@ with patch("all_os_openedr.launch_broker.PEER", SimpleNamespace(size=struct.calc
                 assert receive_message(peer, 1)["reason"] == f"{key}_not_allowed"
                 snapshot.assert_not_called()
                 run_download.assert_not_called()
+viewer = {**policy["applications"]["fixture"], "document": True, "contain_only": True, "intake_document": "text"}
+for overrides in ({"document": False}, {"contain_only": False}, {"intake_document": "html"}, {"uids": [1001]}):
+    try:
+        parse_policy({**intake_policy, "applications": {"viewer": {**viewer, **overrides}}})
+    except ValueError:
+        pass
+    else:
+        raise AssertionError("Accepted an invalid intake viewer")
+viewer_policy = {**intake_policy, "applications": {"viewer": viewer}}
+document_request = {"application": "viewer", "intake_document": f"{intake_path}.txt",
+                    "document_selection": "a" * 64, "document": True}
+with TemporaryDirectory() as temporary:
+    viewer_input = Path(temporary) / "report.txt"
+    viewer_input.write_bytes(b"Selected document")
+    with viewer_input.open("rb") as document:
+        def run_viewer(options, event, *, reporter, **io):
+            assert options.require_trusted
+            assert options.arguments == viewer["arguments"]
+            assert os.pread(io["document"], DOCUMENT_LIMIT, 0) == b"Selected document"
+            assert "export" not in io
+            reporter(event, "isolated", "delegated_launch")
+            return 0
+
+        with patch("all_os_openedr.launch_broker.PEER", SimpleNamespace(size=struct.calcsize("=iII"),
+                                                                      unpack=lambda _: (42, 1000, 1000))), \
+                patch("all_os_openedr.launch_broker.os.getuid", return_value=999), \
+                patch("all_os_openedr.launch_broker.emit"), \
+                patch("all_os_openedr.launch_broker.intake_snapshot", return_value=nullcontext(document)) as snapshot, \
+                patch("all_os_openedr.launch_broker.launch", side_effect=run_viewer) as launch_viewer, \
+                patch("all_os_openedr.launch_broker.receive_snapshot") as upload:
+            for request, protected, configured, result in (
+                (document_request, True, viewer_policy, "delegated_launch"),
+                (document_request, False, viewer_policy, "invalid_request"),
+                ({"application": "viewer", "document": True}, False, viewer_policy, "intake_document_not_allowed"),
+                ({**document_request, "export": True}, True, viewer_policy, "invalid_request"),
+                ({**document_request, "document_selection": None}, True, viewer_policy, "invalid_request"),
+                (document_request, True, {**viewer_policy, "download_pending_uids": [1000]}, "request_not_authorized"),
+                (document_request, True, {**viewer_policy, "applications": {"viewer": {**viewer, "intake_document": "pdf"}}},
+                 "invalid_document"),
+            ):
+                peer, worker = socket.socketpair()
+                with peer, worker, patch("all_os_openedr.launch_broker.read_policy", return_value=parse_policy(configured)):
+                    send_message(peer, request)
+                    service(worker, intake_only=protected)
+                    assert receive_message(peer, 1)["reason"] == result
+            launch_viewer.assert_called_once()
+            upload.assert_not_called()
+            snapshot.assert_called_with(policy["filesystem"], policy["uuid"], "downloads/alex", document_request["intake_document"],
+                                        1000, identity="a" * 64, limit=DOCUMENT_LIMIT)
 for key in ("document", "export"):
     assert parse_policy({**download_policy, f"download_{key}_uids": [1000]})[-1][f"{key}_uids"] == [1000]
     for invalid in (True, [True], [1001], [1000, 1000]):

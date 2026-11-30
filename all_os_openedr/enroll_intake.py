@@ -169,6 +169,10 @@ def managed_catalog(catalog, downloads):
     return catalog == str(expected)
 
 
+def has_unmanaged_applications(applications):
+    return any("intake_document" not in app for app in applications.values())
+
+
 def set_file_grants(policy, uid, *, document, export):
     for key, granted in (("document", document), ("export", export)):
         setting = f"download_{key}_uids"
@@ -260,7 +264,8 @@ def stage(account, mount, graphical, libraries, *, protect_native=False, additio
         launch_contents, stored = stored_policy()
         filesystem, volume, catalog, applications, downloads = parse_policy(stored)
         previous_uids = sorted(set(downloads["uids"]))
-        if (filesystem != str(root) or volume != str(identity) or applications or not managed_catalog(catalog, downloads)
+        if (filesystem != str(root) or volume != str(identity) or has_unmanaged_applications(applications)
+                or not managed_catalog(catalog, downloads)
                 or len(previous_uids) != len(downloads["uids"])
                 or not set(previous_uids) <= set(uids)
                 or stored.get("download_intakes") != managed_intakes(previous_uids)
@@ -381,7 +386,8 @@ def withdraw(account):
     contents, policy = stored_policy(allow_withdrawal=True)
     filesystem, volume, catalog, applications, downloads = parse_policy(policy)
     uids = sorted(set(downloads["uids"]))
-    if (filesystem is None or not managed_catalog(catalog, downloads) or applications or len(uids) != len(downloads["uids"])
+    if (filesystem is None or not managed_catalog(catalog, downloads) or has_unmanaged_applications(applications)
+            or len(uids) != len(downloads["uids"])
             or policy.get("download_intakes") != managed_intakes(uids)):
         raise ValueError("Account withdrawal requires a managed local intake enrollment")
     uid = account.pw_uid
@@ -433,6 +439,8 @@ def withdraw(account):
     if grants:
         policy["download_python_uids"] = grants
     set_file_grants(policy, uid, document=False, export=False)
+    for viewer in applications.values():
+        viewer["uids"] = [allowed for allowed in viewer["uids"] if allowed != uid]
     write_launch_policy(policy, broker, group, previous=contents)
     print(json.dumps({"status": "withdrawn", "user": account.pw_name,
                       "retained_intake": str(Path(filesystem) / intake), "boot_policy": str(BOOT_POLICY)}))
@@ -482,7 +490,7 @@ def use_signed_catalog():
     contents, policy = stored_policy()
     filesystem, _, catalog, applications, downloads = parse_policy(policy)
     uids = sorted(set(downloads["uids"]))
-    if (filesystem is None or applications or not uids or len(uids) != len(downloads["uids"])
+    if (filesystem is None or has_unmanaged_applications(applications) or not uids or len(uids) != len(downloads["uids"])
             or not managed_catalog(catalog, downloads) or policy.get("download_intakes") != managed_intakes(uids)):
         raise ValueError("Stage a managed intake enrollment before switching catalogs")
     broker, group = broker_ids(accounts_for_uids(uids))
@@ -508,7 +516,7 @@ def download_files(account, *, document, export):
     filesystem, _, catalog, applications, downloads = parse_policy(policy)
     uids = sorted(set(downloads["uids"]))
     uid = account.pw_uid
-    if (filesystem is None or applications or len(uids) != len(downloads["uids"])
+    if (filesystem is None or has_unmanaged_applications(applications) or len(uids) != len(downloads["uids"])
             or not managed_catalog(catalog, downloads) or policy.get("download_intakes") != managed_intakes(uids)
             or uid not in uids or uid in downloads.get("pending_uids", ())):
         raise ValueError("Activate the selected account in a managed intake enrollment before setting file grants")
