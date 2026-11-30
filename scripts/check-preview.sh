@@ -1356,10 +1356,24 @@ with TemporaryDirectory() as temporary:
                 raise AssertionError("Accepted a changed or out-of-scope file for automatic containment")
 with TemporaryDirectory() as directory, patch("all_os_openedr.launch_broker.grp.getgrnam", side_effect=KeyError):
     launch_policy = Path(directory) / "launch.json"
-    with patch("all_os_openedr.launch_broker.POLICY_PATH", launch_policy):
+    intake_catalog = Path(directory) / "intake-catalog.json"
+    with patch("all_os_openedr.launch_broker.POLICY_PATH", launch_policy), \
+            patch("all_os_openedr.launch_broker.INTAKE_CATALOG_PATH", intake_catalog):
         assert client_main(["--match-terminal-open", "/home/test/download.sh"]) == INTAKE_NOT_ENROLLED
         launch_policy.write_text("{}")
         assert client_main(["--match-terminal-open", "/home/test/download.sh"]) == LAUNCH_FAILED
+        launch_policy.unlink()
+        intake_catalog.write_text("{}")
+        assert client_main(["--match-terminal-open", "/home/test/download.sh"]) == LAUNCH_FAILED
+with patch("all_os_openedr.launch_broker.grp.getgrnam", return_value=SimpleNamespace(gr_gid=995, gr_mem=["enrolled"])), \
+        patch("all_os_openedr.launch_broker.os.getgroups", return_value=[]), \
+        patch("all_os_openedr.launch_broker.os.getegid", return_value=1000), \
+        patch("all_os_openedr.launch_broker.read_policy", side_effect=PermissionError), \
+        patch("all_os_openedr.launch_broker.pwd.getpwuid") as find_account:
+    find_account.return_value = SimpleNamespace(pw_gid=1000, pw_name="enrolled")
+    assert client_main(["--match-terminal-open", "/home/test/download.sh"]) == LAUNCH_FAILED
+    find_account.return_value = SimpleNamespace(pw_gid=1000, pw_name="other")
+    assert client_main(["--match-terminal-open", "/home/test/download.sh"]) == INTAKE_NOT_ENROLLED
 with patch.object(sys, "argv", ["all-os-openedr-run", "--intake-only", "--download", "/srv/Download file"]), \
         patch("all_os_openedr.launch_broker.read_local_file") as source, \
         patch("all_os_openedr.launch_broker.socket.socket") as client, \

@@ -21,11 +21,11 @@ from .endpoint_health import broker_health, intake_health
 from .executable import read_catalog, unique_fields
 from .ima_policy import policy_rules, select_filesystem
 from .ima_probe import PROBE_DIR, check_native, prepare_probes, verify_probes
-from .launch_broker import DOWNLOAD_FILE_OPTIONS, MAX_POLICY, POLICY_PATH, parse_policy
+from .launch_broker import DOWNLOAD_FILE_OPTIONS, INTAKE_CATALOG_PATH, MAX_POLICY, POLICY_PATH, parse_policy
 
 
 BOOT_POLICY = Path("/etc/ima/ima-policy")
-CATALOG = Path("/etc/all-os-openedr-intake-verdicts.json")
+CATALOG = INTAKE_CATALOG_PATH
 LOG_DIR = Path("/var/log/all-os-openedr-containment")
 LOCK = Path("/run/all-os-openedr-intake-enrollment.lock")
 BROKER = "openedr-broker"

@@ -8,6 +8,7 @@ import fcntl
 import grp
 import json
 import os
+import pwd
 import re
 import select
 import socket
@@ -39,6 +40,7 @@ from .sandbox_audit import start_audit_session
 SOCKET_PATH = "/run/all-os-openedr-launch.sock"
 INTAKE_SOCKET_PATH = "/run/all-os-openedr-intake.sock"
 POLICY_PATH = Path("/etc/all-os-openedr-launch.json")
+INTAKE_CATALOG_PATH = Path("/etc/all-os-openedr-intake-verdicts.json")
 EXPORT_DIRECTORY = "/run/all-os-openedr-export"
 APPLICATION = re.compile(r"[a-z][a-z0-9-]{0,63}")
 MAX_MESSAGE = 4096
@@ -446,20 +448,21 @@ def desktop_download_route(header, fd):
 
 def match_graphical_intake(path, *, ordinary=False, scripts=False, descriptor=False, activation_path=None, terminal=False):
     try:
-        launch_group = grp.getgrnam("openedr-launch").gr_gid
+        launch_group = grp.getgrnam("openedr-launch")
     except KeyError:
-        if ordinary:
+        markers = (POLICY_PATH, INTAKE_CATALOG_PATH) if terminal else (POLICY_PATH,) if ordinary else ()
+        for marker in markers:
             try:
-                POLICY_PATH.lstat()
+                marker.lstat()
             except FileNotFoundError:
-                return INTAKE_NOT_ENROLLED
+                continue
             except OSError:
                 pass
             return LAUNCH_FAILED
         return INTAKE_NOT_ENROLLED
     except OSError:
         return LAUNCH_FAILED
-    member = launch_group in {os.getegid(), *os.getgroups()}
+    member = launch_group.gr_gid in {os.getegid(), *os.getgroups()}
     if not member and not terminal:
         return INTAKE_NOT_ENROLLED
     try:
@@ -473,8 +476,15 @@ def match_graphical_intake(path, *, ordinary=False, scripts=False, descriptor=Fa
         else:
             directory = graphical_intake_directory(uid)
             folder = None
-    except (FileNotFoundError, PermissionError):
-        return INTAKE_NOT_ENROLLED if terminal and not member else LAUNCH_FAILED
+    except PermissionError:
+        if terminal and not member:
+            try:
+                account = pwd.getpwuid(uid)
+            except (KeyError, OSError):
+                return LAUNCH_FAILED
+            if account.pw_gid != launch_group.gr_gid and account.pw_name not in launch_group.gr_mem:
+                return INTAKE_NOT_ENROLLED
+        return LAUNCH_FAILED
     except (OSError, ValueError, RuntimeError):
         return LAUNCH_FAILED
     for selected in (path, activation_path) if activation_path is not None else (path,):
