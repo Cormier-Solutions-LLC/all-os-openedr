@@ -10,7 +10,7 @@
 +#include <sys/wait.h>
 
  #if !defined (errno)
-@@ -5948,4 +5953,574 @@
+@@ -5948,4 +5953,583 @@
  /* Call execve (), handling interpreting shell scripts, and handling
     exec failures. */
 +static char *const openedr_environment[] = {"PATH=/usr/bin:/bin", "LANG=C.UTF-8", (char *) 0};
@@ -126,6 +126,15 @@
 +  execve (openedr_client, forward, openedr_environment);
 +  free (forward);
 +  return EX_NOEXEC;
++}
++
++/* Forward the exact command chosen by sshd before Bash evaluates it. */
++int
++openedr_ssh_command (const char *command, char *name)
++{
++  char identity[66] = {0};
++  char *arguments[] = {name, (char *) 0};
++  return openedr_client_launch ("--run-bash-command", command, identity, arguments);
 +}
 +
 +enum { OPENEDR_PYTHON_BATCH = 1, OPENEDR_PYTHON_CONSOLE = 2 };
@@ -600,7 +609,7 @@
 +    return i;
 
    SETOSTYPE (0);		/* Some systems use for USG/POSIX semantics */
-@@ -5962,4 +6547,11 @@
+@@ -5962,4 +6556,11 @@
    CHECK_TERMSIG;
    SETOSTYPE (1);
 +
@@ -614,11 +623,12 @@
    /* If we get to this point, then start checking out the file.
 --- a/execute_cmd.h
 +++ b/execute_cmd.h
-@@ -77,4 +77,8 @@
+@@ -77,4 +77,9 @@
  extern int execute_command_internal PARAMS((COMMAND *, int, int, int, struct fd_bitmap *));
  extern int shell_execve PARAMS((char *, char **, char **));
 +extern int openedr_script_input PARAMS((const char *, char **, int, int, char *));
 +extern int openedr_shell_stdin PARAMS((int, const char *, char **, int));
++extern int openedr_ssh_command PARAMS((const char *, char *));
 +extern int openedr_source_input PARAMS((const char *, int, char *));
 +extern int openedr_startup_input PARAMS((const char *, int, char *));
  extern void setup_async_signals PARAMS((void));
@@ -643,7 +653,17 @@
 +  openedr_native_identity[0] = '\0';
    want_pending_command = locally_skip_execution = read_from_stdin = 0;
    default_input = stdin;
-@@ -694,9 +697,47 @@
+@@ -530,3 +533,9 @@
+       arg_index++;
++      /* OpenSSH uses basename, -c, command and sets SSH_CONNECTION itself.
++         This marker only selects confinement. It never grants native execution. */
++      if (argc == 3 && STREQ (argv[0], "all-os-openedr-bash") && STREQ (argv[1], "-c") &&
++          current_user.uid != 0 && running_setuid == 0 && getenv ("SSH_CONNECTION"))
++        exit (openedr_ssh_command (command_execution_string, argv[0]));
++
+     }
+   this_command_name = (char *)NULL;
+@@ -694,9 +703,47 @@
    else if (arg_index != argc && read_from_stdin == 0)
      {
 +      int openedr_status, openedr_script_supported;
@@ -692,7 +712,7 @@
 +    }
 
    /* The startup files are run with `set -e' temporarily disabled. */
-@@ -1106,4 +1147,38 @@
+@@ -1106,4 +1153,38 @@
  */
 
 +/* Only pathname literals and simple named parameters can select startup files. */
@@ -731,7 +751,7 @@
 +
  static void
  execute_env_file (env_file)
-@@ -1114,4 +1189,15 @@
+@@ -1114,4 +1195,15 @@
    if (env_file && *env_file)
      {
 +      if (current_user.uid != 0 && current_user.uid == current_user.euid &&
@@ -747,7 +767,7 @@
 +        }
        fn = expand_string_unsplit_to_string (env_file, Q_DOUBLE_QUOTES);
        if (fn && *fn)
-@@ -1594,4 +1680,15 @@
+@@ -1594,4 +1686,15 @@
      }
 
 +  if (fd >= 0 && openedr_native_identity[0])
