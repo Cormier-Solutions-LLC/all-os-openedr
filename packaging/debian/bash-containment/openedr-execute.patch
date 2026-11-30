@@ -10,7 +10,7 @@
 +#include <sys/wait.h>
 
  #if !defined (errno)
-@@ -5948,4 +5953,374 @@
+@@ -5948,4 +5953,380 @@
  /* Call execve (), handling interpreting shell scripts, and handling
     exec failures. */
 +static char *const openedr_environment[] = {"PATH=/usr/bin:/bin", "LANG=C.UTF-8", (char *) 0};
@@ -125,15 +125,16 @@
 +  return EX_NOEXEC;
 +}
 +
-+/* Select the explicit file or command interface of Debian's CPython 3.13. */
++/* Select the file, command or standard-input interface of Debian's CPython 3.13. */
 +static int
-+openedr_python_input (char **args, int *supported, const char **command_text)
++openedr_python_input (char **args, int *supported, const char **command_text, const char **stdin_operand)
 +{
 +  int i;
 +  const char *option;
 +
 +  *supported = 1;
 +  *command_text = 0;
++  *stdin_operand = 0;
 +  for (i = 1; args[i]; i++)
 +    {
 +      if (args[i][0] != '-')
@@ -144,7 +145,7 @@
 +          break;
 +        }
 +      if (STREQ (args[i], "-"))
-+        return 0;
++        break;
 +      if (STREQ (args[i], "--check-hash-based-pycs"))
 +        {
 +          *supported = 0;
@@ -184,26 +185,31 @@
 +            *supported = 0;
 +        }
 +    }
-+  return args[i] && !STREQ (args[i], "-") ? i : 0;
++  if (args[i] == 0 || STREQ (args[i], "-"))
++    *stdin_operand = args[i] ? "-" : "";
++  return i;
 +}
 +
 +static int
 +openedr_python_operand (const char *command, char **args, char **env)
 +{
 +  char identity[66] = {0};
-+  const char *command_text;
++  const char *command_text, *stdin_operand;
 +  int index, supported, selected, duplicate, route, e;
 +
-+  index = openedr_python_input (args, &supported, &command_text);
-+  if (index == 0)
++  index = openedr_python_input (args, &supported, &command_text, &stdin_operand);
++  if (index == 0 || (stdin_operand && isatty (STDIN_FILENO)))
 +    return 0;
-+  if (command_text)
++  if (command_text || stdin_operand)
 +    {
 +      route = openedr_selection ("", -1, "--match-python-command", identity);
 +      if (route == OPENEDR_UNENROLLED)
 +        return 0;
 +      if (route != OPENEDR_CONTAINED || supported == 0)
 +        return EX_NOEXEC;
++      if (stdin_operand)
++        return openedr_client_launch ("--run-python-stdin", stdin_operand, identity,
++                                      args + index + (*stdin_operand != '\0'));
 +      return openedr_client_launch ("--run-python-command", command_text, identity, args + index + 1);
 +    }
 +
@@ -267,7 +273,7 @@
 +      close (selected);
 +      return EX_NOEXEC;
 +    }
-+  if (args[1] && S_ISREG (metadata.st_mode) && metadata.st_uid == 0 &&
++  if (S_ISREG (metadata.st_mode) && metadata.st_uid == 0 &&
 +      (metadata.st_mode & (S_IWGRP | S_IWOTH)) == 0 && stat (openedr_python, &python) == 0 &&
 +      python.st_dev == metadata.st_dev && python.st_ino == metadata.st_ino)
 +    {
@@ -385,7 +391,7 @@
 +
  int
  shell_execve (command, args, env)
-@@ -5956,4 +6331,14 @@
+@@ -5956,4 +6337,14 @@
    char sample[HASH_BANG_BUFSIZ];
    int sample_len;
 +
@@ -400,7 +406,7 @@
 +    return i;
 
    SETOSTYPE (0);		/* Some systems use for USG/POSIX semantics */
-@@ -5962,4 +6347,11 @@
+@@ -5962,4 +6353,11 @@
    CHECK_TERMSIG;
    SETOSTYPE (1);
 +

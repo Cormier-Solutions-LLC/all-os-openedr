@@ -16,7 +16,7 @@ This repository preserves the source and history of [ComodoSecurity/openedr](htt
 
 See the [installation and delivery guide](docs/all-os-openedr.md), [release notes](CHANGELOG.md), [downloads](https://github.com/Cormier-Solutions-LLC/all-os-openedr/releases), [project board](https://github.com/orgs/Cormier-Solutions-LLC/projects/5), and [milestones](https://github.com/Cormier-Solutions-LLC/all-os-openedr/milestones).
 
-Debian 13 amd64 users can install the [optional Bash bundle](docs/all-os-openedr.md#contain-direct-bash-launches) to route direct launches from enrolled Downloads, protected intake, and selected workspaces through offline containment. Enrolled accounts with the Python grant can also run direct `python3 -c` commands through the local broker.
+Debian 13 amd64 users can install the [optional Bash bundle](docs/all-os-openedr.md#contain-direct-bash-launches) to route direct launches from enrolled Downloads, protected intake, and selected workspaces through offline containment. Enrolled accounts with the Python grant can also route `python3 -c` and noninteractive Python source on standard input through the local broker.
 
 Debian 13 is the priority for Windows OpenEDR feature parity. Release qualification requires endpoint protection and response, alongside monitoring, investigation, and fleet management. The project tracks the Windows agent version and edition for each outcome. Xcitium's FAQ lists full endpoint protection, ZeroDwell containment, and RMM among its paid capabilities. [Debian parity milestone](https://github.com/Cormier-Solutions-LLC/all-os-openedr/milestone/14) · [Xcitium Free EDR](https://www.xcitium.com/free-edr/)
 

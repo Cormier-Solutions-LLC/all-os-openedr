@@ -59,6 +59,8 @@ MAX_ARGUMENT_BYTES = 256
 MAX_WORKSPACES = 16
 LAUNCH_TIMEOUT = 30
 PYTHON_COMMAND_LIMIT = 128 * 1024 - 1  # One Linux argument also includes its terminating NUL.
+PYTHON_STDIN_LIMIT = 1024 * 1024
+PYTHON_STDIN_TIMEOUT = 10
 MAX_VIEWER_SESSION = 600
 OUTPUT_LIMIT = 256 * 1024
 DOCUMENT_LIMIT = 8 * 1024 * 1024
@@ -796,17 +798,45 @@ def run_shell_selection(path, identity, arguments, *, operand_option=None):
     return client_main(options)
 
 
-def run_python_command(command, arguments):
+def read_python_stdin():
+    if sys.stdin is None or sys.stdin.isatty():
+        raise ValueError("Python source requires noninteractive standard input")
+
+    def expire(*_):
+        raise TimeoutError("Python source collection expired")
+
+    previous = signal.signal(signal.SIGALRM, expire)
     try:
-        source = os.fsencode(command)
-        source.decode("utf-8")
-        if len(source) > PYTHON_COMMAND_LIMIT or not valid_arguments(arguments):
+        signal.setitimer(signal.ITIMER_REAL, PYTHON_STDIN_TIMEOUT)
+        data = sys.stdin.buffer.read(PYTHON_STDIN_LIMIT + 1)
+    finally:
+        signal.setitimer(signal.ITIMER_REAL, 0)
+        signal.signal(signal.SIGALRM, previous)
+    if len(data) > PYTHON_STDIN_LIMIT:
+        raise ValueError("Python source exceeds the standard input limit")
+    return data
+
+
+def run_python_source(command, arguments, *, stdin_operand=None):
+    try:
+        if not valid_arguments(arguments) or (stdin_operand == "" and arguments):
             raise ValueError("Invalid Python command selection")
+        if stdin_operand is None:
+            source = os.fsencode(command)
+            source.decode("utf-8")
+            if len(source) > PYTHON_COMMAND_LIMIT:
+                raise ValueError("Python command exceeds the source limit")
     except ValueError:
-        print(f"Use a UTF-8 Python command up to {PYTHON_COMMAND_LIMIT} bytes with bounded arguments", file=sys.stderr)
+        message = "Use bounded arguments for contained Python"
+        if stdin_operand is None:
+            message = f"Use a UTF-8 Python command up to {PYTHON_COMMAND_LIMIT} bytes with bounded arguments"
+        print(message, file=sys.stderr)
         return LAUNCH_FAILED
-    request = {"download": True, "interactive": True, "split_output": True,
-               "python_command": True, "arguments": arguments}
+    request = {"download": True, "interactive": True, "split_output": True, "arguments": arguments}
+    if stdin_operand is None:
+        request["python_command"] = True
+    else:
+        request["python_stdin"] = stdin_operand
     try:
         with socket.socket(socket.AF_UNIX, socket.SOCK_STREAM) as connection:
             connection.settimeout(3)
@@ -814,8 +844,15 @@ def run_python_command(command, arguments):
             send_message(connection, request)
             reply = receive_message(connection, LAUNCH_TIMEOUT + 10)
             if reply == IO_READY:
+                if stdin_operand is not None:
+                    try:
+                        source = read_python_stdin()
+                    except (OSError, ValueError):
+                        print(f"Python standard input must reach EOF within {PYTHON_STDIN_TIMEOUT} seconds "
+                              f"and fit within {PYTHON_STDIN_LIMIT} bytes", file=sys.stderr)
+                        return LAUNCH_FAILED
                 send_snapshot(connection, source, DOWNLOAD_TIMEOUT)
-                if not exchange_pipes(connection, split_output=True):
+                if not exchange_pipes(connection, input_enabled=stdin_operand is None, split_output=True):
                     return LAUNCH_FAILED
                 reply = receive_message(connection, LAUNCH_TIMEOUT + 10)
             validate_reply(reply, False)
@@ -824,7 +861,7 @@ def run_python_command(command, arguments):
     except OutputPipeClosed:
         return 128 + signal.SIGPIPE
     except (OSError, ValueError, RuntimeError):
-        print("Python command containment service unavailable or request refused", file=sys.stderr)
+        print("Python containment service unavailable or request refused", file=sys.stderr)
         return LAUNCH_FAILED
     print(f"{reply['decision']} {reply['reason']} {reply['event_id']}", file=sys.stderr)
     return reply["exit_code"]
@@ -984,14 +1021,18 @@ def service(connection, *, intake_only=False):
     identity = request.get("terminal_selection")
     name = request.get("application")
     split_output = request.get("split_output", False)
-    python_command = "python_command" in request
+    python_stdin = "python_stdin" in request
+    python_source = python_stdin or "python_command" in request
     operand_fields = request.keys() & SCRIPT_OPERANDS.keys()
     operand_field = next(iter(operand_fields), None)
     ordinary_kind = request.get("ordinary_kind")
-    if python_command:
-        required = ("download", "interactive", "split_output", "python_command")
-        valid = (not intake_only and request.keys() <= {*required, "arguments"}
-                 and all(request.get(field) is True for field in required))
+    if python_source:
+        required = ("download", "interactive", "split_output")
+        source_field = "python_stdin" if python_stdin else "python_command"
+        valid = (not intake_only and request.keys() <= {*required, "arguments", source_field}
+                 and all(request.get(field) is True for field in required)
+                 and (request[source_field] in ("", "-") if python_stdin else request[source_field] is True)
+                 and (not python_stdin or request[source_field] == "-" or not request.get("arguments")))
     elif intake_viewer:
         valid = (request.keys() <= {"application", "intake_document", "document_selection", "document", "interactive",
                                     "graphical", "viewer_ready"}
@@ -1042,8 +1083,10 @@ def service(connection, *, intake_only=False):
         block("intake_document_not_allowed")
         return
     event["openedr_containment_application"] = "downloaded file" if download else name
-    if python_command:
-        event["openedr_containment_application"] = "Python command"
+    python_input = ()
+    if python_source:
+        event["openedr_containment_application"] = "Python standard input" if python_stdin else "Python command"
+        python_input = ("stdin", request["python_stdin"]) if python_stdin else ("command",)
     requested = request.keys() & set(IO_OPTIONS)
     for key in IO_OPTIONS:
         if key in requested and not (app.get(key, False) or uid in app.get(f"{key}_uids", ())):
@@ -1054,11 +1097,11 @@ def service(connection, *, intake_only=False):
         catalog=catalog, arguments=request.get("arguments", app["arguments"]),
         timeout=app.get("viewer_session_seconds", LAUNCH_TIMEOUT) if graphical_viewer else LAUNCH_TIMEOUT,
         catalog_target=download_app.get("catalog_target"),
-        script_operand="python3.13" if python_command else SCRIPT_OPERANDS.get(operand_field),
-        python_command=python_command,
+        script_operand="python3.13" if python_source else SCRIPT_OPERANDS.get(operand_field),
+        python_input=python_input,
         allow_python=app.get("python", False) or uid in app.get("python_uids", ()),
     )
-    if python_command and not options.allow_python:
+    if python_source and not options.allow_python:
         block("interpreter_not_allowed")
         return
     if request.get("viewer_ready"):
@@ -1113,7 +1156,9 @@ def service(connection, *, intake_only=False):
                         identity=identity, kind=ordinary_kind,
                     ))
                 else:
-                    limit = PYTHON_COMMAND_LIMIT if python_command else MAX_EXECUTABLE_SIZE
+                    limit = MAX_EXECUTABLE_SIZE
+                    if python_source:
+                        limit = PYTHON_STDIN_LIMIT if python_stdin else PYTHON_COMMAND_LIMIT
                     snapshot = stack.enter_context(receive_snapshot(
                         connection, limit=limit, name="openedr-download", timeout=DOWNLOAD_TIMEOUT,
                     ))
@@ -1371,7 +1416,9 @@ def client_main(args=None, *, input_enabled=True, expected_document=None, report
     if args == ["--match-python-command", "", "-1"]:
         return match_graphical_intake(None, ordinary=True, terminal=True, bash_operand=True)
     if len(args) >= 4 and args[0] == "--run-python-command" and args[1] == "" and args[3] == "--":
-        return run_python_command(args[2], args[4:])
+        return run_python_source(args[2], args[4:])
+    if len(args) >= 4 and args[0] == "--run-python-stdin" and args[1] == "" and args[3] == "--" and args[2] in ("", "-"):
+        return run_python_source(None, args[4:], stdin_operand=args[2])
     shell_checks = {"--match-shell-open": "shell", "--match-bash-operand": "operand", "--match-python-operand": "python-operand",
                     "--match-bash-source": "source", "--match-bash-startup": "startup"}
     if len(args) == 3 and args[0] in shell_checks:

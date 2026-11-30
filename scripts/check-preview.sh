@@ -1456,10 +1456,25 @@ with TemporaryDirectory() as temporary:
             send.assert_called_once_with(connection, {"download": True, "interactive": True, "split_output": True,
                                                       "python_command": True, "arguments": ["a b", ""]})
             assert snapshot.call_args.args[:2] == (connection, source.encode("utf-8"))
-            streams.assert_called_once_with(connection, split_output=True)
+            streams.assert_called_once_with(connection, input_enabled=True, split_output=True)
             client_socket.reset_mock()
             assert client_main(["--run-python-command", "", " " * (128 * 1024), "--"]) == LAUNCH_FAILED
             client_socket.assert_not_called()
+        for operand, arguments in (("-", ["a b", ""]), ("", [])):
+            with patch("all_os_openedr.launch_broker.socket.socket") as client_socket, \
+                    patch("all_os_openedr.launch_broker.send_message") as send, \
+                    patch("all_os_openedr.launch_broker.read_python_stdin", return_value=b"# coding: latin1\n# \xe9\n"), \
+                    patch("all_os_openedr.launch_broker.send_snapshot") as snapshot, \
+                    patch("all_os_openedr.launch_broker.exchange_pipes", return_value=True) as streams, \
+                    patch("all_os_openedr.launch_broker.receive_message", side_effect=[{"ready_for_io": True}, {
+                        "decision": "isolated", "reason": "catalog_unknown", "event_id": "a" * 32, "exit_code": 17,
+                    }]), redirect_stderr(StringIO()):
+                assert client_main(["--run-python-stdin", "", operand, "--", *arguments]) == 17
+                connection = client_socket.return_value.__enter__.return_value
+                send.assert_called_once_with(connection, {"download": True, "interactive": True, "split_output": True,
+                                                          "python_stdin": operand, "arguments": arguments})
+                assert snapshot.call_args.args[:2] == (connection, b"# coding: latin1\n# \xe9\n")
+                streams.assert_called_once_with(connection, input_enabled=False, split_output=True)
         for mode in ("source", "startup"):
             check = f"--match-bash-{mode}"
             with document.open("rb") as selected, outside.open("rb") as native, \
@@ -1751,6 +1766,10 @@ for request in ({"download": "path"}, {"download": True, "application": "fixture
                 {"download": True, "interactive": True, "python_command": True},
                 {"download": True, "interactive": True, "split_output": True, "python_command": 1},
                 {"download": True, "interactive": True, "split_output": True, "python_command": True, "export": True},
+                {"download": True, "interactive": True, "python_stdin": "-"},
+                {"download": True, "interactive": True, "split_output": True, "python_stdin": True},
+                {"download": True, "interactive": True, "split_output": True, "python_stdin": "-", "python_command": True},
+                {"download": True, "interactive": True, "split_output": True, "python_stdin": "", "arguments": ["extra"]},
                 {"download": True, "interactive": True, "split_output": True, "terminal_selection": "a" * 64},
                 {"application": "fixture", "graphical": False}, {"application": "fixture", "graphical": "bad:1"},
                 {"download": True, "export": "host-file"}, {"download": True, "path": "/host/file"},
@@ -2200,8 +2219,9 @@ bash_source_policy_version=$(sh packaging/debian/bash-containment/build-local.sh
 bash_startup_policy_version=$(sh packaging/debian/bash-containment/build-local.sh --startup-policy-version)
 bash_python_operand_version=$(sh packaging/debian/bash-containment/build-local.sh --python-operand-version)
 bash_python_command_version=$(sh packaging/debian/bash-containment/build-local.sh --python-command-version)
+bash_python_stdin_version=$(sh packaging/debian/bash-containment/build-local.sh --python-stdin-version)
 test "$(dpkg-deb --field "$package" Provides)" = \
-    "all-os-openedr-graphical-intake-selector (= $selector_version), all-os-openedr-shell-selector (= $bash_selector_version), all-os-openedr-shell-operands (= $bash_operand_version), all-os-openedr-shell-source-policy (= $bash_source_policy_version), all-os-openedr-shell-startup-policy (= $bash_startup_policy_version), all-os-openedr-shell-python-operand (= $bash_python_operand_version), all-os-openedr-shell-python-command (= $bash_python_command_version)"
+    "all-os-openedr-graphical-intake-selector (= $selector_version), all-os-openedr-shell-selector (= $bash_selector_version), all-os-openedr-shell-operands (= $bash_operand_version), all-os-openedr-shell-source-policy (= $bash_source_policy_version), all-os-openedr-shell-startup-policy (= $bash_startup_policy_version), all-os-openedr-shell-python-operand (= $bash_python_operand_version), all-os-openedr-shell-python-command (= $bash_python_command_version), all-os-openedr-shell-python-stdin (= $bash_python_stdin_version)"
 previous=
 for version in 0.1.0-nightly.20260101.gffffffffffff 0.1.0-nightly.20260101.r.9.gffffffffffff \
     0.1.0-nightly.20260101.r.10.g000000000000 0.1.0; do
