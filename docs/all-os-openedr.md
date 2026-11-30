@@ -730,6 +730,34 @@ For a remote command request such as `ssh -T alex@debian 'printf "ready\\n"'`, t
 
 Use this mode for text-based jobs that can work with the sandbox's runtime and private scratch space. External subsystems run through the shell and encounter the same text and filesystem restrictions. An interactive SSH login starts the assigned Bash shell normally.
 
+#### Protect systemd user services and timers
+
+On Debian 13 amd64, an administrator can attach an AppArmor execution allowlist to the system unit that starts a selected account's user manager. Ordinary user services and timer jobs inherit that profile. It permits the Debian manager and available session bus executables, plus the root-controlled ELF programs you select. Any other executable is denied before it starts. For the declared directory trees, the profile also denies writes, appends, and hard links from approved services and their descendants. Enforcement uses the kernel and keeps working when Wazuh and the local OpenEDR brokers are offline. [Debian user manager](https://manpages.debian.org/trixie/systemd/user@.service.5.en.html) · [AppArmor execution policy](https://manpages.debian.org/trixie/apparmor/apparmor.d.5.en.html)
+
+Select the programs required by the account's services and list each protected local or mounted directory. Use a privileged administrator session to install the two rendered files. Restarting the user manager stops its current services, so schedule that change with the user.
+
+```sh
+uid=$(id -u alex)
+name="all-os-openedr-user-manager-$uid"
+work=$(mktemp -d)
+sudo all-os-openedr-enroll-intake user-service-policy alex \
+    --allow-executable /usr/bin/tee \
+    --protect-tree /srv/protected-records \
+    --protect-tree /mnt/protected-share > "$work/profile" &&
+    sudo all-os-openedr-enroll-intake user-service-policy alex --drop-in > "$work/drop-in" &&
+    sudo apparmor_parser -a "$work/profile" &&
+    sudo install -o root -g root -m 0644 "$work/profile" "/etc/apparmor.d/$name" &&
+    sudo install -d -m 0755 "/etc/systemd/system/user@$uid.service.d" &&
+    sudo install -o root -g root -m 0644 "$work/drop-in" "/etc/systemd/system/user@$uid.service.d/71-openedr.conf" &&
+    sudo systemctl daemon-reload && sudo systemctl restart "user@$uid.service"
+rm -- "$work/profile" "$work/drop-in"
+rmdir -- "$work"
+```
+
+Check the service's main process label in `/proc/PID/attr/current`. The drop-in requires the profile to be loaded in enforce mode at manager startup. Test a normal approved service, a refused unapproved executable, and a denied write before relying on the policy. Inspect the apparmor denials in `journalctl -k`. Approving an interpreter allows it to run interpreter source with the same profile. Keep alternate paths to protected data within your policy. Login processes launched separately by sshd or a display manager and requests processed by other service managers have their own controls. [systemd execution settings](https://manpages.debian.org/trixie/systemd/systemd.exec.5.en.html#AppArmorProfile=)
+
+To roll back, remove the installed `71-openedr.conf`, reload systemd, and restart the same user manager. Remove the AppArmor profile after the affected services have stopped or restarted without it.
+
 #### Protected SFTP transfers
 
 Use a dedicated SFTP listener for accounts that need file transfer and the managed shell. The listener runs `internal-sftp` inside a root-owned jail, with the account's `transfer` directory as its writable area. Mount a dedicated ext4 filesystem at `/var/lib/all-os-openedr-sftp`. OpenSSH requires root ownership and root-only write access on each component of the jail path. Keep protected files on other filesystems so no hard link can share an inode with a transfer file. The checker rejects nested mounts and other mounts of the transfer filesystem. Provision a separate public key for transfer. The example binds a loopback listener on port 2222. Select the address and port intended for your transfer clients. [OpenSSH chroot configuration](https://manpages.debian.org/trixie/openssh-server/sshd_config.5.en.html#ChrootDirectory) · [SFTP-server options](https://manpages.debian.org/trixie/openssh-sftp-server/sftp-server.8.en.html)

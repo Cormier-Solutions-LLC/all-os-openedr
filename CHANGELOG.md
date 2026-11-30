@@ -2,6 +2,7 @@
 
 ## 0.6.0 preview
 
+- Enforce an AppArmor execution allowlist and protected-directory write rules for Debian 13 per-user services and timers.
 - Validate a dedicated Debian 13 SFTP listener that confines transfers to a writable directory on a separate filesystem.
 - Contain noninteractive OpenSSH command requests before the assigned Debian login shell evaluates them.
 - Render and verify a per-account OpenSSH policy that stops user-owned startup hooks before the managed Debian login shell runs.

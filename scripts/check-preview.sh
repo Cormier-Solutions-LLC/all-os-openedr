@@ -2579,6 +2579,8 @@ sed "s|/usr/lib/all-os-openedr|$work/package/usr/lib/all-os-openedr|g" \
     "$work/package/usr/bin/all-os-openedr-enroll-intake" | sh -s -- ssh-login-policy --help >/dev/null
 sed "s|/usr/lib/all-os-openedr|$work/package/usr/lib/all-os-openedr|g" \
     "$work/package/usr/bin/all-os-openedr-enroll-intake" | sh -s -- ssh-sftp-policy --help >/dev/null
+sed "s|/usr/lib/all-os-openedr|$work/package/usr/lib/all-os-openedr|g" \
+    "$work/package/usr/bin/all-os-openedr-enroll-intake" | sh -s -- user-service-policy --help >/dev/null
 python3 - <<'PY'
 import os
 import stat
@@ -2589,6 +2591,17 @@ from types import SimpleNamespace
 from unittest.mock import call, patch
 
 from all_os_openedr import enroll_intake as enrollment
+
+with tempfile.TemporaryDirectory() as protected:
+    profile = enrollment.render_user_manager_profile(1000, ["/usr/bin/tee"], [protected]).splitlines()
+    assert '  "/usr/bin/tee" rix,' in profile
+    assert f'  audit deny "{protected}/**" wkl,' in profile
+    assert f'  audit deny "{protected}/**" a,' in profile
+    assert not any("pux" in line or "allow all" in line for line in profile)
+    anchor = enrollment.render_user_manager_dropin(1000)
+    assert "AppArmorProfile=all-os-openedr-user-manager-1000" in anchor
+    assert '"all-os-openedr-user-manager-1000 (enforce)"' in anchor
+    assert "NoNewPrivileges=yes" in anchor
 
 ssh_account = SimpleNamespace(pw_name="alex-1", pw_shell="/bin/all-os-openedr-bash", pw_gid=1000)
 connection = "host=localhost,addr=127.0.0.1,laddr=127.0.0.1,lport=22"

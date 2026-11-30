@@ -118,6 +118,62 @@ def render_workspace_interpreters(folders):
     return "\n".join(lines)
 
 
+def user_manager_profile_name(uid):
+    return f"all-os-openedr-user-manager-{uid}"
+
+
+def render_user_manager_profile(uid, executables, protected_trees):
+    if not executables or not protected_trees:
+        raise ValueError("Select approved executables and protected directory trees for the user manager")
+    runtime = Path("/usr/lib/x86_64-linux-gnu")
+    trusted_file(runtime)
+    helpers = (
+        "/usr/lib/systemd/systemd",
+        "/usr/lib/systemd/systemd-executor",
+        "/usr/lib/systemd/user-environment-generators/30-systemd-environment-d-generator",
+        "/usr/lib/systemd/user-generators/systemd-xdg-autostart-generator",
+        "/usr/bin/dbus-daemon",
+        "/usr/bin/dbus-broker",
+        "/usr/bin/dbus-broker-launch",
+    )
+    programs = {policy_path(str(path)) for path in executables}
+    programs.update(policy_path(path) for path in helpers if Path(path).is_file())
+    for path in programs:
+        trusted_file(path)
+        with path.open("rb") as binary:
+            if not os.access(path, os.X_OK) or binary.read(4) != b"\x7fELF":
+                raise ValueError(f"Approved user services require a root-controlled ELF executable: {path}")
+    trees = {policy_path(str(path), directory=True) for path in protected_trees}
+    lines = [
+        "abi <abi/4.0>,",
+        "",
+        f"profile {user_manager_profile_name(uid)} flags=(enforce,attach_disconnected) {{",
+        "  capability,",
+        "  signal,",
+        "  network,",
+        "  unix,",
+        "  dbus,",
+        "  ptrace (read, readby),",
+        "  /** rwlk,",
+        f'  "{runtime}/**" mr,',
+    ]
+    lines.extend(f'  "{program}" rix,' for program in sorted(programs))
+    for tree in sorted(trees):
+        for suffix in ("/", "/**"):
+            lines.append(f'  audit deny "{tree}{suffix}" wkl,')
+            lines.append(f'  audit deny "{tree}{suffix}" a,')
+    lines.append("}")
+    return "\n".join(lines)
+
+
+def render_user_manager_dropin(uid):
+    name = user_manager_profile_name(uid)
+    return ("[Service]\n"
+            f'ExecStartPre=+/usr/bin/grep -Fxq "{name} (enforce)" /sys/kernel/security/apparmor/profiles\n'
+            f"AppArmorProfile={name}\n"
+            "NoNewPrivileges=yes")
+
+
 def main():
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument("--name", required=True, type=profile_name)
