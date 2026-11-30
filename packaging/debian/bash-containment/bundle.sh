@@ -17,6 +17,7 @@ source_version=$(sh "$recipe/build-local.sh" --source-version)
 selector_version=$(sh "$recipe/build-local.sh" --selector-version)
 operand_version=$(sh "$recipe/build-local.sh" --operand-version)
 source_policy_version=$(sh "$recipe/build-local.sh" --source-policy-version)
+startup_policy_version=$(sh "$recipe/build-local.sh" --startup-policy-version)
 name=all-os-openedr-bash
 work=$(mktemp -d "$output/.bash-bundle.XXXXXX")
 trap 'rm -rf -- "$work"' EXIT
@@ -62,7 +63,7 @@ Architecture: amd64
 Section: shells
 Priority: optional
 Maintainer: All OS OpenEDR maintainers <all-os-openedr@users.noreply.github.com>
-Depends: ${shlib_depends#shlibs:Depends=}, all-os-openedr-shell-selector (= $selector_version), all-os-openedr-shell-operands (= $operand_version), all-os-openedr-shell-source-policy (= $source_policy_version)
+Depends: ${shlib_depends#shlibs:Depends=}, all-os-openedr-shell-selector (= $selector_version), all-os-openedr-shell-operands (= $operand_version), all-os-openedr-shell-source-policy (= $source_policy_version), all-os-openedr-shell-startup-policy (= $startup_policy_version)
 Description: Opt-in Bash for Debian 13 application containment
  Use all-os-openedr-bash to route enrolled direct launches to All OS OpenEDR.
 EOF

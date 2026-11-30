@@ -10,7 +10,7 @@
 +#include <sys/wait.h>
 
  #if !defined (errno)
-@@ -5948,4 +5953,237 @@
+@@ -5948,4 +5953,242 @@
  /* Call execve (), handling interpreting shell scripts, and handling
     exec failures. */
 +static char *const openedr_environment[] = {"PATH=/usr/bin:/bin", "LANG=C.UTF-8", (char *) 0};
@@ -175,7 +175,7 @@
 +/* Classify the pathname first, then verify the actual reader's descriptor. */
 +static int
 +openedr_file_input (const char *script, char **arguments, int allowed, int input_fd,
-+                    char native_identity[66], int sourcing)
++                    char native_identity[66], const char *selector)
 +{
 +  char identity[66] = {0};
 +  char *found = 0;
@@ -188,7 +188,7 @@
 +  else
 +    {
 +      selected = open (script, O_PATH | O_CLOEXEC);
-+      if (selected < 0 && !sourcing && errno == ENOENT && absolute_program (script) == 0)
++      if (selected < 0 && arguments && errno == ENOENT && absolute_program (script) == 0)
 +        {
 +          e = errno;
 +          found = find_path_file (script);
@@ -213,8 +213,7 @@
 +    }
 +  if (selected >= 0)
 +    {
-+      route = openedr_selection (found ? found : script, selected,
-+                                 sourcing ? "--match-bash-source" : "--match-bash-operand", identity);
++      route = openedr_selection (found ? found : script, selected, selector, identity);
 +      if ((route == OPENEDR_NATIVE || route == OPENEDR_UNENROLLED) && identity[0])
 +        {
 +          if (input_fd < 0)
@@ -225,7 +224,7 @@
 +          else if (STREQ (native_identity, identity))
 +            result = 0;
 +        }
-+      else if (!sourcing && input_fd < 0 && route == OPENEDR_CONTAINED && allowed)
++      else if (input_fd < 0 && route == OPENEDR_CONTAINED && allowed)
 +        result = openedr_client_launch ("--run-bash-operand", found ? found : script, identity, arguments);
 +      close (selected);
 +    }
@@ -236,19 +235,25 @@
 +int
 +openedr_script_input (const char *script, char **arguments, int allowed, int input_fd, char native_identity[66])
 +{
-+  return openedr_file_input (script, arguments, allowed, input_fd, native_identity, 0);
++  return openedr_file_input (script, arguments, allowed, input_fd, native_identity, "--match-bash-operand");
 +}
 +
 +int
 +openedr_source_input (const char *script, int input_fd, char native_identity[66])
 +{
-+  return openedr_file_input (script, (char **) 0, 0, input_fd, native_identity, 1);
++  return openedr_file_input (script, (char **) 0, 0, input_fd, native_identity, "--match-bash-source");
++}
++
++int
++openedr_startup_input (const char *script, int input_fd, char native_identity[66])
++{
++  return openedr_file_input (script, (char **) 0, 0, input_fd, native_identity, "--match-bash-startup");
 +}
 +
 +
  int
  shell_execve (command, args, env)
-@@ -5956,4 +6194,11 @@
+@@ -5956,4 +6199,11 @@
    char sample[HASH_BANG_BUFSIZ];
    int sample_len;
 +
@@ -260,7 +265,7 @@
 +    }
 
    SETOSTYPE (0);		/* Some systems use for USG/POSIX semantics */
-@@ -5962,4 +6207,11 @@
+@@ -5962,4 +6212,11 @@
    CHECK_TERMSIG;
    SETOSTYPE (1);
 +
@@ -274,28 +279,35 @@
    /* If we get to this point, then start checking out the file.
 --- a/execute_cmd.h
 +++ b/execute_cmd.h
-@@ -77,4 +77,6 @@
+@@ -77,4 +77,7 @@
  extern int execute_command_internal PARAMS((COMMAND *, int, int, int, struct fd_bitmap *));
  extern int shell_execve PARAMS((char *, char **, char **));
 +extern int openedr_script_input PARAMS((const char *, char **, int, int, char *));
 +extern int openedr_source_input PARAMS((const char *, int, char *));
++extern int openedr_startup_input PARAMS((const char *, int, char *));
  extern void setup_async_signals PARAMS((void));
  extern void async_redirect_stdin PARAMS((void));
 --- a/shell.c
 +++ b/shell.c
-@@ -323,4 +323,5 @@
+@@ -36,4 +36,5 @@
+ #include "bashansi.h"
+ #include <stdio.h>
++#include <syslog.h>
+ #include <signal.h>
+ #include <errno.h>
+@@ -323,4 +324,5 @@
  static void run_startup_files PARAMS((void));
  static int open_shell_script PARAMS((char *));
 +static char openedr_native_identity[66];
  static void set_bash_input PARAMS((void));
  static int run_one_command PARAMS((char *));
-@@ -441,4 +442,5 @@
+@@ -441,4 +443,5 @@
      arg_index = argc;
    command_execution_string = shell_script_filename = (char *)NULL;
 +  openedr_native_identity[0] = '\0';
    want_pending_command = locally_skip_execution = read_from_stdin = 0;
    default_input = stdin;
-@@ -694,5 +696,25 @@
+@@ -694,5 +697,25 @@
    else if (arg_index != argc && read_from_stdin == 0)
      {
 +      int openedr_status, openedr_script_supported;
@@ -321,7 +333,62 @@
 +        }
        arg_index = bind_args (argv, arg_index, argc, 1);	/* $1 ... $n */
      }
-@@ -1594,4 +1616,15 @@
+@@ -1106,4 +1129,38 @@
+ */
+
++/* Only pathname literals and simple named parameters can select startup files. */
++static int
++openedr_startup_filename (const char *value)
++{
++  const unsigned char *p;
++
++  for (p = (const unsigned char *) value; *p; p++)
++    {
++      if (*p == '\\' && p[1])
++        {
++          p++;
++          continue;
++        }
++      if (*p == '`' || ((*p == '<' || *p == '>') && p[1] == '('))
++        return 0;
++      if (*p != '$')
++        continue;
++      if (p[1] != '{')
++        {
++          if (legal_variable_starter (p[1]) == 0)
++            return 0;
++          continue;
++        }
++      p += 2;
++      if (legal_variable_starter (*p) == 0)
++        return 0;
++      while (legal_variable_char (*p))
++        p++;
++      if (*p != '}')
++        return 0;
++    }
++  return 1;
++}
++
+ static void
+ execute_env_file (env_file)
+@@ -1114,4 +1171,15 @@
+   if (env_file && *env_file)
+     {
++      if (current_user.uid != 0 && current_user.uid == current_user.euid &&
++          current_user.gid == current_user.egid && openedr_startup_filename (env_file) == 0)
++        {
++          openlog ("all-os-openedr-bash", LOG_PID, LOG_AUTHPRIV);
++          syslog (LOG_NOTICE, "%s",
++                  "{\"openedr_event\":\"bash.startup_decision\",\"openedr_containment_decision\":\"blocked\","
++                  "\"openedr_containment_reason\":\"startup_filename_expansion_refused\"}");
++          closelog ();
++          internal_error (_("OpenEDR refused startup filename expansion"));
++          return;
++        }
+       fn = expand_string_unsplit_to_string (env_file, Q_DOUBLE_QUOTES);
+       if (fn && *fn)
+@@ -1594,4 +1662,15 @@
      }
 
 +  if (fd >= 0 && openedr_native_identity[0])
@@ -339,26 +406,33 @@
      {
 --- a/builtins/evalfile.c
 +++ b/builtins/evalfile.c
-@@ -69,4 +69,5 @@
+@@ -69,4 +69,6 @@
  #define FEVAL_REGFILE		0x080
  #define FEVAL_NOPUSHARGS	0x100
 +#define FEVAL_OPENEDR_SOURCE	0x200
++#define FEVAL_OPENEDR_STARTUP	0x400
 
  /* How many `levels' of sourced files we have. */
-@@ -84,4 +85,6 @@
+@@ -84,4 +86,7 @@
    char *string;
    struct stat finfo;
 +  char openedr_identity[66] = {0};
++  int (*openedr_input) (const char *, int, char *) = 0;
 +  int openedr_refused = 0;
    size_t file_size;
    sh_vmsg_func_t *errfunc;
-@@ -109,5 +112,15 @@
+@@ -109,5 +114,20 @@
  #endif
 
 -  fd = open (filename, O_RDONLY);
-+  if (flags & FEVAL_OPENEDR_SOURCE)
++  if (flags & FEVAL_OPENEDR_STARTUP)
++    openedr_input = openedr_startup_input;
++  else if (flags & FEVAL_OPENEDR_SOURCE)
++    openedr_input = openedr_source_input;
++
++  if (openedr_input)
 +    {
-+      i = openedr_source_input (filename, -1, openedr_identity);
++      i = openedr_input (filename, -1, openedr_identity);
 +      if (i != 0)
 +        {
 +          openedr_refused = i == EX_NOEXEC;
@@ -369,30 +443,34 @@
 +  fd = open (filename, O_RDONLY | (openedr_identity[0] ? O_CLOEXEC : 0));
 
    if (fd < 0 || (fstat (fd, &finfo) == -1))
-@@ -119,6 +132,8 @@
+@@ -119,6 +139,10 @@
 
  file_error_and_exit:
 -      if (((flags & FEVAL_ENOENTOK) == 0) || errno != ENOENT)
 -	file_error (filename);
-+      if (openedr_refused)
++      if (openedr_refused && (flags & FEVAL_OPENEDR_STARTUP))
++        internal_error (_("%s: OpenEDR refused the Bash startup file"), filename);
++      else if (openedr_refused)
 +        builtin_error (_("%s: OpenEDR refused sourcing; run managed scripts with all-os-openedr-bash -- FILE"), filename);
 +      else if (((flags & FEVAL_ENOENTOK) == 0) || errno != ENOENT)
 +        file_error (filename);
 
        if (flags & FEVAL_LONGJMP)
-@@ -132,4 +147,11 @@
-     }
+@@ -129,5 +153,12 @@
 
-+  if (openedr_identity[0] && openedr_source_input (filename, fd, openedr_identity))
+       return ((flags & FEVAL_BUILTIN) ? EXECUTION_FAILURE
+-      				      : ((errno == ENOENT && (flags & FEVAL_ENOENTOK) != 0) ? 0 : -1));
++      				      : ((!openedr_refused && errno == ENOENT && (flags & FEVAL_ENOENTOK) != 0) ? 0 : -1));
++    }
++
++  if (openedr_identity[0] && openedr_input (filename, fd, openedr_identity))
 +    {
 +      close (fd);
 +      openedr_refused = 1;
 +      goto file_error_and_exit;
-+    }
-+
-   errfunc = ((flags & FEVAL_BUILTIN) ? builtin_error : internal_error);
+     }
 
-@@ -165,4 +187,16 @@
+@@ -165,4 +196,16 @@
    else
      nr = zmapfd (fd, &string, 0);
 +
@@ -409,7 +487,21 @@
 +    }
 
    return_val = errno;
-@@ -372,5 +406,5 @@
+@@ -325,5 +368,5 @@
+
+   filename = bash_tilde_expand (fname, 0);
+-  flags = FEVAL_ENOENTOK;
++  flags = FEVAL_ENOENTOK|FEVAL_OPENEDR_STARTUP;
+   if (force_noninteractive)
+     flags |= FEVAL_NONINT;
+@@ -342,5 +385,5 @@
+
+   filename = bash_tilde_expand (fname, 0);
+-  flags = 0;
++  flags = FEVAL_OPENEDR_STARTUP;
+   if (force_noninteractive)
+     flags |= FEVAL_NONINT;
+@@ -372,5 +415,5 @@
    int flags, rval;
 
 -  flags = FEVAL_BUILTIN|FEVAL_UNWINDPROT|FEVAL_NONINT;
