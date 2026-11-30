@@ -101,7 +101,7 @@ def render_workspace_interpreters(folders):
         # The folder goes into a quoted AppArmor glob. Keep expansion characters out.
         if not re.fullmatch(r"/[A-Za-z0-9_./ +%-]+", folder):
             raise ValueError(f"Use a literal AppArmor workspace path: {folder}")
-        lines.append(f'  audit deny "{folder}/**" r,')
+        lines.append(f'  deny "{folder}/**" r,')
     lines.append("}")
     for name, path, flags in WORKSPACE_LAUNCHERS:
         lines.extend((

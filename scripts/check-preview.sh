@@ -2410,8 +2410,8 @@ from unittest.mock import call, patch
 from all_os_openedr import enroll_intake as enrollment
 
 profile = enrollment.render_workspace_interpreters(("/home/alex/Project ws", "/home/alex/Apps", "/home/alex/Apps"))
-assert profile.count('audit deny "/home/alex/Apps/**" r,') == 1
-assert 'audit deny "/home/alex/Project ws/**" r,' in profile
+assert profile.splitlines().count('  deny "/home/alex/Apps/**" r,') == 1
+assert '  deny "/home/alex/Project ws/**" r,' in profile.splitlines()
 assert "/{usr/,}bin/{bash,dash,python3.13} flags=(enforce)" in profile
 assert "/usr/lib/all-os-openedr/all-os-openedr-launch-broker flags=(enforce,attach_disconnected)" in profile
 for path in ('/home/alex/{scope}', '/home/alex/bad"name', '/home/alex/\nname', '/home/alex/*'):

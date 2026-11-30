@@ -641,18 +641,35 @@ Run the same workspace command with `--remove` to remove that directory from rou
 
 #### Deny stock interpreter reads in enrolled workspaces
 
-On Debian 13 amd64 with AppArmor enabled, render a profile from the active workspace enrollment. Check for site profiles that already attach to Debian Bash, Dash, or Python 3.13 before installing it. The profile uses a path rule for each enrolled workspace. Stock interpreters refuse script files in those folders before reading the script, including scripts with an arbitrary extension. Ordinary documents remain readable by programs outside the stock interpreter profile. Run scripts in those folders through All OS OpenEDR Bash or Nautilus to use the local catalog and containment. Approved stock interpreter workflows outside the selected folders retain their existing file access.
+On Debian 13 amd64 with AppArmor enabled, render a profile from the active workspace enrollment. Check for site profiles that already attach to Debian Bash, Dash, or Python 3.13 before installing it. The profile denies these interpreters all file reads under enrolled paths, including data or configuration opened by a script running from another directory. Other document readers retain their existing access. Run scripts in those folders through All OS OpenEDR Bash or Nautilus to use the local catalog and containment. AppArmor suppresses routine read denial messages to bound log traffic. Broker verdicts remain in the local event log.
 
 ```sh
-profile=$(mktemp)
-sudo all-os-openedr-enroll-intake workspace-apparmor-profile > "$profile"
-sudo apparmor_parser -Q -K "$profile"
-sudo apparmor_parser -a -K "$profile"
-sudo install -o root -g root -m 0644 "$profile" /etc/apparmor.d/all-os-openedr-workspace
-rm -- "$profile"
+(
+    set -eu
+    profile=$(mktemp)
+    trap 'rm -- "$profile"' EXIT
+    installed=/etc/apparmor.d/all-os-openedr-workspace
+    test ! -e "$installed"
+    sudo all-os-openedr-enroll-intake workspace-apparmor-profile > "$profile"
+    sudo apparmor_parser -Q -K "$profile"
+    sudo apparmor_parser -a -K "$profile"
+    if ! sudo grep -Fxq 'all-os-openedr-workspace-stock (enforce)' /sys/kernel/security/apparmor/profiles ||
+        ! sudo install -o root -g root -m 0644 "$profile" "$installed"; then
+        sudo apparmor_parser -R -K "$profile"
+        exit 1
+    fi
+    sudo cmp "$profile" "$installed"
+)
 ```
 
-After loading, start new interpreter processes and check the denials with harmless files. Rebuild and validate the profile when the workspace enrollment changes, then replace it in the kernel with `apparmor_parser -r -K` and update the persistent copy. Roll back by unloading the installed file with `sudo apparmor_parser -R -K /etc/apparmor.d/all-os-openedr-workspace` and removing that file from `/etc/apparmor.d`. The AppArmor rules apply to the selected paths and stock binaries. They do not classify ordinary file data by digest or cover different interpreter binaries, existing unconfined processes, command strings, or input read from elsewhere. [Debian AppArmor policy syntax](https://manpages.debian.org/trixie/apparmor/apparmor.d.5.en.html) · [Debian profile loader](https://manpages.debian.org/trixie/apparmor/apparmor_parser.8.en.html)
+After loading, start new interpreter processes and check the denials with harmless files. When workspace enrollment changes, use the rollback commands, then render and install the profile again. The profile covers new processes started from the named stock binaries when they open files in the selected paths. Different binaries, existing unconfined processes, command strings, and input read from elsewhere fall outside this policy. [Debian AppArmor policy syntax](https://manpages.debian.org/trixie/apparmor/apparmor.d.5.en.html) · [Debian profile loader](https://manpages.debian.org/trixie/apparmor/apparmor_parser.8.en.html)
+
+```sh
+installed=/etc/apparmor.d/all-os-openedr-workspace
+sudo apparmor_parser -R -K "$installed" && sudo rm -- "$installed"
+```
+
+Verify that `sudo aa-status` no longer lists profiles named `all-os-openedr-workspace-*` before removing the workspace enrollment.
 
 #### Contain direct Bash launches
 
