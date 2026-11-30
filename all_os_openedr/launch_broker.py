@@ -61,6 +61,14 @@ LAUNCH_TIMEOUT = 30
 PYTHON_COMMAND_LIMIT = 128 * 1024 - 1  # One Linux argument also includes its terminating NUL.
 PYTHON_STDIN_LIMIT = 1024 * 1024
 PYTHON_STDIN_TIMEOUT = 10
+PYTHON_CONSOLE_TIMEOUT = 120
+PYTHON_CONSOLE_SOURCE = (
+    b"import sys\n"
+    b"from _sitebuiltins import Quitter\n"
+    b"sys.argv[:2] = [sys.argv[1]]\n"
+    b"quit, exit = Quitter('quit', 'Ctrl-D'), Quitter('exit', 'Ctrl-D')\n"
+    b"sys.ps1 = '[OpenEDR] >>> '\n"
+)
 MAX_VIEWER_SESSION = 600
 OUTPUT_LIMIT = 256 * 1024
 DOCUMENT_LIMIT = 8 * 1024 * 1024
@@ -817,7 +825,10 @@ def read_python_stdin():
     return data
 
 
-def run_python_source(command, arguments, *, stdin_operand=None):
+def run_python_source(command, arguments, *, stdin_operand=None, console=False):
+    if console and (sys.stdin is None or not sys.stdin.isatty()):
+        print("Contained Python console requires a terminal", file=sys.stderr)
+        return LAUNCH_FAILED
     try:
         if not valid_arguments(arguments) or (stdin_operand == "" and arguments):
             raise ValueError("Invalid Python command selection")
@@ -836,7 +847,7 @@ def run_python_source(command, arguments, *, stdin_operand=None):
     if stdin_operand is None:
         request["python_command"] = True
     else:
-        request["python_stdin"] = stdin_operand
+        request["python_repl" if console else "python_stdin"] = stdin_operand
     try:
         with socket.socket(socket.AF_UNIX, socket.SOCK_STREAM) as connection:
             connection.settimeout(3)
@@ -844,15 +855,16 @@ def run_python_source(command, arguments, *, stdin_operand=None):
             send_message(connection, request)
             reply = receive_message(connection, LAUNCH_TIMEOUT + 10)
             if reply == IO_READY:
-                if stdin_operand is not None:
+                if stdin_operand is not None and not console:
                     try:
                         source = read_python_stdin()
                     except (OSError, ValueError):
                         print(f"Python standard input must reach EOF within {PYTHON_STDIN_TIMEOUT} seconds "
                               f"and fit within {PYTHON_STDIN_LIMIT} bytes", file=sys.stderr)
                         return LAUNCH_FAILED
-                send_snapshot(connection, source, DOWNLOAD_TIMEOUT)
-                if not exchange_pipes(connection, input_enabled=stdin_operand is None, split_output=True):
+                if not console:
+                    send_snapshot(connection, source, DOWNLOAD_TIMEOUT)
+                if not exchange_pipes(connection, input_enabled=console or stdin_operand is None, split_output=True):
                     return LAUNCH_FAILED
                 reply = receive_message(connection, LAUNCH_TIMEOUT + 10)
             validate_reply(reply, False)
@@ -1022,17 +1034,21 @@ def service(connection, *, intake_only=False):
     name = request.get("application")
     split_output = request.get("split_output", False)
     python_stdin = "python_stdin" in request
-    python_source = python_stdin or "python_command" in request
+    python_console = "python_repl" in request
+    python_source = python_console or python_stdin or "python_command" in request
     operand_fields = request.keys() & SCRIPT_OPERANDS.keys()
     operand_field = next(iter(operand_fields), None)
     ordinary_kind = request.get("ordinary_kind")
     if python_source:
         required = ("download", "interactive", "split_output")
-        source_field = "python_stdin" if python_stdin else "python_command"
+        source_field = "python_command"
+        if python_console or python_stdin:
+            source_field = "python_repl" if python_console else "python_stdin"
+        uses_operand = python_console or python_stdin
         valid = (not intake_only and request.keys() <= {*required, "arguments", source_field}
                  and all(request.get(field) is True for field in required)
-                 and (request[source_field] in ("", "-") if python_stdin else request[source_field] is True)
-                 and (not python_stdin or request[source_field] == "-" or not request.get("arguments")))
+                 and (request[source_field] in ("", "-") if uses_operand else request[source_field] is True)
+                 and (not uses_operand or request[source_field] == "-" or not request.get("arguments")))
     elif intake_viewer:
         valid = (request.keys() <= {"application", "intake_document", "document_selection", "document", "interactive",
                                     "graphical", "viewer_ready"}
@@ -1084,7 +1100,10 @@ def service(connection, *, intake_only=False):
         return
     event["openedr_containment_application"] = "downloaded file" if download else name
     python_input = ()
-    if python_source:
+    if python_console:
+        event["openedr_containment_application"] = "Python console"
+        python_input = ("console", request["python_repl"])
+    elif python_source:
         event["openedr_containment_application"] = "Python standard input" if python_stdin else "Python command"
         python_input = ("stdin", request["python_stdin"]) if python_stdin else ("command",)
     requested = request.keys() & set(IO_OPTIONS)
@@ -1101,6 +1120,8 @@ def service(connection, *, intake_only=False):
         python_input=python_input,
         allow_python=app.get("python", False) or uid in app.get("python_uids", ()),
     )
+    if python_console:
+        options.timeout = PYTHON_CONSOLE_TIMEOUT
     if python_source and not options.allow_python:
         block("interpreter_not_allowed")
         return
@@ -1150,7 +1171,9 @@ def service(connection, *, intake_only=False):
             launch_io["cancelled"] = cancelled
         if download and not intake_only:
             try:
-                if operand_field is not None or ordinary_kind is not None:
+                if python_console:
+                    snapshot = stack.enter_context(sealed_snapshot("openedr-python-console", (PYTHON_CONSOLE_SOURCE,)))
+                elif operand_field is not None or ordinary_kind is not None:
                     snapshot = stack.enter_context(receive_ordinary_selection(
                         connection, folders=app.get("folders", {}).get(str(uid), ()), uid=uid,
                         identity=identity, kind=ordinary_kind,
@@ -1212,7 +1235,12 @@ def service(connection, *, intake_only=False):
                 code = LAUNCH_FAILED
             else:
                 reply["export_size"] = len(exported)
-    send_message(connection, {**reply, "exit_code": code})
+    try:
+        send_message(connection, {**reply, "exit_code": code})
+    except (BrokenPipeError, ConnectionResetError):
+        if reply.get("reason") != "client_disconnected":
+            raise
+        return
     if exported is not None and connection.recv(1) == b"E":
         connection.sendall(exported)
 
@@ -1419,6 +1447,11 @@ def client_main(args=None, *, input_enabled=True, expected_document=None, report
         return run_python_source(args[2], args[4:])
     if len(args) >= 4 and args[0] == "--run-python-stdin" and args[1] == "" and args[3] == "--" and args[2] in ("", "-"):
         return run_python_source(None, args[4:], stdin_operand=args[2])
+    if len(args) >= 4 and args[0] == "--run-python-repl" and args[1] == "" and args[3] == "--" and args[2] in ("", "-"):
+        return run_python_source(None, args[4:], stdin_operand=args[2], console=True)
+    if args == ["--python-console-digest"]:
+        print(hashlib.sha256(PYTHON_CONSOLE_SOURCE).hexdigest())
+        return 0
     shell_checks = {"--match-shell-open": "shell", "--match-bash-operand": "operand", "--match-python-operand": "python-operand",
                     "--match-bash-source": "source", "--match-bash-startup": "startup"}
     if len(args) == 3 and args[0] in shell_checks:

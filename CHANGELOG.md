@@ -2,6 +2,7 @@
 
 ## 0.6.0 preview
 
+- Start terminal Python sessions in containment before showing the first prompt in the enrolled Debian Bash shell.
 - Apply local verdicts and containment to noninteractive Python source supplied on standard input in the enrolled Debian Bash shell.
 - Apply local verdicts and containment to direct Python command input from the enrolled Debian Bash shell.
 - Render a Debian AppArmor policy that blocks stock Bash, Dash, and Python script reads from enrolled workspaces.

@@ -290,6 +290,9 @@ def sandbox(snapshot, arguments, timeout, script, on_created, *, streams=None, d
             if script[1] == ("command",):
                 bootstrap = f"exec(compile(open({PROGRAM!r}, 'rb').read().decode('utf-8'), '<string>', 'exec'))"
                 entrypoint.extend(("-c", bootstrap))
+            elif script[1][:1] == ("console",):
+                bootstrap = f"exec(compile(open({PROGRAM!r}, 'rb').read(), '<openedr-console>', 'exec'))"
+                entrypoint.extend(("-q", "-i", "-c", bootstrap, script[1][1]))
             elif python_stdin:
                 if script[1][1]:
                     entrypoint.append(script[1][1])
