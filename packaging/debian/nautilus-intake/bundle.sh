@@ -17,6 +17,7 @@ trap 'rm -rf -- "$work"' EXIT
 
 source_version=$(sh "$patch_dir/build-local.sh" --source-version)
 revision=$(sh "$patch_dir/build-local.sh" --package-version)
+selector_version=$(sh "$patch_dir/build-local.sh" --selector-version)
 dsc="$build/nautilus_$revision.dsc"
 test "$(sed -n 's/^Version: //p' "$dsc")" = "$revision"
 orig="nautilus_${source_version%-*}.orig.tar.xz"
@@ -53,7 +54,7 @@ for package in nautilus nautilus-data libnautilus-extension4; do
     stage "$deb" "$work/packages"
 done
 dpkg-deb -f "$build/nautilus_${revision}_amd64.deb" Depends |
-    grep -Fq 'all-os-openedr-graphical-intake-selector (>= 5)'
+    grep -Fq "all-os-openedr-graphical-intake-selector (>= $selector_version)"
 
 install -m 0644 "$work/verified-source/debian/copyright" "$work/licenses/Nautilus-copyright"
 install -m 0644 "$work/verified-source/debian/openedr-intake.NOTICE" "$work/licenses/OpenEDR-patch-NOTICE"
