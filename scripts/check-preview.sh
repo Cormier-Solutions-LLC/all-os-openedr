@@ -287,7 +287,7 @@ with TemporaryDirectory() as temporary:
     assert "signal (send, receive) peer=all-os-openedr-workload," in profile
     assert f'  "{approved}" rix,' in profile
     assert f'  "{data}" r,' in profile
-    assert "*" not in profile and "ux" not in profile
+    assert "*" not in profile and not re.search(r"(?m) [a-z]*[uU]x,$", profile)
     for validator, candidate in (
         (policy_path, str(invalid)),
         (profile_name, "bad*"),
