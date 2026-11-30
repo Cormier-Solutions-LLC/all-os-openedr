@@ -2,6 +2,7 @@
 
 ## 0.6.0 preview
 
+- Validate a dedicated Debian 13 SFTP listener that confines transfers to a writable directory on a separate filesystem.
 - Contain noninteractive OpenSSH command requests before the assigned Debian login shell evaluates them.
 - Render and verify a per-account OpenSSH policy that stops user-owned startup hooks before the managed Debian login shell runs.
 - Apply containment at normal Debian logins when an administrator assigns the managed Bash shell.
