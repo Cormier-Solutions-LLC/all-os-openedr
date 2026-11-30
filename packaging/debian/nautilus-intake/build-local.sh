@@ -3,11 +3,13 @@ set -eu
 
 source_version=48.3-2
 package_version=$source_version+allosedr7
+selector_version=6
 patch_dir=$(CDPATH= cd -- "$(dirname -- "$0")" && pwd)
 if [ "$#" -eq 1 ]; then
     case "$1" in
         --source-version) printf '%s\n' "$source_version"; exit 0 ;;
         --package-version) printf '%s\n' "$package_version"; exit 0 ;;
+        --selector-version) printf '%s\n' "$selector_version"; exit 0 ;;
     esac
 fi
 if [ "$#" -ne 1 ] || [ ! -d "$1" ]; then
@@ -31,7 +33,7 @@ to Nautilus.
 NOTICE
 printf '\n%s\n' openedr-intake.patch >> debian/patches/series
 printf '\n%s\n' debian/openedr-intake.COPYING.LIB debian/openedr-intake.NOTICE >> debian/nautilus.docs
-sed -i '/^Package: nautilus$/,/^Description:/s/^Depends: /Depends: all-os-openedr, all-os-openedr-graphical-intake-selector (>= 6), /' debian/control
+sed -i "/^Package: nautilus\$/,/^Description:/s/^Depends: /Depends: all-os-openedr, all-os-openedr-graphical-intake-selector (>= $selector_version), /" debian/control
 {
     printf 'nautilus (%s) trixie; urgency=medium\n\n' "$package_version"
     printf '  * Route managed scripts opened with Run as a Program through OpenEDR.\n\n'
