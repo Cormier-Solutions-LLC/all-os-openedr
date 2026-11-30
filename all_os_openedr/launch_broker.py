@@ -1235,7 +1235,12 @@ def service(connection, *, intake_only=False):
                 code = LAUNCH_FAILED
             else:
                 reply["export_size"] = len(exported)
-    send_message(connection, {**reply, "exit_code": code})
+    try:
+        send_message(connection, {**reply, "exit_code": code})
+    except (BrokenPipeError, ConnectionResetError):
+        if reply.get("reason") != "client_disconnected":
+            raise
+        return
     if exported is not None and connection.recv(1) == b"E":
         connection.sendall(exported)
 
