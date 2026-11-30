@@ -56,6 +56,7 @@
             "openedr_health_status": {"type": "keyword"},
             "openedr_health_broker": {"type": "keyword"},
             "openedr_health_sensors": {"type": "keyword"},
+            "openedr_health_sensor_process": {"type": "keyword"},
             "openedr_health_sensor_lifecycle": {"type": "keyword"},
             "openedr_health_sensor_file_provenance": {"type": "keyword"},
             "openedr_health_sensor_executable": {"type": "keyword"},

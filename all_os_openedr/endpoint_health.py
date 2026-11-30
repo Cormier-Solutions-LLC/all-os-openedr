@@ -25,6 +25,7 @@ STATE_MAX_BYTES = 16 * 1024
 WAZUH_STATUSES = {b"'connected'": "connected", b"'disconnected'": "disconnected", b"'pending'": "pending"}
 BOOT_ID = Path("/proc/sys/kernel/random/boot_id")
 SENSORS = {
+    "process": "all-os-openedr.service",
     "lifecycle": "all-os-openedr-lifecycle.service",
     "file_provenance": "all-os-openedr-file-provenance.service",
     "executable": "all-os-openedr-executable.service",

@@ -1622,6 +1622,7 @@ with patch("all_os_openedr.endpoint_health.broker_health", return_value=("ready"
     assert missing_sensor["openedr_health_sensors"] == "degraded"
     assert missing_sensor["openedr_health_sensor_tcp"] == "not_installed"
 sensor_cases = {
+    "process": ("loaded", "disabled", "inactive", "dead"),
     "tcp": ("loaded", "enabled", "active", "running"),
     "dns": ("loaded", "disabled", "inactive", "dead"),
     "protocol": ("loaded", "enabled", "activating", "auto-restart"),
@@ -1636,6 +1637,7 @@ sensor_output = "\n\n".join(
 with patch("all_os_openedr.endpoint_health.subprocess.run", return_value=SimpleNamespace(stdout=sensor_output)):
     states = sensor_health()
     assert list(states) == list(SENSORS)
+    assert states["process"] == "disabled"
     assert (states["tcp"], states["dns"], states["protocol"], states["executable"],
             states["lifecycle"], states["removable_copies"], states["containment_audit"]) == (
                 "active", "disabled", "restarting", "masked", "not_installed", "failed", "unavailable",
