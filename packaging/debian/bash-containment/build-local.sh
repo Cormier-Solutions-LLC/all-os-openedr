@@ -13,6 +13,7 @@ case ${1-} in
     --python-console-version) printf '%s\n' 1; exit ;;
     --python-module-version) printf '%s\n' 1; exit ;;
     --shell-command-version) printf '%s\n' 1; exit ;;
+    --shell-stdin-version) printf '%s\n' 1; exit ;;
 esac
 source=${1:?usage: build-local.sh BASH_5.2.37-2.dsc OUTPUT_DIRECTORY}
 output=${2:?usage: build-local.sh BASH_5.2.37-2.dsc OUTPUT_DIRECTORY}

@@ -1461,20 +1461,26 @@ with TemporaryDirectory() as temporary:
             client_socket.reset_mock()
             assert client_main(["--run-python-command", "", " " * (128 * 1024), "--"]) == LAUNCH_FAILED
             client_socket.assert_not_called()
-        for operand, arguments in (("-", ["a b", ""]), ("", [])):
+        for mode, operand, arguments, selection in (
+            ("--run-python-stdin", "-", ["a b", ""], {"python_stdin": "-"}),
+            ("--run-python-stdin", "", [], {"python_stdin": ""}),
+            ("--run-bash-stdin", "/usr/bin/bash", [], {"shell_stdin": "bash", "shell_name": "/usr/bin/bash"}),
+            ("--run-dash-stdin", "sh", ["a b", ""], {"shell_stdin": "dash", "shell_name": "sh"}),
+        ):
+            stdin_source = b"# coding: latin1\n# \xe9\n" if mode == "--run-python-stdin" else b"printf 'source\n'\n"
             with patch("all_os_openedr.launch_broker.socket.socket") as client_socket, \
                     patch("all_os_openedr.launch_broker.send_message") as send, \
-                    patch("all_os_openedr.launch_broker.read_python_stdin", return_value=b"# coding: latin1\n# \xe9\n"), \
+                    patch("all_os_openedr.launch_broker.read_stdin_source", return_value=stdin_source), \
                     patch("all_os_openedr.launch_broker.send_snapshot") as snapshot, \
                     patch("all_os_openedr.launch_broker.exchange_pipes", return_value=True) as streams, \
                     patch("all_os_openedr.launch_broker.receive_message", side_effect=[{"ready_for_io": True}, {
                         "decision": "isolated", "reason": "catalog_unknown", "event_id": "a" * 32, "exit_code": 17,
                     }]), redirect_stderr(StringIO()):
-                assert client_main(["--run-python-stdin", "", operand, "--", *arguments]) == 17
+                assert client_main([mode, "", operand, "--", *arguments]) == 17
                 connection = client_socket.return_value.__enter__.return_value
                 send.assert_called_once_with(connection, {"download": True, "interactive": True, "split_output": True,
-                                                          "python_stdin": operand, "arguments": arguments})
-                assert snapshot.call_args.args[:2] == (connection, b"# coding: latin1\n# \xe9\n")
+                                                          "arguments": arguments, **selection})
+                assert snapshot.call_args.args[:2] == (connection, stdin_source)
                 streams.assert_called_once_with(connection, input_enabled=False, split_output=True)
         with patch("all_os_openedr.launch_broker.sys.stdin") as terminal, \
                 patch("all_os_openedr.launch_broker.socket.socket") as client_socket, \
@@ -1801,6 +1807,11 @@ for request in ({"download": "path"}, {"download": True, "application": "fixture
                 {"download": True, "interactive": True, "split_output": True, "shell_command": "dash"},
                 {"download": True, "interactive": True, "split_output": True, "shell_command": "bash",
                  "python_command": True, "arguments": ["test"]},
+                {"download": True, "interactive": True, "split_output": True, "shell_stdin": "bash"},
+                {"download": True, "interactive": True, "split_output": True, "shell_stdin": "dash", "shell_name": "-sh"},
+                {"download": True, "interactive": True, "split_output": True, "shell_stdin": "zsh", "shell_name": "sh"},
+                {"download": True, "interactive": True, "split_output": True, "shell_stdin": "dash", "shell_name": "sh",
+                 "shell_command": "dash", "arguments": ["sh"]},
                 {"download": True, "interactive": True, "split_output": True, "terminal_selection": "a" * 64},
                 {"application": "fixture", "graphical": False}, {"application": "fixture", "graphical": "bad:1"},
                 {"download": True, "export": "host-file"}, {"download": True, "path": "/host/file"},
@@ -1885,6 +1896,20 @@ with patch("all_os_openedr.launch_broker.PEER", SimpleNamespace(size=struct.calc
         snapshot.assert_called_once_with(policy["filesystem"], policy["uuid"], "downloads/alex", intake_path, 1000,
                                          identity=None)
         assert run_download.call_args.args[0] == "sealed"
+    for source in (b"printf hello\0\n", b"printf '\xe9'\n"):
+        peer, worker = socket.socketpair()
+        def upload_shell_source(connection, **options):
+            assert receive_message(peer, 1) == {"ready_for_io": True}
+            peer.sendall(DOCUMENT_LENGTH.pack(len(source)) + source)
+            return receive_snapshot(connection, **options)
+
+        with peer, worker, patch("all_os_openedr.launch_broker.receive_snapshot", side_effect=upload_shell_source):
+            run_download.reset_mock()
+            send_message(peer, {"download": True, "interactive": True, "split_output": True,
+                                "shell_stdin": "dash", "shell_name": "sh"})
+            service(worker)
+            assert receive_message(peer, 1)["reason"] == "invalid_download"
+            run_download.assert_not_called()
     arguments = ["--mode=batch", "words with spaces", "", "café", "$(literal)"]
     for protected in (False, True):
         peer, worker = socket.socketpair()
@@ -2299,8 +2324,9 @@ bash_python_stdin_version=$(sh packaging/debian/bash-containment/build-local.sh 
 bash_python_console_version=$(sh packaging/debian/bash-containment/build-local.sh --python-console-version)
 bash_python_module_version=$(sh packaging/debian/bash-containment/build-local.sh --python-module-version)
 bash_shell_command_version=$(sh packaging/debian/bash-containment/build-local.sh --shell-command-version)
+bash_shell_stdin_version=$(sh packaging/debian/bash-containment/build-local.sh --shell-stdin-version)
 test "$(dpkg-deb --field "$package" Provides)" = \
-    "all-os-openedr-graphical-intake-selector (= $selector_version), all-os-openedr-shell-selector (= $bash_selector_version), all-os-openedr-shell-operands (= $bash_operand_version), all-os-openedr-shell-source-policy (= $bash_source_policy_version), all-os-openedr-shell-startup-policy (= $bash_startup_policy_version), all-os-openedr-shell-python-operand (= $bash_python_operand_version), all-os-openedr-shell-python-command (= $bash_python_command_version), all-os-openedr-shell-python-stdin (= $bash_python_stdin_version), all-os-openedr-shell-python-console (= $bash_python_console_version), all-os-openedr-shell-python-module (= $bash_python_module_version), all-os-openedr-shell-command (= $bash_shell_command_version)"
+    "all-os-openedr-graphical-intake-selector (= $selector_version), all-os-openedr-shell-selector (= $bash_selector_version), all-os-openedr-shell-operands (= $bash_operand_version), all-os-openedr-shell-source-policy (= $bash_source_policy_version), all-os-openedr-shell-startup-policy (= $bash_startup_policy_version), all-os-openedr-shell-python-operand (= $bash_python_operand_version), all-os-openedr-shell-python-command (= $bash_python_command_version), all-os-openedr-shell-python-stdin (= $bash_python_stdin_version), all-os-openedr-shell-python-console (= $bash_python_console_version), all-os-openedr-shell-python-module (= $bash_python_module_version), all-os-openedr-shell-command (= $bash_shell_command_version), all-os-openedr-shell-stdin (= $bash_shell_stdin_version)"
 previous=
 for version in 0.1.0-nightly.20260101.gffffffffffff 0.1.0-nightly.20260101.r.9.gffffffffffff \
     0.1.0-nightly.20260101.r.10.g000000000000 0.1.0; do
