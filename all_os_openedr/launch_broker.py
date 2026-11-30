@@ -29,7 +29,7 @@ from .containment import (
     valid_runtime_libraries,
 )
 from .download_intake import clear_ambient, intake_snapshot, open_beneath, relative_intake_path
-from .executable import MAX_EXECUTABLE_SIZE, file_version, read_catalog
+from .executable import MAX_EXECUTABLE_SIZE, POLICY_TARGET, file_version, read_catalog
 from .ima_policy import select_filesystem
 from .ima_probe import check_ima
 from .nested_display import connect_host_display, validate_host_display
@@ -210,7 +210,7 @@ def parse_policy(value):
     download_settings = {"download_uids", "download_libraries", "download_python", "download_python_uids",
                          "download_intakes", "download_pending_uids", "download_withdrawing_uid",
                          "download_graphical", "download_graphical_folders"}
-    if (not isinstance(value, dict) or not base <= value.keys() <= base | staged | download_settings
+    if (not isinstance(value, dict) or not base <= value.keys() <= base | staged | download_settings | {"catalog_target"}
             or type(value["schema"]) is not int or value["schema"] != 1):
         raise ValueError("Invalid launch policy schema")
     catalog = value["catalog"]
@@ -229,6 +229,11 @@ def parse_policy(value):
         "uids": download_uids, "interactive": True, "arguments": (),
         "libraries": download_libraries, "python": download_python,
     }
+    if "catalog_target" in value:
+        target = value["catalog_target"]
+        if not isinstance(target, str) or not POLICY_TARGET.fullmatch(target):
+            raise ValueError("Invalid executable catalog target")
+        download_app["catalog_target"] = target
     if "download_python_uids" in value:
         python_uids = value["download_python_uids"]
         if ("download_python" in value or not valid_uids(python_uids)
@@ -323,7 +328,7 @@ def read_policy():
 
 def probe_broker():
     try:
-        filesystem, volume, catalog, _, _ = read_policy()
+        filesystem, volume, catalog, _, downloads = read_policy()
     except (OSError, ValueError, RuntimeError):
         return {"broker": "policy_invalid", "ima": "unknown"}
     ima = "execution_volume_unconfigured"
@@ -335,7 +340,7 @@ def probe_broker():
         if str(identity) != volume:
             return {"broker": "execution_volume_mismatch", "ima": "execution_volume_unavailable"}
         ima = check_ima(root, device)
-    if read_catalog(catalog)[0] is None:
+    if read_catalog(catalog, target=downloads.get("catalog_target"))[0] is None:
         return {"broker": "catalog_invalid", "ima": ima}
     try:
         descriptor = os.memfd_create("openedr-health", os.MFD_CLOEXEC | os.MFD_ALLOW_SEALING | MEMFD_NOEXEC)
@@ -552,6 +557,7 @@ def service(connection, *, intake_only=False):
             return
     options = SimpleNamespace(
         catalog=catalog, arguments=app["arguments"], timeout=LAUNCH_TIMEOUT,
+        catalog_target=download_app.get("catalog_target"),
         allow_python=app.get("python", False) or uid in app.get("python_uids", ()),
     )
     if not download:

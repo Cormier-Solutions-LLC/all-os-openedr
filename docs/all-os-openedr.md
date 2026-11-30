@@ -512,6 +512,16 @@ The broker denies new requests for the withdrawn user immediately. The command r
 
 Reboot to remove the withdrawn account's native IMA execution rules if they were enabled. That reboot retains the other enrolled accounts' rules. Withdrawing the last account also disables the two launch sockets and leaves the dedicated volume's read protection in place. Repeat the same withdrawal to recover from an interrupted update. The withdrawn UID stays blocked while the command finishes updating the boot policy.
 
+#### Use signed verdicts for managed containment
+
+Apply a revision for this endpoint using the signed executable policy procedure above. Include any verdicts from `/etc/all-os-openedr-intake-verdicts.json` that the endpoint still needs. After staging intake enrollment, switch both broker sockets to the same catalog used by the executable sensor.
+
+```bash
+sudo all-os-openedr-enroll-intake use-signed-catalog
+```
+
+The change applies to new launch decisions as soon as the command succeeds. The broker keeps the enrolled accounts, Downloads folders, and boot policy. The earlier local catalog stays on disk. A missing catalog, an unsigned catalog, or a catalog with a different endpoint target blocks new launches through either socket. The last applied revision is available across reboots and while Wazuh is offline. To restore earlier verdicts, sign and apply them as a higher revision for the same target.
+
 #### Block unsigned native launches outside the intake
 
 Add `--protect-native` when staging an account to require IMA signatures for user-owned native code. Survey existing user-installed applications and file-backed executable mappings before turning this on. Administrator-owned tools and ordinary file reads outside the intake retain their normal behavior. The dedicated intake policy continues to govern files saved inside the intake. See the [kernel policy scope](#require-integrity-approval-for-native-code-owned-by-ordinary-users) for interpreter and mapping boundaries.

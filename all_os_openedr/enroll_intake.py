@@ -13,6 +13,7 @@ import subprocess
 import tempfile
 from pathlib import Path
 
+from . import executable_policy
 from .apparmor_policy import trusted_file
 from .containment import python_runtime_bindings, runtime_library_bindings
 from .download_intake import intake_mount_flags
@@ -163,6 +164,11 @@ def managed_intakes(uids):
     return {str(uid): f"intake-{uid}" for uid in uids}
 
 
+def managed_catalog(catalog, downloads):
+    expected = executable_policy.CATALOG if "catalog_target" in downloads else CATALOG
+    return catalog == str(expected)
+
+
 def write_launch_policy(policy, broker, group, *, previous):
     parse_policy(policy)
     contents = (json.dumps(policy, indent=2) + "\n").encode("utf-8")
@@ -213,7 +219,6 @@ def stage(account, mount, graphical, libraries, *, protect_native=False, additio
         "download_pending_uids": uids,
         "download_graphical": graphical, "download_libraries": libraries,
     }
-    expected = parse_policy(policy)
     if libraries:
         runtime_library_bindings(libraries)
     if not Path("/usr/bin/setfacl").is_file() or not Path("/usr/bin/getfacl").is_file():
@@ -224,9 +229,10 @@ def stage(account, mount, graphical, libraries, *, protect_native=False, additio
     previous_uids = []
     if launch_exists:
         launch_contents, stored = stored_policy()
-        *current, downloads = parse_policy(stored)
+        filesystem, volume, catalog, applications, downloads = parse_policy(stored)
         previous_uids = sorted(set(downloads["uids"]))
-        if (tuple(current) != expected[:-1] or len(previous_uids) != len(downloads["uids"])
+        if (filesystem != str(root) or volume != str(identity) or applications or not managed_catalog(catalog, downloads)
+                or len(previous_uids) != len(downloads["uids"])
                 or not set(previous_uids) <= set(uids)
                 or stored.get("download_intakes") != managed_intakes(previous_uids)
                 or downloads.get("graphical") != graphical or downloads["libraries"] != libraries):
@@ -246,6 +252,9 @@ def stage(account, mount, graphical, libraries, *, protect_native=False, additio
     updated = (json.dumps(policy, indent=2) + "\n").encode("utf-8")
     if len(updated) > MAX_POLICY:
         raise ValueError("The launch policy is too large")
+    target = policy.get("catalog_target")
+    if target is not None and read_catalog(executable_policy.CATALOG, target=target)[0] is None:
+        raise ValueError("Restore the applied signed verdict catalog before staging")
     broker, group = broker_ids(accounts, create=not (launch_exists or boot_exists))
     baseline = boot_contents(identity, broker)
     boot = boot_contents(identity, broker, uids) if protect_native else baseline
@@ -264,10 +273,11 @@ def stage(account, mount, graphical, libraries, *, protect_native=False, additio
         published_file(POLICY_PATH, 0o640, gid=broker.pw_gid, read_group=group)
     directory(BOOT_POLICY.parent, 0, 0, 0o755)
     directory(LOG_DIR, 0, 0, 0o750)
-    empty_catalog = None if os.path.lexists(CATALOG) else b'{"schema":1,"verdicts":{}}\n'
-    published_file(CATALOG, 0o644, contents=empty_catalog)
-    if read_catalog(CATALOG)[0] is None:
-        raise ValueError(f"Invalid verdict catalog at {CATALOG}")
+    if target is None:
+        empty_catalog = None if os.path.lexists(CATALOG) else b'{"schema":1,"verdicts":{}}\n'
+        published_file(CATALOG, 0o644, contents=empty_catalog)
+        if read_catalog(CATALOG)[0] is None:
+            raise ValueError(f"Invalid verdict catalog at {CATALOG}")
     for user in accounts:
         intake = policy["download_intakes"][str(user.pw_uid)]
         directory(root / intake, user.pw_uid, user.pw_gid, 0o700)
@@ -296,7 +306,8 @@ def stage(account, mount, graphical, libraries, *, protect_native=False, additio
 def activate(account):
     contents, policy = stored_policy()
     filesystem, volume, catalog, _, downloads = parse_policy(policy)
-    if filesystem is None or catalog != str(CATALOG) or read_catalog(CATALOG)[0] is None:
+    if (filesystem is None or not managed_catalog(catalog, downloads)
+            or read_catalog(catalog, target=downloads.get("catalog_target"))[0] is None):
         raise ValueError("Stage a valid intake launch policy and catalog before activation")
     uids = sorted(map(int, downloads.get("intakes", {})))
     if account.pw_uid not in uids:
@@ -340,7 +351,7 @@ def withdraw(account):
     contents, policy = stored_policy(allow_withdrawal=True)
     filesystem, volume, catalog, applications, downloads = parse_policy(policy)
     uids = sorted(set(downloads["uids"]))
-    if (filesystem is None or catalog != str(CATALOG) or applications or len(uids) != len(downloads["uids"])
+    if (filesystem is None or not managed_catalog(catalog, downloads) or applications or len(uids) != len(downloads["uids"])
             or policy.get("download_intakes") != managed_intakes(uids)):
         raise ValueError("Account withdrawal requires a managed local intake enrollment")
     uid = account.pw_uid
@@ -411,7 +422,7 @@ def desktop_downloads(account, folder, *, allow_python=False):
     contents, policy = stored_policy()
     filesystem, volume, catalog, _, downloads = parse_policy(policy)
     uid = str(account.pw_uid)
-    if (filesystem is None or catalog != str(CATALOG) or uid not in downloads.get("intakes", {})
+    if (filesystem is None or not managed_catalog(catalog, downloads) or uid not in downloads.get("intakes", {})
             or account.pw_uid in downloads.get("pending_uids", ())
             or not downloads.get("graphical") or path.is_relative_to(filesystem)):
         raise ValueError("Stage and activate a graphical protected intake before adding an ordinary folder")
@@ -439,6 +450,30 @@ def desktop_downloads(account, folder, *, allow_python=False):
                        contents=updated, replace_contents=contents)
     print(json.dumps({"status": "ready", "desktop_downloads": folder,
                       "download_python": enable_python or account.pw_uid in grants}))
+
+
+def use_signed_catalog():
+    contents, policy = stored_policy()
+    filesystem, _, catalog, applications, downloads = parse_policy(policy)
+    uids = sorted(set(downloads["uids"]))
+    if (filesystem is None or applications or not uids or len(uids) != len(downloads["uids"])
+            or not managed_catalog(catalog, downloads) or policy.get("download_intakes") != managed_intakes(uids)):
+        raise ValueError("Stage a managed intake enrollment before switching catalogs")
+    broker, group = broker_ids(accounts_for_uids(uids))
+    published_file(POLICY_PATH, 0o640, gid=broker.pw_gid, read_group=group)
+    executable_policy.protected_directory(executable_policy.CONFIG.parent)
+    target = executable_policy.local_target()
+    previous_target = downloads.get("catalog_target")
+    if previous_target is not None and previous_target != target:
+        raise ValueError("The managed enrollment already requires a different signed policy target")
+    digest, signed = executable_policy.current_catalog(target)
+    if signed.get("schema") != 2:
+        raise ValueError("Apply a signed executable policy revision for this endpoint before switching catalogs")
+    if previous_target is None:
+        policy.update(catalog=str(executable_policy.CATALOG), catalog_target=target)
+        write_launch_policy(policy, broker, group, previous=contents)
+    print(json.dumps({"status": "signed_catalog_active", "target": target,
+                      "revision": signed["revision"], "sha256": digest}))
 
 
 def activate_sockets():
@@ -486,6 +521,7 @@ def main():
     staging.add_argument("--protect-native", action="store_true", help="Require IMA signatures for user-owned native code")
     commands.add_parser("activate", help="Verify the booted kernel policy and start the launch sockets").add_argument("user")
     commands.add_parser("withdraw", help="Revoke new launches for one account and retain its intake").add_argument("user")
+    commands.add_parser("use-signed-catalog", help="Use the applied signed executable policy for managed containment")
     desktop = commands.add_parser("desktop-downloads", help="Enable automatic desktop containment in one folder")
     desktop.add_argument("user")
     desktop.add_argument("folder")
@@ -504,6 +540,9 @@ def main():
             if not stat.S_ISREG(info.st_mode) or info.st_uid != 0 or info.st_mode & 0o077:
                 raise ValueError("The enrollment lock must be a private root-owned file")
             fcntl.flock(lock.fileno(), fcntl.LOCK_EX | fcntl.LOCK_NB)
+            if args.command == "use-signed-catalog":
+                use_signed_catalog()
+                return 0
             account = enrolled_account(args.user)
             if args.command == "stage":
                 additional_accounts = [enrolled_account(name) for name in args.additional_user]

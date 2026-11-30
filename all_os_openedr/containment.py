@@ -380,11 +380,13 @@ def emit(event, decision, reason, **details):
     })
 
 
-def load_launch_catalog(path, event, report):
+def load_launch_catalog(path, event, report, *, target=None):
     try:
-        catalog = Path(path).resolve(strict=True)
+        catalog = Path(path)
+        if target is None:
+            catalog = catalog.resolve(strict=True)
         trusted_file(catalog)
-        catalog_id, verdicts = read_catalog(catalog)
+        catalog_id, verdicts = read_catalog(catalog, target=target)
     except (OSError, RuntimeError, ValueError):
         catalog_id, verdicts = None, {}
     if catalog_id is None:
@@ -458,7 +460,7 @@ def launch_download(snapshot, options, event, *, reporter, streams=None, cancell
     if fcntl.fcntl(fd, fcntl.F_GET_SEALS) & IMMUTABLE_SEALS != IMMUTABLE_SEALS:
         reporter(event, "blocked", "invalid_download")
         return LAUNCH_FAILED
-    verdicts = load_launch_catalog(options.catalog, event, reporter)
+    verdicts = load_launch_catalog(options.catalog, event, reporter, target=getattr(options, "catalog_target", None))
     if verdicts is None:
         return LAUNCH_FAILED
     evidence = inspect_descriptor(fd)
@@ -492,7 +494,7 @@ def launch(options, event, *, delegated=False, reporter=None, streams=None, docu
             report(event, "blocked", "execution_volume_mismatch")
             return LAUNCH_FAILED
         volume_device = device
-    verdicts = load_launch_catalog(options.catalog, event, report)
+    verdicts = load_launch_catalog(options.catalog, event, report, target=getattr(options, "catalog_target", None))
     if verdicts is None:
         return LAUNCH_FAILED
     path = Path(options.program).resolve(strict=True)

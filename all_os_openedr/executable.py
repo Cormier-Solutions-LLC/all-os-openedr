@@ -69,11 +69,13 @@ def read_catalog_record(path):
     return hashlib.sha256(contents).hexdigest(), parse_catalog(contents)
 
 
-def read_catalog(path):
+def read_catalog(path, *, target=None):
     if path is None:
         return None, {}
     try:
         digest, catalog = read_catalog_record(path)
+        if target is not None and catalog.get("target") != target:
+            return None, {}
     except (OSError, ValueError, RecursionError):
         return None, {}
     return digest, catalog["verdicts"]
