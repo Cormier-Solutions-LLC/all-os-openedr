@@ -499,6 +499,8 @@ Run `all-os-openedr-run --interactive --intake-document "$FILE" protected-text`,
 
 The broker checks the active account, the document's intake and file identity, the viewer's catalog verdict, and an 8 MiB limit. The sandbox sees the selected intake file as a read-only copy at `/run/openedr/document`. The original file and the rest of the intake stay outside the sandbox. Export is disabled for this route. The intake's kernel policy still governs direct reads by stock applications. Account withdrawal removes that account's viewer grants.
 
+With graphical intake enabled and the matching `+allosedr8` Nautilus package installed, set `"desktop_default": true` on one viewer per format for each enrolled account. A normal Nautilus open sends one `.txt` or `.pdf` file from protected intake to its configured viewer. An interactive viewer displays its text as a read-only dialog. A graphical viewer opens in the existing isolated Wayland window. When a viewer supports both, Nautilus uses the graphical mode. Set up the matching libraries and test the viewer from the terminal before enabling it for desktop use.
+
 #### Open a downloaded program in containment
 
 Add `"download_uids": [1000]` to the root-owned launch policy for the ordinary accounts allowed to open selected programs. Keep the same broker account, socket group, catalog ownership, and package dependencies. An installation that only handles downloads can use `schema`, `catalog`, and `download_uids` and omit the staged application settings. Apply the account IMA policy to the same users to restrict direct native execution.
@@ -668,7 +670,7 @@ sha256sum --check SHA256SUMS
 sudo apt install ./packages/*.deb
 ```
 
-The bundle includes corresponding Debian source and license notices. Publication omits the bundle if the build fails or Debian offers a newer Nautilus version than the one this patch targets. The `+allosedr7` revision sorts before Debian's `+deb13u` security revisions. Allow Debian updates normally. Keep the root-owned IMA volume and broker configuration in place while switching Nautilus packages.
+The bundle includes corresponding Debian source and license notices. Publication omits the bundle if the build fails or Debian offers a newer Nautilus version than the one this patch targets. The `+allosedr8` revision sorts before Debian's `+deb13u` security revisions. Allow Debian updates normally. Keep the root-owned IMA volume and broker configuration in place while switching Nautilus packages.
 
 To build from the All OS OpenEDR source archive, run these commands on a Debian 13 build host with authenticated `deb-src` entries for trixie.
 

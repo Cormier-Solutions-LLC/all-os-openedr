@@ -6,6 +6,7 @@ import codecs
 import ctypes
 import fcntl
 import grp
+import hashlib
 import json
 import os
 import pwd
@@ -66,6 +67,8 @@ ORDINARY_DESKTOP_SCRIPT = 5
 DESKTOP_DESCRIPTOR_REFUSED = 6
 TERMINAL_UNENROLLED = 7
 ORDINARY_BASH_OPERAND = 8
+DESKTOP_TEXT_DOCUMENT = 9
+DESKTOP_GRAPHICAL_DOCUMENT = 10
 TERMINAL_NATIVE_ROUTES = {INTAKE_NOT_ENROLLED, TERMINAL_UNENROLLED}
 TERMINAL_DOWNLOAD_ROUTES = {0: "--intake-only", ORDINARY_GRAPHICAL_DOWNLOAD: "--ordinary-download",
                             ORDINARY_DESKTOP_SCRIPT: "--ordinary-script", ORDINARY_BASH_OPERAND: "--ordinary-script"}
@@ -74,7 +77,7 @@ PEER = struct.Struct("=iII")
 IO_READY = {"ready_for_io": True}
 IO_OPTIONS = ("interactive", "document", "export", "graphical")
 DOWNLOAD_FILE_OPTIONS = ("document", "export")
-INTAKE_DOCUMENT_FORMATS = ("text", "pdf")
+INTAKE_DOCUMENT_FORMATS = {".txt": "text", ".pdf": "pdf"}
 HEALTH_CANARY = br"""#!/bin/sh
 [ ! -e /etc/passwd ] || exit 2
 printf 'probe\n' > /tmp/openedr-health || exit 3
@@ -345,7 +348,8 @@ def parse_policy(value):
     if not isinstance(applications, dict):
         raise ValueError("Invalid launch policy applications")
     required = {"program", "uids", "arguments"}
-    boolean_options = (*IO_OPTIONS, "python", "contain_only")
+    boolean_options = (*IO_OPTIONS, "python", "contain_only", "desktop_default")
+    desktop_defaults = set()
     for name, app in applications.items():
         if (not APPLICATION.fullmatch(name) or not isinstance(app, dict)
                 or not required <= app.keys() <= required.union(boolean_options, {"libraries", "intake_document"})
@@ -359,9 +363,16 @@ def parse_policy(value):
             raise ValueError("Application paths must be relative to the execution volume")
         if not valid_uids(uids):
             raise ValueError("Invalid application caller UIDs")
-        if "intake_document" in app and (app["intake_document"] not in INTAKE_DOCUMENT_FORMATS or not app.get("document")
+        if "intake_document" in app and (app["intake_document"] not in INTAKE_DOCUMENT_FORMATS.values() or not app.get("document")
                                          or not app.get("contain_only") or any(str(uid) not in intakes for uid in uids)):
             raise ValueError("An intake viewer needs containment, a supported document format, and enrolled callers")
+        if app.get("desktop_default"):
+            if "intake_document" not in app or not (app.get("interactive") or app.get("graphical")):
+                raise ValueError("A default desktop viewer needs an intake format and a display mode")
+            defaults = {(uid, app["intake_document"]) for uid in uids}
+            if desktop_defaults & defaults:
+                raise ValueError("Each account can have only one default viewer per document format")
+            desktop_defaults.update(defaults)
         if not valid_arguments(arguments):
             raise ValueError("Invalid application arguments")
     return filesystem, str(volume), catalog, applications, download_app
@@ -510,7 +521,7 @@ def terminal_nonmember(uid, group):
 
 
 def match_graphical_intake(path, *, ordinary=False, scripts=False, descriptor=False, activation_path=None, terminal=False,
-                           bash_operand=False):
+                           bash_operand=False, documents=False):
     try:
         launch_group = grp.getgrnam("openedr-launch")
     except KeyError:
@@ -562,7 +573,18 @@ def match_graphical_intake(path, *, ordinary=False, scripts=False, descriptor=Fa
             except ValueError:
                 pass
             else:
-                return DESKTOP_DESCRIPTOR_REFUSED if refuse else 0
+                if refuse:
+                    return DESKTOP_DESCRIPTOR_REFUSED
+                if documents:
+                    try:
+                        selection = desktop_document_selection(path, policy)
+                    except (OSError, ValueError, RuntimeError):
+                        return LAUNCH_FAILED
+                    if selection is not None:
+                        _, mode, _, token = selection
+                        print(token)
+                        return DESKTOP_GRAPHICAL_DOCUMENT if mode == "--graphical" else DESKTOP_TEXT_DOCUMENT
+                return 0
         if folder is None:
             continue
         try:
@@ -584,6 +606,42 @@ def match_graphical_intake(path, *, ordinary=False, scripts=False, descriptor=Fa
         except (OSError, ValueError, RuntimeError):
             return LAUNCH_FAILED
     return INTAKE_NOT_ENROLLED
+
+
+def desktop_document_selection(path, policy):
+    document_format = INTAKE_DOCUMENT_FORMATS.get(Path(path).suffix.lower())
+    if document_format is None:
+        return None
+    uid = os.getuid()
+    directory = graphical_intake_directory(uid, policy)
+    if directory is None:
+        return None
+    relative_intake_path(directory, ".", path)
+    for name, viewer in policy[3].items():
+        if viewer.get("desktop_default") and viewer["intake_document"] == document_format and uid in viewer["uids"]:
+            with open_terminal_selection(path) as (resolved, _, _, metadata):
+                if resolved != Path(path) or metadata.st_uid != uid or metadata.st_size > DOCUMENT_LIMIT:
+                    raise ValueError("Invalid desktop document selection")
+                identity = file_identity(metadata)
+            mode = "--graphical" if viewer.get("graphical") else "--interactive"
+            token = hashlib.sha256(f"{name}\n{mode}\n{identity}".encode("ascii")).hexdigest()
+            return name, mode, identity, token
+    return None
+
+
+def run_desktop_document(token, path):
+    try:
+        if not FILE_IDENTITY.fullmatch(token):
+            raise ValueError("Invalid desktop document selection")
+        selection = desktop_document_selection(path, read_policy())
+        if selection is None or selection[3] != token:
+            raise ValueError("The selected document or viewer changed")
+    except (OSError, ValueError, RuntimeError):
+        print("OpenEDR could not verify the selected document and viewer", file=sys.stderr)
+        return LAUNCH_FAILED
+    name, mode, identity, _ = selection
+    return client_main([mode, f"--intake-document={path}", name], input_enabled=False,
+                       expected_document=identity, report_success=False)
 
 
 def terminal_route(path, resolved, *, descriptor=False, activation_path=None, bash_operand=False):
@@ -785,11 +843,10 @@ SCRIPT_OPERANDS = {"bash_operand": "bash", "python_operand": "python3.13"}
 
 
 def matches_document_format(snapshot, name, document_format):
-    suffix = Path(name).suffix.lower()
-    if document_format == "pdf":
-        return suffix == ".pdf" and os.pread(snapshot.fileno(), 5, 0) == b"%PDF-"
-    if suffix != ".txt":
+    if INTAKE_DOCUMENT_FORMATS.get(Path(name).suffix.lower()) != document_format:
         return False
+    if document_format == "pdf":
+        return os.pread(snapshot.fileno(), 5, 0) == b"%PDF-"
     try:
         content = os.pread(snapshot.fileno(), DOCUMENT_LIMIT, 0).decode("utf-8")
     except UnicodeDecodeError:
@@ -1176,7 +1233,7 @@ def validate_reply(reply, export_requested):
         raise ValueError("Invalid export size")
 
 
-def client_main(args=None, *, input_enabled=True):
+def client_main(args=None, *, input_enabled=True, expected_document=None, report_success=True):
     if args is None:
         args = sys.argv[1:]
     if len(args) == 2 and args[0] == "--match-graphical-intake":
@@ -1185,6 +1242,10 @@ def client_main(args=None, *, input_enabled=True):
         return match_graphical_intake(args[1], ordinary=True)
     if len(args) == 2 and args[0] == "--match-desktop-open":
         return match_graphical_intake(args[1], ordinary=True, scripts=True)
+    if len(args) == 2 and args[0] == "--match-desktop-activation":
+        return match_graphical_intake(args[1], ordinary=True, scripts=True, documents=True)
+    if len(args) == 3 and args[0] == "--run-desktop-document":
+        return run_desktop_document(args[1], args[2])
     if len(args) == 2 and args[0] == "--match-terminal-open":
         return select_terminal(args[1])
     if len(args) in (2, 3) and args[0] == "--match-terminal-descriptor":
@@ -1302,6 +1363,8 @@ def client_main(args=None, *, input_enabled=True):
                 if resolved != intake_document or metadata.st_size > DOCUMENT_LIMIT:
                     raise ValueError("Invalid protected intake document selection")
                 document_selection = file_identity(metadata)
+                if expected_document is not None and document_selection != expected_document:
+                    raise ValueError("The desktop document changed before launch")
         with ExitStack() as stack:
             operand = None
             if options.operand_field and intake_path is None:
@@ -1372,6 +1435,7 @@ def client_main(args=None, *, input_enabled=True):
     except (OSError, ValueError, RuntimeError):
         print("Launch service unavailable or request refused", file=sys.stderr)
         return LAUNCH_FAILED
-    print(f"{reply['decision']} {reply['reason']} {reply['event_id']}",
-          file=sys.stderr if options.interactive or reply["decision"] == "blocked" else sys.stdout)
+    if report_success or reply["decision"] == "blocked":
+        print(f"{reply['decision']} {reply['reason']} {reply['event_id']}",
+              file=sys.stderr if options.interactive or reply["decision"] == "blocked" else sys.stdout)
     return reply["exit_code"]

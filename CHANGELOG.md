@@ -2,6 +2,7 @@
 
 ## 0.6.0 preview
 
+- Open protected documents in approved viewers from Nautilus on Debian 13.
 - Let enrolled Debian users read selected protected intake text and PDF documents through approved contained viewers.
 - Contain explicit managed Python script filenames passed to Debian Python 3.13 from an enrolled Bash terminal.
 - Check Bash startup files before loading them in the optional Debian shell and refuse executable expansion of startup filenames.
