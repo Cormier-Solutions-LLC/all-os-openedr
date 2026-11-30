@@ -2,6 +2,7 @@
 
 ## 0.6.0 preview
 
+- Render a Debian AppArmor policy that blocks stock Bash, Dash, and Python script reads from enrolled workspaces.
 - Contain unknown applications opened from enrolled Debian home workspaces in Nautilus and All OS OpenEDR Bash.
 - Allow bounded reading sessions in approved Debian graphical viewers and dismiss Nautilus's opening dialog when containment starts.
 - Open protected documents in approved viewers from Nautilus on Debian 13.

@@ -637,7 +637,22 @@ sudo all-os-openedr-enroll-intake workspace alex /home/alex/Applications/unpacke
 
 Open a regular ELF or executable shebang script in Nautilus, or run it from the enrolled shell. The broker checks the enrolled account, the directory and file descriptors, and the selected file identity before sealing the bytes and applying the local verdict. Ordinary documents keep their registered handlers. Symlinks, indirect desktop launchers, and nested mounts are refused in these directories. Add `--allow-python` when enabling the account's isolated Python runtime.
 
-Run the same workspace command with `--remove` to remove that directory from routing. The directory contents, other grants, and native IMA protection stay in place. Stock interpreters can still read scripts from ordinary workspaces. Use the read-protected intake where that access must be denied. [Debian path resolution](https://manpages.debian.org/trixie/manpages-dev/openat2.2.en.html)
+Run the same workspace command with `--remove` to remove that directory from routing. The directory contents, other grants, and native IMA protection stay in place. Use the stock interpreter policy below to deny script reads by Debian's Bash, Dash, and Python in those workspaces. The read-protected intake applies kernel read protection to ordinary users. [Debian path resolution](https://manpages.debian.org/trixie/manpages-dev/openat2.2.en.html)
+
+#### Deny stock interpreter reads in enrolled workspaces
+
+On Debian 13 amd64 with AppArmor enabled, render a profile from the active workspace enrollment. Check for site profiles that already attach to Debian Bash, Dash, or Python 3.13 before installing it. The profile uses a path rule for each enrolled workspace. Stock interpreters refuse script files in those folders before reading the script, including scripts with an arbitrary extension. Ordinary documents remain readable by programs outside the stock interpreter profile. Run scripts in those folders through All OS OpenEDR Bash or Nautilus to use the local catalog and containment. Approved stock interpreter workflows outside the selected folders retain their existing file access.
+
+```sh
+profile=$(mktemp)
+sudo all-os-openedr-enroll-intake workspace-apparmor-profile > "$profile"
+sudo apparmor_parser -Q -K "$profile"
+sudo apparmor_parser -a -K "$profile"
+sudo install -o root -g root -m 0644 "$profile" /etc/apparmor.d/all-os-openedr-workspace
+rm -- "$profile"
+```
+
+After loading, start new interpreter processes and check the denials with harmless files. Rebuild and validate the profile when the workspace enrollment changes, then replace it in the kernel with `apparmor_parser -r -K` and update the persistent copy. Roll back by unloading the installed file with `sudo apparmor_parser -R -K /etc/apparmor.d/all-os-openedr-workspace` and removing that file from `/etc/apparmor.d`. The AppArmor rules apply to the selected paths and stock binaries. They do not classify ordinary file data by digest or cover different interpreter binaries, existing unconfined processes, command strings, or input read from elsewhere. [Debian AppArmor policy syntax](https://manpages.debian.org/trixie/apparmor/apparmor.d.5.en.html) · [Debian profile loader](https://manpages.debian.org/trixie/apparmor/apparmor_parser.8.en.html)
 
 #### Contain direct Bash launches
 

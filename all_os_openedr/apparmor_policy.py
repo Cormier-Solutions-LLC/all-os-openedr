@@ -8,6 +8,14 @@ from functools import partial
 from pathlib import Path
 
 
+WORKSPACE_LAUNCHERS = (
+    ("all-os-openedr-workspace-client", "/usr/bin/all-os-openedr-run", "enforce"),
+    ("all-os-openedr-workspace-desktop", "/usr/lib/all-os-openedr/all-os-openedr-desktop-download", "enforce"),
+    ("all-os-openedr-workspace-broker", "/usr/lib/all-os-openedr/all-os-openedr-launch-broker",
+     "enforce,attach_disconnected"),
+)
+
+
 def profile_name(value):
     if not re.fullmatch(r"[a-z0-9][a-z0-9-]{0,47}", value):
         raise argparse.ArgumentTypeError("Use 1 to 48 lowercase letters, digits or hyphens")
@@ -79,6 +87,30 @@ def render_profile(name, executables, libraries, reads, writes, protected_trees=
         lines.append(f'  "{path}/" r,')
         lines.append(f'  "{path}/*" rw,')
     lines.append("}")
+    return "\n".join(lines)
+
+
+def render_workspace_interpreters(folders):
+    lines = [
+        "abi <abi/4.0>,",
+        "",
+        "profile all-os-openedr-workspace-stock /{usr/,}bin/{bash,dash,python3.13} flags=(enforce) {",
+        "  allow all,",
+    ]
+    for folder in sorted(set(folders)):
+        # The folder goes into a quoted AppArmor glob. Keep expansion characters out.
+        if not re.fullmatch(r"/[A-Za-z0-9_./ +%-]+", folder):
+            raise ValueError(f"Use a literal AppArmor workspace path: {folder}")
+        lines.append(f'  audit deny "{folder}/**" r,')
+    lines.append("}")
+    for name, path, flags in WORKSPACE_LAUNCHERS:
+        lines.extend((
+            "",
+            f"profile {name} {path} flags=({flags}) {{",
+            "  allow all,",
+            "  /{usr/,}bin/{sh,dash,python3,python3.13} ix,",
+            "}",
+        ))
     return "\n".join(lines)
 
 

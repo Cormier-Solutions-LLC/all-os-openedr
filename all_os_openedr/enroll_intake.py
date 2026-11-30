@@ -14,7 +14,7 @@ import tempfile
 from pathlib import Path
 
 from . import executable_policy
-from .apparmor_policy import trusted_file
+from .apparmor_policy import WORKSPACE_LAUNCHERS, render_workspace_interpreters, trusted_file
 from .containment import python_runtime_bindings, runtime_library_bindings
 from .download_intake import file_identity, intake_mount_flags
 from .endpoint_health import broker_health, intake_health
@@ -531,6 +531,36 @@ def use_signed_catalog():
                       "revision": signed["revision"], "sha256": digest}))
 
 
+def workspace_apparmor_profile():
+    _, policy = stored_policy()
+    _, volume, _, _, downloads = parse_policy(policy)
+    workspaces = policy.get("download_workspace_folders", {})
+    if not workspaces or set(map(int, workspaces)) & set(downloads.get("pending_uids", ())):
+        raise ValueError("Activate a managed workspace before rendering the stock interpreter policy")
+    uids = sorted(map(int, downloads["intakes"]))
+    accounts = accounts_for_uids(uids)
+    broker, _ = broker_ids(accounts)
+    published_file(BOOT_POLICY, 0o600)
+    require_contents(BOOT_POLICY, boot_contents(volume, broker, uids))
+    for _, path, _ in WORKSPACE_LAUNCHERS:
+        trusted_file(Path(path))
+    folders = []
+    for account in accounts:
+        selected = workspaces.get(str(account.pw_uid), ())
+        if not selected:
+            continue
+        if check_native(account, broker)["status"] != "ready":
+            raise ValueError(f"Native protection for {account.pw_name} must be active")
+        home = Path(account.pw_dir).resolve(strict=True)
+        for folder in selected:
+            path = Path(folder)
+            if (not path.is_relative_to(home) or path == home or path.resolve(strict=True) != path
+                    or not path.is_dir() or path.stat().st_uid != account.pw_uid):
+                raise ValueError(f"Workspace ownership or path changed: {folder}")
+            folders.append(folder)
+    print(render_workspace_interpreters(folders))
+
+
 def download_files(account, *, document, export):
     contents, policy = stored_policy()
     filesystem, _, catalog, applications, downloads = parse_policy(policy)
@@ -595,6 +625,7 @@ def main():
     commands.add_parser("activate", help="Verify the booted kernel policy and start the launch sockets").add_argument("user")
     commands.add_parser("withdraw", help="Revoke new launches for one account and retain its intake").add_argument("user")
     commands.add_parser("use-signed-catalog", help="Use the applied signed executable policy for managed containment")
+    commands.add_parser("workspace-apparmor-profile", help="Render stock interpreter protection for enrolled workspaces")
     files = commands.add_parser("download-files", help="Set or clear the selected account's download file grants")
     files.add_argument("user")
     for option in DOWNLOAD_FILE_OPTIONS:
@@ -625,6 +656,9 @@ def main():
             fcntl.flock(lock.fileno(), fcntl.LOCK_EX | fcntl.LOCK_NB)
             if args.command == "use-signed-catalog":
                 use_signed_catalog()
+                return 0
+            if args.command == "workspace-apparmor-profile":
+                workspace_apparmor_profile()
                 return 0
             account = enrolled_account(args.user)
             if args.command == "stage":
