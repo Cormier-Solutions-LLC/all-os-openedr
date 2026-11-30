@@ -748,6 +748,7 @@ def ssh_login_policy(account, connection, config, *, separate_sftp=False):
         raise ValueError("Limit OpenSSH AcceptEnv to Debian's default entries and TERM")
     if separate_sftp and (any(line.startswith("subsystem ") for line in effective)
                           or any(line.split()[:2] == ["forcecommand", "internal-sftp"] for line in effective)):
+        # With no subsystem request, OpenSSH treats a key-forced internal-sftp as a session error.
         raise ValueError("Remove subsystems and internal-sftp forced commands from the managed shell listener")
     status = "ssh_shell_listener_checked" if separate_sftp else "ssh_user_rc_disabled"
     print(json.dumps({"status": status, "user": username}))
@@ -771,7 +772,8 @@ def ssh_sftp_policy(account, bind, port, *, prepare=False, config=None):
     if "%" in bind or not 1 <= port <= 65535:
         raise ValueError("Use a literal listener address and TCP port between 1 and 65535")
     root = verify_sftp_volume()
-    jail = root / str(account.pw_uid)
+    identity = f"{account.pw_uid}-{account.pw_name}"
+    jail = root / identity
     transfer = jail / "transfer"
     if not prepare and not transfer.is_dir():
         raise ValueError("Prepare the account's transfer directory before rendering or checking its configuration")
@@ -779,15 +781,15 @@ def ssh_sftp_policy(account, bind, port, *, prepare=False, config=None):
     directory(transfer, account.pw_uid, account.pw_gid, 0o700)
     if set(jail.iterdir()) != {transfer}:
         raise ValueError("Keep only the approved transfer directory inside the SFTP jail")
-    keys = SFTP_KEYS / str(account.pw_uid)
+    keys = SFTP_KEYS / identity
     trusted_file(keys.resolve(strict=True))
     published_file(keys, 0o644)
     contents = (
-        f"Port {port}\nListenAddress {address}\nPidFile /run/all-os-openedr-sftp-{account.pw_uid}.pid\n"
-        f"AllowUsers {account.pw_name}\nAuthorizedKeysFile {SFTP_KEYS}/%U\nAuthenticationMethods publickey\n"
+        f"Port {port}\nListenAddress {address}\nPidFile /run/all-os-openedr-sftp-{identity}.pid\n"
+        f"AllowUsers {account.pw_name}\nAuthorizedKeysFile {keys}\nAuthenticationMethods publickey\n"
         "PasswordAuthentication no\nKbdInteractiveAuthentication no\nPermitRootLogin no\nUsePAM yes\n"
         "PermitUserEnvironment no\nPermitUserRC no\nPermitTTY no\nDisableForwarding yes\nLogLevel VERBOSE\n"
-        f"ChrootDirectory {root}/%U\nSubsystem sftp internal-sftp\n"
+        f"ChrootDirectory {jail}\nSubsystem sftp internal-sftp\n"
         "ForceCommand internal-sftp -d /transfer -u 0077\n"
     )
     if config is None:

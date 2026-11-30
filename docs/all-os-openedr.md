@@ -737,7 +737,7 @@ Use a dedicated SFTP listener for accounts that need file transfer and the manag
 ```sh
 uid=$(id -u alex)
 sudo install -d -o root -g root -m 0755 /etc/ssh/all-os-openedr-sftp.keys
-sudo install -o root -g root -m 0644 transfer-key.pub "/etc/ssh/all-os-openedr-sftp.keys/$uid"
+sudo install -o root -g root -m 0644 transfer-key.pub "/etc/ssh/all-os-openedr-sftp.keys/$uid-alex"
 cfg=$(mktemp)
 sudo all-os-openedr-enroll-intake ssh-sftp-policy alex --bind 127.0.0.1 --port 2222 --prepare > "$cfg" &&
     sudo install -o root -g root -m 0600 "$cfg" /etc/ssh/all-os-openedr-sftp.conf
@@ -748,7 +748,7 @@ sudo all-os-openedr-enroll-intake ssh-sftp-policy alex --bind 127.0.0.1 --port 2
 
 Before enabling the transfer listener, remove all `Subsystem` declarations and any `internal-sftp` forced commands from the listener used by the enrolled account for normal SSH. OpenSSH permits forced commands from keys as well as daemon configuration, so an external subsystem declaration can still open an in-process SFTP session. Run `ssh-login-policy --check` with `--separate-sftp` against the shell listener for each intended connection. Other users who need an existing subsystem can use a separate listener where the enrolled account is denied access. [OpenSSH forced command dispatch](https://raw.githubusercontent.com/openssh/openssh-portable/V_10_0_P1/session.c)
 
-Start the dedicated configuration with `/usr/sbin/sshd -D -e -f /etc/ssh/all-os-openedr-sftp.conf` in the site's service manager. Have the service require the transfer mount and recheck the installed configuration before start. Connect with `sftp -P 2222 alex@127.0.0.1` using the provisioned key. Verify an upload and download, a refused write outside `/transfer`, and a fresh normal SSH login. OpenSSH records authentication and session details in its local service log. The generated listener leaves transaction diagnostics to the SFTP client. To roll back, stop the dedicated listener, restore the previous validated shell-listener configuration if desired, and retain the transfer data and keys until the operator decides how to handle them. Retire both the old key and transfer data before reusing a numeric UID for a different account.
+Start the dedicated configuration with `/usr/sbin/sshd -D -e -f /etc/ssh/all-os-openedr-sftp.conf` in the site's service manager. Have the service require the transfer mount and recheck the installed configuration before start. Connect with `sftp -P 2222 alex@127.0.0.1` using the provisioned key. Verify an upload and download, a refused write outside `/transfer`, and a fresh normal SSH login. OpenSSH records authentication and session details in its local service log. The generated listener leaves transaction diagnostics to the SFTP client. To roll back, stop the dedicated listener, restore the previous validated shell-listener configuration if desired, and retain the transfer data and keys until the operator decides how to handle them. The jail and key paths include the UID and username. Reprovision these paths after an account rename, and retire them before reusing both identifiers.
 
 Restore the saved shell before withdrawing the account or removing the Bash package. The restore record follows the local UID across username, home, and group changes, and restoration works with the local broker down. The package refuses removal while a local account still uses its registered executable.
 
