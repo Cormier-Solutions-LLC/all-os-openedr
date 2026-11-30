@@ -107,7 +107,7 @@ License: LGPL-2.0-or-later
      }
  }
  
-@@ -1557,7 +1584,234 @@
+@@ -1557,7 +1584,237 @@
      }
      else
      {
@@ -259,9 +259,12 @@ License: LGPL-2.0-or-later
 +    ActivateParameters *parameters = launch->parameters;
 +    g_autoptr (GBytes) marker = g_input_stream_read_bytes_finish (G_INPUT_STREAM (source), result, NULL);
 +
-+    if (marker != NULL && g_bytes_get_size (marker) == 1 &&
-+        *(const char *) g_bytes_get_data (marker, NULL) == 'R' &&
-+        !g_cancellable_is_cancelled (parameters->cancellable) && parameters->timed_wait_active)
++    if (g_cancellable_is_cancelled (parameters->cancellable))
++    {
++        g_subprocess_force_exit (launch->launcher);
++    }
++    else if (marker != NULL && g_bytes_get_size (marker) == 1 &&
++             *(const char *) g_bytes_get_data (marker, NULL) == 'R' && parameters->timed_wait_active)
 +    {
 +        eel_timed_wait_stop (cancel_activate_callback, parameters);
 +        parameters->timed_wait_active = FALSE;
@@ -343,7 +346,7 @@ License: LGPL-2.0-or-later
      }
  }
  
-@@ -1588,6 +1842,12 @@
+@@ -1588,6 +1845,12 @@
              continue;
          }
  
@@ -356,7 +359,7 @@ License: LGPL-2.0-or-later
          action = get_activation_action (file);
  
          switch (action)
-@@ -1692,6 +1952,15 @@
+@@ -1692,6 +1955,15 @@
          g_chdir (parameters->activation_directory);
      }
  
@@ -372,7 +375,7 @@ License: LGPL-2.0-or-later
      display = gtk_widget_get_display (GTK_WIDGET (parameters->parent_window));
      for (l = g_queue_peek_head_link (parameters->launch_files); l != NULL; l = l->next)
      {
-@@ -1823,7 +2092,7 @@
+@@ -1823,7 +2095,7 @@
          }
      }
  
@@ -381,7 +384,7 @@ License: LGPL-2.0-or-later
  }
  
  static void
-@@ -1904,7 +2173,7 @@
+@@ -1904,7 +2176,7 @@
  
      if (parameters->locations == NULL)
      {
@@ -390,7 +393,7 @@ License: LGPL-2.0-or-later
          return;
      }
  
-@@ -1928,6 +2197,237 @@
+@@ -1928,6 +2200,237 @@
  }
  
  
@@ -628,7 +631,7 @@ License: LGPL-2.0-or-later
  static void
  activate_callback (GList    *files,
                     gpointer  callback_data)
-@@ -1973,6 +2473,11 @@
+@@ -1973,6 +2476,11 @@
      {
          activation_mount_not_mounted (parameters);
      }
@@ -640,7 +643,7 @@ License: LGPL-2.0-or-later
      else
      {
          activate_files (parameters);
-@@ -2026,7 +2531,7 @@
+@@ -2026,7 +2534,7 @@
  
      if (parameters->locations == NULL)
      {
@@ -649,7 +652,7 @@ License: LGPL-2.0-or-later
          return;
      }
  
-@@ -2081,7 +2586,7 @@
+@@ -2081,7 +2589,7 @@
  
      if (parameters->locations == NULL)
      {
@@ -658,7 +661,7 @@ License: LGPL-2.0-or-later
          return;
      }
  
-@@ -2153,7 +2658,7 @@
+@@ -2153,7 +2661,7 @@
  
          if (error->code == G_IO_ERROR_CANCELLED)
          {
@@ -667,7 +670,7 @@ License: LGPL-2.0-or-later
              return;
          }
      }
-@@ -2244,7 +2749,7 @@
+@@ -2244,7 +2752,7 @@
  
          if (error->code == G_IO_ERROR_CANCELLED)
          {
@@ -676,7 +679,7 @@ License: LGPL-2.0-or-later
              return;
          }
      }
-@@ -2312,6 +2817,7 @@
+@@ -2312,6 +2820,7 @@
      nautilus_file_list_debug (files);
  
      parameters = g_new0 (ActivateParameters, 1);
