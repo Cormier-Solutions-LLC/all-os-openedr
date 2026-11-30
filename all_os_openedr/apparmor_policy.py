@@ -96,7 +96,11 @@ def render_workspace_interpreters(folders):
         "",
         "profile all-os-openedr-workspace-stock /{usr/,}bin/{bash,dash,python3.13} flags=(enforce) {",
         "  allow all,",
+        "  /** pux,",
     ]
+    # A profiled parent must enter the same package launcher profile as an unconfined parent.
+    for name, path, _ in WORKSPACE_LAUNCHERS:
+        lines.append(f"  priority=10 {path} Px -> {name},")
     for folder in sorted(set(folders)):
         # The folder goes into a quoted AppArmor glob. Keep expansion characters out.
         if not re.fullmatch(r"/[A-Za-z0-9_./ +%-]+", folder):
