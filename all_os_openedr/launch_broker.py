@@ -576,6 +576,9 @@ def terminal_route(path, resolved, *, descriptor=False, activation_path=None):
 
 def select_terminal(path, *, descriptor=False, activation_path=None):
     try:
+        path = str(Path(path).absolute())
+        if activation_path is not None:
+            activation_path = str(Path(activation_path).absolute())
         with open_terminal_selection(activation_path or path) as (resolved, _, descriptor_fd, metadata):
             route = terminal_route(path, resolved, descriptor=descriptor, activation_path=activation_path)
             if route in TERMINAL_FILE_ROUTES:
@@ -590,6 +593,7 @@ def select_terminal(path, *, descriptor=False, activation_path=None):
 
 def run_terminal_native(identity, path):
     try:
+        path = str(Path(path).absolute())
         with open_terminal_selection(path) as (resolved, directory, descriptor, metadata):
             route = terminal_route(path, resolved)
             if (identity != file_identity(metadata) or route not in TERMINAL_NATIVE_ROUTES

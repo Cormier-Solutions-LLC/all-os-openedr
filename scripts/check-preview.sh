@@ -1248,7 +1248,8 @@ from all_os_openedr.download_intake import file_identity, relative_intake_path
 from all_os_openedr.launch_broker import (
     DESKTOP_DESCRIPTOR_REFUSED, INTAKE_NOT_ENROLLED, INTAKE_SOCKET_PATH, LAUNCH_FAILED,
     ORDINARY_DESKTOP_SCRIPT, ORDINARY_GRAPHICAL_DOWNLOAD, TERMINAL_UNENROLLED,
-    client_main, graphical_intake_directory, match_graphical_intake, read_graphical_download, terminal_scope_excludes,
+    client_main, graphical_intake_directory, match_graphical_intake, read_graphical_download, run_terminal_native,
+    terminal_scope_excludes,
 )
 from tempfile import TemporaryDirectory
 with patch("all_os_openedr.launch_broker.read_policy", return_value=parse_policy({
@@ -1410,6 +1411,22 @@ with TemporaryDirectory() as directory:
             pass
         else:
             raise AssertionError("Accepted terminal enrollment data from a different launch policy")
+with TemporaryDirectory() as directory:
+    script = Path(directory) / "scripts" / "local.sh"
+    script.parent.mkdir()
+    script.write_text("#!/bin/sh\nexit 0\n")
+    with patch("all_os_openedr.launch_broker.os.getcwd", return_value=directory), \
+            patch("all_os_openedr.launch_broker.os.fchdir") as set_directory, \
+            patch("all_os_openedr.launch_broker.terminal_route", return_value=TERMINAL_UNENROLLED), \
+            patch("all_os_openedr.launch_broker.os.execve", side_effect=SystemExit) as run_native:
+        try:
+            run_terminal_native(file_identity(script.stat()), "scripts/local.sh")
+        except SystemExit:
+            pass
+        else:
+            raise AssertionError("Native execution did not preserve the checked relative selection")
+        set_directory.assert_called_once()
+        run_native.assert_called_once_with(str(script), [str(script)], os.environ)
 with patch.object(sys, "argv", ["all-os-openedr-run", "--intake-only", "--download", "/srv/Download file"]), \
         patch("all_os_openedr.launch_broker.read_local_file") as source, \
         patch("all_os_openedr.launch_broker.socket.socket") as client, \
