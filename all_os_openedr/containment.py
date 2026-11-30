@@ -308,10 +308,18 @@ def sandbox(snapshot, arguments, timeout, script, on_created, *, streams=None, d
             runtime += (("/usr/bin/dash", "/bin/dash"),)
             shell_setup = ["--setenv", "PATH", "/bin", "--symlink", "dash", "/bin/sh"]
             startup = []
-            if shell == "bash":
+            command_source = options == ("command",)
+            if shell == "bash" or command_source:
                 runtime += BASH_AMD64
                 startup = ["--noprofile", "--norc"]
-            entrypoint = [f"/bin/{shell}", *startup, *options, "--", PROGRAM]
+            if command_source:
+                # Read the sealed bytes inside the sandbox, preserving trailing newlines and stdin.
+                bootstrap = (f'exec 3<{PROGRAM} || exit {LAUNCH_FAILED}; '
+                             'IFS= read -r -d "" source <&3 || :; exec 3<&-; '
+                             'shell=$1; shift; exec "$shell" -c -- "$source" "$@"')
+                entrypoint = ["/bin/bash", *startup, "-c", bootstrap, "openedr-shell", f"/bin/{shell}"]
+            else:
+                entrypoint = [f"/bin/{shell}", *startup, *options, "--", PROGRAM]
         for source, destination in runtime:
             path = Path(source)
             trusted_file(path)
@@ -445,7 +453,7 @@ def contain_snapshot(snapshot, options, event, report, *, delegated, streams=Non
             if operand is None:
                 script = script_runtime(snapshot)
             else:
-                script = (operand, getattr(options, "python_input", ()))
+                script = (operand, getattr(options, "script_input", ()))
         if script is None:
             report(event, "blocked", "unsupported_interpreter")
             return LAUNCH_FAILED
@@ -501,7 +509,7 @@ def launch_download(snapshot, options, event, *, reporter, streams=None, documen
     event.update(evidence)
     if getattr(options, "script_operand", None):
         # The broker has already checked the sealed module archive and its entry point.
-        module_archive = getattr(options, "python_input", ())[:1] == ("module",)
+        module_archive = getattr(options, "script_input", ())[:1] == ("module",)
         if not module_archive and (evidence.get("openedr_executable_format") == "elf" or b"\0" in os.pread(fd, 80, 0)):
             reporter(event, "blocked", "unsupported_program")
             return LAUNCH_FAILED

@@ -1797,6 +1797,10 @@ for request in ({"download": "path"}, {"download": True, "application": "fixture
                 {"download": True, "interactive": True, "python_module": "fixture"},
                 {"download": True, "interactive": True, "split_output": True, "python_module": "fixture", "python_repl": "-"},
                 {"download": True, "interactive": True, "split_output": True, "python_module": "../fixture"},
+                {"download": True, "interactive": True, "split_output": True, "shell_command": "zsh", "arguments": ["test"]},
+                {"download": True, "interactive": True, "split_output": True, "shell_command": "dash"},
+                {"download": True, "interactive": True, "split_output": True, "shell_command": "bash",
+                 "python_command": True, "arguments": ["test"]},
                 {"download": True, "interactive": True, "split_output": True, "terminal_selection": "a" * 64},
                 {"application": "fixture", "graphical": False}, {"application": "fixture", "graphical": "bad:1"},
                 {"download": True, "export": "host-file"}, {"download": True, "path": "/host/file"},
@@ -1834,7 +1838,7 @@ with TemporaryDirectory() as temporary:
                 patch("all_os_openedr.containment.load_launch_catalog", return_value={}), \
                 patch("all_os_openedr.containment.contain_snapshot", return_value=17) as contain:
             verify_workspace_module(snapshot, "workspace_fixture")
-            options = SimpleNamespace(catalog=None, script_operand="python3.13", python_input=("module", "workspace_fixture"))
+            options = SimpleNamespace(catalog=None, script_operand="python3.13", script_input=("module", "workspace_fixture"))
             event = {}
             assert launch_download(snapshot, options, event, reporter=lambda *_: None) == 17
             assert event["openedr_executable_format"] == "script"
@@ -2294,8 +2298,9 @@ bash_python_command_version=$(sh packaging/debian/bash-containment/build-local.s
 bash_python_stdin_version=$(sh packaging/debian/bash-containment/build-local.sh --python-stdin-version)
 bash_python_console_version=$(sh packaging/debian/bash-containment/build-local.sh --python-console-version)
 bash_python_module_version=$(sh packaging/debian/bash-containment/build-local.sh --python-module-version)
+bash_shell_command_version=$(sh packaging/debian/bash-containment/build-local.sh --shell-command-version)
 test "$(dpkg-deb --field "$package" Provides)" = \
-    "all-os-openedr-graphical-intake-selector (= $selector_version), all-os-openedr-shell-selector (= $bash_selector_version), all-os-openedr-shell-operands (= $bash_operand_version), all-os-openedr-shell-source-policy (= $bash_source_policy_version), all-os-openedr-shell-startup-policy (= $bash_startup_policy_version), all-os-openedr-shell-python-operand (= $bash_python_operand_version), all-os-openedr-shell-python-command (= $bash_python_command_version), all-os-openedr-shell-python-stdin (= $bash_python_stdin_version), all-os-openedr-shell-python-console (= $bash_python_console_version), all-os-openedr-shell-python-module (= $bash_python_module_version)"
+    "all-os-openedr-graphical-intake-selector (= $selector_version), all-os-openedr-shell-selector (= $bash_selector_version), all-os-openedr-shell-operands (= $bash_operand_version), all-os-openedr-shell-source-policy (= $bash_source_policy_version), all-os-openedr-shell-startup-policy (= $bash_startup_policy_version), all-os-openedr-shell-python-operand (= $bash_python_operand_version), all-os-openedr-shell-python-command (= $bash_python_command_version), all-os-openedr-shell-python-stdin (= $bash_python_stdin_version), all-os-openedr-shell-python-console (= $bash_python_console_version), all-os-openedr-shell-python-module (= $bash_python_module_version), all-os-openedr-shell-command (= $bash_shell_command_version)"
 previous=
 for version in 0.1.0-nightly.20260101.gffffffffffff 0.1.0-nightly.20260101.r.9.gffffffffffff \
     0.1.0-nightly.20260101.r.10.g000000000000 0.1.0; do
