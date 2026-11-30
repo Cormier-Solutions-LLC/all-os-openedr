@@ -2033,7 +2033,8 @@ from all_os_openedr import desktop_script
 from all_os_openedr.containment import IMMUTABLE_SEALS
 from all_os_openedr.download_intake import file_identity
 from all_os_openedr.launch_broker import (
-    OUTPUT_LIMIT, OutputPipeClosed, exchange_pipes, forward_input, receive_bash_operand, receive_pipes, send_descriptor,
+    OUTPUT_LIMIT, OutputPipeClosed, exchange_pipes, forward_input, open_graphical_download, receive_bash_operand,
+    receive_pipes, send_descriptors,
 )
 
 input_read, input_write = os.pipe()
@@ -2044,23 +2045,31 @@ with patch("all_os_openedr.launch_broker.os.read", side_effect=(b"unread input",
 with TemporaryDirectory() as directory:
     path = Path(directory) / "script"
     path.write_bytes(b"exit 0\n")
-    with path.open("rb") as operand:
+    with open_graphical_download(directory, b"script") as (folder_fd, operand):
         identity = file_identity(os.fstat(operand.fileno()))
         sender, receiver = socket.socketpair()
         with sender, receiver:
-            send_descriptor(sender, b"B", operand.fileno())
+            send_descriptors(sender, b"B", folder_fd, operand.fileno())
             with receive_bash_operand(receiver, folder=directory, uid=os.getuid(), identity=identity) as snapshot:
                 assert snapshot.read() == b"exit 0\n"
                 assert fcntl.fcntl(snapshot, fcntl.F_GET_SEALS) & IMMUTABLE_SEALS == IMMUTABLE_SEALS
         for folder, expected in ((directory, "0" * 64), (f"{directory}/elsewhere", identity)):
             sender, receiver = socket.socketpair()
             with sender, receiver:
-                send_descriptor(sender, b"B", operand.fileno())
+                send_descriptors(sender, b"B", folder_fd, operand.fileno())
                 try:
                     with receive_bash_operand(receiver, folder=folder, uid=os.getuid(), identity=expected):
                         raise AssertionError("Accepted an out-of-scope Bash operand")
                 except ValueError:
                     pass
+        sender, receiver = socket.socketpair()
+        with sender, receiver, patch("all_os_openedr.launch_broker.fd_field", side_effect=("3", "4")):
+            send_descriptors(sender, b"B", folder_fd, operand.fileno())
+            try:
+                with receive_bash_operand(receiver, folder=directory, uid=os.getuid(), identity=identity):
+                    raise AssertionError("Accepted a Bash operand from a different mount")
+            except ValueError as error:
+                assert "mount" in str(error)
 
 def client(args, *, input_enabled):
     assert args == ["--interactive", "--ordinary-script", "--download", "fixture"]

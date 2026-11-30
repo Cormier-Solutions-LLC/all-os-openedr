@@ -35,6 +35,7 @@ from .download_intake import (
     clear_ambient, file_identity, intake_snapshot, open_beneath, open_terminal_selection, relative_intake_path,
 )
 from .executable import MAX_EXECUTABLE_SIZE, POLICY_TARGET, file_version, read_catalog
+from .file_provenance import fd_field
 from .ima_policy import select_filesystem
 from .ima_probe import check_ima
 from .nested_display import connect_host_display, validate_host_display
@@ -209,10 +210,10 @@ def receive_descriptors(connection, tag, count):
             os.close(fd)
 
 
-def send_descriptor(connection, tag, fd):
+def send_descriptors(connection, tag, *fds):
     connection.settimeout(3)
-    if connection.sendmsg([tag], [(socket.SOL_SOCKET, socket.SCM_RIGHTS, array.array("i", (fd,)))]) != 1:
-        raise OSError("Could not send the launch descriptor")
+    if connection.sendmsg([tag], [(socket.SOL_SOCKET, socket.SCM_RIGHTS, array.array("i", fds))]) != 1:
+        raise OSError("Could not send launch descriptors")
 
 
 @contextmanager
@@ -444,7 +445,7 @@ def open_graphical_download(folder, relative):
                 raise ValueError("The selected download must be a regular file")
             flags = os.O_RDONLY | os.O_CLOEXEC | os.O_NONBLOCK
             with os.fdopen(os.open(f"/proc/self/fd/{fd}", flags), "rb") as stream:
-                yield stream
+                yield directory, stream
         finally:
             os.close(fd)
     finally:
@@ -568,7 +569,7 @@ def match_graphical_intake(path, *, ordinary=False, scripts=False, descriptor=Fa
         if bash_operand:
             return ORDINARY_BASH_OPERAND
         try:
-            with open_graphical_download(folder, relative) as stream:
+            with open_graphical_download(folder, relative) as (_, stream):
                 route = desktop_download_route(stream.read(32), stream.fileno())
                 if route == ORDINARY_DESKTOP_SCRIPT and not scripts:
                     return INTAKE_NOT_ENROLLED
@@ -685,12 +686,12 @@ def open_account_download(path):
     if folder is None or uid in downloads.get("pending_uids", ()):
         raise ValueError("The account has no graphical downloads folder")
     relative = relative_intake_path(folder, ".", path)
-    with open_graphical_download(folder, relative) as stream:
-        yield stream
+    with open_graphical_download(folder, relative) as selection:
+        yield selection
 
 
 def read_graphical_download(path, *, route=ORDINARY_GRAPHICAL_DOWNLOAD, identity=None):
-    with open_account_download(path) as stream:
+    with open_account_download(path) as (_, stream):
         before = os.fstat(stream.fileno())
         if identity is not None and identity != file_identity(before):
             raise ValueError("The selected download changed before the terminal opened")
@@ -703,13 +704,19 @@ def read_graphical_download(path, *, route=ORDINARY_GRAPHICAL_DOWNLOAD, identity
         return data
 
 
-def bash_operand_chunks(fd, folder, uid, identity):
+def bash_operand_chunks(directory, fd, folder, uid, identity):
     before = os.fstat(fd)
     access = fcntl.fcntl(fd, fcntl.F_GETFL) & (os.O_PATH | os.O_ACCMODE)
     descriptor = f"/proc/self/fd/{fd}"
+    directory_descriptor = f"/proc/self/fd/{directory}"
     if (access != os.O_RDONLY or not stat.S_ISREG(before.st_mode) or before.st_uid != uid or before.st_nlink != 1
             or before.st_size > MAX_EXECUTABLE_SIZE or file_identity(before) != identity):
         raise ValueError("Invalid Bash operand descriptor")
+    # ProtectHome hides the caller's directory from the broker. Check the passed folder and mount directly.
+    mount = fd_field(directory, "mnt_id")
+    if (not stat.S_ISDIR(os.fstat(directory).st_mode) or os.readlink(directory_descriptor) != folder
+            or not mount or fd_field(fd, "mnt_id") != mount):
+        raise ValueError("Invalid Bash operand directory or mount")
     path = os.readlink(descriptor)
     if path.endswith(" (deleted)"):
         raise ValueError("The Bash operand file was deleted")
@@ -721,7 +728,8 @@ def bash_operand_chunks(fd, folder, uid, identity):
             raise ValueError("The Bash operand changed while being copied")
         yield chunk
         offset += len(chunk)
-    if file_identity(os.fstat(fd)) != identity or os.readlink(descriptor) != path:
+    if (file_identity(os.fstat(fd)) != identity or os.readlink(descriptor) != path
+            or os.readlink(directory_descriptor) != folder):
         raise ValueError("The Bash operand changed while being copied")
 
 
@@ -729,8 +737,8 @@ def bash_operand_chunks(fd, folder, uid, identity):
 def receive_bash_operand(connection, *, folder, uid, identity):
     if folder is None:
         raise ValueError("The account has no managed downloads folder")
-    with receive_descriptors(connection, b"B", 1) as (fd,), \
-            sealed_snapshot("openedr-bash-operand", bash_operand_chunks(fd, folder, uid, identity)) as snapshot:
+    with receive_descriptors(connection, b"B", 2) as (directory, fd), \
+            sealed_snapshot("openedr-bash-operand", bash_operand_chunks(directory, fd, folder, uid, identity)) as snapshot:
         yield snapshot
 
 
@@ -1194,8 +1202,9 @@ def client_main(args=None, *, input_enabled=True):
         with ExitStack() as stack:
             operand = None
             if options.bash_operand and intake_path is None:
-                operand = stack.enter_context(open_account_download(str(options.download.absolute())))
-                if file_identity(os.fstat(operand.fileno())) != options.terminal_selection:
+                directory, stream = stack.enter_context(open_account_download(str(options.download.absolute())))
+                operand = directory, stream.fileno()
+                if file_identity(os.fstat(stream.fileno())) != options.terminal_selection:
                     raise ValueError("The selected Bash operand changed before it could be sent")
             connection = stack.enter_context(socket.socket(socket.AF_UNIX, socket.SOCK_STREAM))
             connection.settimeout(3)
@@ -1223,7 +1232,7 @@ def client_main(args=None, *, input_enabled=True):
             reply = receive_message(connection, LAUNCH_TIMEOUT + 10)
             if (options.download is not None or len(request) > 1) and reply == IO_READY:
                 if operand is not None:
-                    send_descriptor(connection, b"B", operand.fileno())
+                    send_descriptors(connection, b"B", *operand)
                 if download is not None:
                     send_snapshot(connection, download, DOWNLOAD_TIMEOUT)
                 if document is not None:
@@ -1231,7 +1240,7 @@ def client_main(args=None, *, input_enabled=True):
                 if options.graphical:
                     try:
                         with connect_host_display() as fd:
-                            send_descriptor(connection, b"W", fd)
+                            send_descriptors(connection, b"W", fd)
                     except (OSError, ValueError):
                         print("Could not connect to the local Wayland session display", file=sys.stderr)
                         return LAUNCH_FAILED
