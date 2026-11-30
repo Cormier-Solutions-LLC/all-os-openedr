@@ -22,6 +22,7 @@ POLICY_SIGNER = re.compile(r"[a-zA-Z0-9][a-zA-Z0-9_.@-]{0,63}")
 MAX_POLICY_REVISION = (1 << 53) - 1
 SIGNED_CATALOG = Path("/etc/all-os-openedr-executable-verdicts.json")
 SIGNED_CATALOG_TARGET = SIGNED_CATALOG.with_suffix(".target")
+SIGNED_CATALOG_ENROLLMENT = Path("/etc/all-os-openedr/executable-policy.json")
 
 
 def file_version(metadata):
@@ -72,12 +73,13 @@ def read_catalog_record(path):
     return hashlib.sha256(contents).hexdigest(), parse_catalog(contents)
 
 
-def read_catalog(path, *, target=None):
+def read_catalog(path, *, target=None, allow_unscoped_policy=True):
     if path is None:
         return None, {}
     try:
         digest, catalog = read_catalog_record(path)
-        if target is not None and catalog.get("target") != target:
+        if ((target is not None and catalog.get("target") != target)
+                or (target is None and not allow_unscoped_policy and catalog["schema"] == 2)):
             return None, {}
     except (OSError, ValueError, RecursionError):
         return None, {}
@@ -166,15 +168,23 @@ class ExecutableOpen(FanotifyFilesystem):
     def refresh_catalog(self):
         if self.catalog is None:
             return
+        shared = Path(self.catalog) == SIGNED_CATALOG
         try:
-            target = read_catalog_target(SIGNED_CATALOG_TARGET) if Path(self.catalog) == SIGNED_CATALOG else None
+            target = read_catalog_target(SIGNED_CATALOG_TARGET) if shared else None
+            if shared and target is None:
+                try:
+                    SIGNED_CATALOG_ENROLLMENT.lstat()
+                except FileNotFoundError:
+                    pass  # Unenrolled endpoints may still use ordinary unsigned verdicts.
+                else:
+                    raise ValueError("catalog_target_unavailable")
             metadata = os.stat(self.catalog, follow_symlinks=False)
         except (OSError, ValueError):
             self.catalog_version, self.catalog_id, self.verdicts = None, None, {}
             return
         version = (target, metadata.st_dev, metadata.st_ino, *file_version(metadata))
         if version != self.catalog_version:
-            self.catalog_id, self.verdicts = read_catalog(self.catalog, target=target)
+            self.catalog_id, self.verdicts = read_catalog(self.catalog, target=target, allow_unscoped_policy=not shared)
             self.catalog_version = version
 
     def materialize(self, mask, pid, records):

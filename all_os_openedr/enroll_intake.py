@@ -18,7 +18,7 @@ from .apparmor_policy import trusted_file
 from .containment import python_runtime_bindings, runtime_library_bindings
 from .download_intake import intake_mount_flags
 from .endpoint_health import broker_health, intake_health
-from .executable import SIGNED_CATALOG_TARGET, read_catalog, unique_fields
+from .executable import read_catalog, unique_fields
 from .ima_policy import policy_rules, select_filesystem
 from .ima_probe import PROBE_DIR, check_native, prepare_probes, verify_probes
 from .launch_broker import MAX_POLICY, POLICY_PATH, parse_policy
@@ -469,7 +469,7 @@ def use_signed_catalog():
     digest, signed = executable_policy.current_catalog(target)
     if signed.get("schema") != 2:
         raise ValueError("Apply a signed executable policy revision for this endpoint before switching catalogs")
-    published_file(SIGNED_CATALOG_TARGET, 0o644, contents=(target + "\n").encode("ascii"))
+    executable_policy.publish_sensor_target(target)
     if previous_target is None:
         policy.update(catalog=str(executable_policy.CATALOG), catalog_target=target)
         write_launch_policy(policy, broker, group, previous=contents)
