@@ -33,7 +33,19 @@ $result" || :
     exit "$status"
 fi
 
-if [ "$#" -ne 1 ]; then
+if [ "${1-}" = --terminal ]; then
+    if [ "$#" -ne 4 ]; then
+        echo 'OpenEDR could not identify the selected terminal file.' >&2
+        exit 2
+    fi
+    case "$2" in
+        --native-selection) /usr/bin/all-os-openedr-run --run-terminal-native "$3" "$4" ;;
+        --intake-only|--ordinary-download|--ordinary-script)
+            /usr/bin/all-os-openedr-run --interactive "$2" --terminal-selection "$3" --download "$4" ;;
+        *) echo 'OpenEDR could not identify the managed launch source.' >&2; exit 2 ;;
+    esac
+    status=$?
+elif [ "$#" -ne 1 ]; then
     echo "Select one file to open in All OS OpenEDR containment." >&2
     status=2
 else

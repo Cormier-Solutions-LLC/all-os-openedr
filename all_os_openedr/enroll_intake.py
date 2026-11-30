@@ -16,16 +16,16 @@ from pathlib import Path
 from . import executable_policy
 from .apparmor_policy import trusted_file
 from .containment import python_runtime_bindings, runtime_library_bindings
-from .download_intake import intake_mount_flags
+from .download_intake import file_identity, intake_mount_flags
 from .endpoint_health import broker_health, intake_health
 from .executable import read_catalog, unique_fields
 from .ima_policy import policy_rules, select_filesystem
 from .ima_probe import PROBE_DIR, check_native, prepare_probes, verify_probes
-from .launch_broker import DOWNLOAD_FILE_OPTIONS, MAX_POLICY, POLICY_PATH, parse_policy
+from .launch_broker import DOWNLOAD_FILE_OPTIONS, INTAKE_CATALOG_PATH, MAX_POLICY, POLICY_PATH, TERMINAL_SCOPE_PATH, parse_policy
 
 
 BOOT_POLICY = Path("/etc/ima/ima-policy")
-CATALOG = Path("/etc/all-os-openedr-intake-verdicts.json")
+CATALOG = INTAKE_CATALOG_PATH
 LOG_DIR = Path("/var/log/all-os-openedr-containment")
 LOCK = Path("/run/all-os-openedr-intake-enrollment.lock")
 BROKER = "openedr-broker"
@@ -189,7 +189,23 @@ def write_launch_policy(policy, broker, group, *, previous):
         raise ValueError("The launch policy is too large")
     published_file(POLICY_PATH, 0o640, gid=broker.pw_gid, read_group=group,
                    contents=contents, replace_contents=previous)
+    publish_terminal_scope(policy)
     return contents
+
+
+def publish_terminal_scope(policy):
+    # Publish the UID list after the private policy. A crash between updates leaves a mismatch
+    # that fails closed. This scope reveals no paths, catalog contents, or operational settings.
+    uids = sorted(policy.get("download_uids", []))
+    snapshot = {"policy": file_identity(POLICY_PATH.lstat()), "uids": uids}
+    contents = (json.dumps(snapshot, separators=(",", ":")) + "\n").encode("utf-8")
+    try:
+        published_file(TERMINAL_SCOPE_PATH, 0o644)
+        previous = read_contents(TERMINAL_SCOPE_PATH, MAX_POLICY)
+    except FileNotFoundError:
+        previous = None
+    if previous != contents:
+        published_file(TERMINAL_SCOPE_PATH, 0o644, contents=contents, replace_contents=previous)
 
 
 def directory(path, uid, gid, mode):
@@ -307,6 +323,7 @@ def stage(account, mount, graphical, libraries, *, protect_native=False, additio
     if previous_uids != uids:
         published_file(POLICY_PATH, 0o640, gid=broker.pw_gid, read_group=group,
                        contents=updated, replace_contents=launch_contents)
+    publish_terminal_scope(policy)
     directories = {user.pw_name: str(root / policy["download_intakes"][str(user.pw_uid)]) for user in accounts}
     report = {"status": "staged", "directory": directories[account.pw_name], "boot_policy": str(BOOT_POLICY)}
     if additional_accounts:
@@ -351,9 +368,9 @@ def activate(account):
     activate_sockets()
     if "download_pending_uids" in policy:
         del policy["download_pending_uids"]
-        updated = (json.dumps(policy, indent=2) + "\n").encode("utf-8")
-        published_file(POLICY_PATH, 0o640, gid=broker.pw_gid, read_group=group,
-                       contents=updated, replace_contents=contents)
+        write_launch_policy(policy, broker, group, previous=contents)
+    else:
+        publish_terminal_scope(policy)
     result = {**reports[account.pw_name], "broker": "ready"}
     if len(reports) > 1:
         result["accounts"] = reports
@@ -456,12 +473,7 @@ def desktop_downloads(account, folder, *, allow_python=False):
         policy["download_python_uids"] = sorted([*grants, account.pw_uid])
     if uid not in folders or enable_python:
         folders[uid] = folder
-        parse_policy(policy)
-        updated = (json.dumps(policy, indent=2) + "\n").encode("utf-8")
-        if len(updated) > MAX_POLICY:
-            raise ValueError("Adding the directory would exceed the launch policy size limit")
-        published_file(POLICY_PATH, 0o640, gid=broker.pw_gid, read_group=group,
-                       contents=updated, replace_contents=contents)
+        write_launch_policy(policy, broker, group, previous=contents)
     print(json.dumps({"status": "ready", "desktop_downloads": folder,
                       "download_python": enable_python or account.pw_uid in grants}))
 

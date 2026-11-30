@@ -8,6 +8,7 @@ import fcntl
 import grp
 import json
 import os
+import pwd
 import re
 import select
 import socket
@@ -28,7 +29,9 @@ from .containment import (
     IMMUTABLE_SEALS, LAUNCH_FAILED, MEMFD_NOEXEC, emit, launch, launch_download, launch_event, sandbox,
     valid_runtime_libraries,
 )
-from .download_intake import clear_ambient, intake_snapshot, open_beneath, relative_intake_path
+from .download_intake import (
+    clear_ambient, file_identity, intake_snapshot, open_beneath, open_terminal_selection, relative_intake_path,
+)
 from .executable import MAX_EXECUTABLE_SIZE, POLICY_TARGET, file_version, read_catalog
 from .ima_policy import select_filesystem
 from .ima_probe import check_ima
@@ -39,8 +42,11 @@ from .sandbox_audit import start_audit_session
 SOCKET_PATH = "/run/all-os-openedr-launch.sock"
 INTAKE_SOCKET_PATH = "/run/all-os-openedr-intake.sock"
 POLICY_PATH = Path("/etc/all-os-openedr-launch.json")
+INTAKE_CATALOG_PATH = Path("/etc/all-os-openedr-intake-verdicts.json")
+TERMINAL_SCOPE_PATH = Path("/etc/all-os-openedr-terminal-uids.json")
 EXPORT_DIRECTORY = "/run/all-os-openedr-export"
 APPLICATION = re.compile(r"[a-z][a-z0-9-]{0,63}")
+FILE_IDENTITY = re.compile(r"[0-9a-f]{64}")
 MAX_MESSAGE = 4096
 MAX_POLICY = 65536
 MAX_ARGUMENTS = 16
@@ -54,6 +60,9 @@ INTAKE_NOT_ENROLLED = 3
 ORDINARY_GRAPHICAL_DOWNLOAD = 4
 ORDINARY_DESKTOP_SCRIPT = 5
 DESKTOP_DESCRIPTOR_REFUSED = 6
+TERMINAL_UNENROLLED = 7
+TERMINAL_NATIVE_ROUTES = {INTAKE_NOT_ENROLLED, TERMINAL_UNENROLLED}
+TERMINAL_FILE_ROUTES = {0, ORDINARY_GRAPHICAL_DOWNLOAD, ORDINARY_DESKTOP_SCRIPT, *TERMINAL_NATIVE_ROUTES}
 PEER = struct.Struct("=iII")
 IO_READY = {"ready_for_io": True}
 IO_OPTIONS = ("interactive", "document", "export", "graphical")
@@ -444,26 +453,82 @@ def desktop_download_route(header, fd):
     return INTAKE_NOT_ENROLLED
 
 
-def match_graphical_intake(path, *, ordinary=False, scripts=False, descriptor=False, activation_path=None):
+def enrollment_artifacts_exist(paths):
+    for path in paths:
+        try:
+            path.lstat()
+        except FileNotFoundError:
+            continue
+        return True
+    return False
+
+
+def terminal_scope_excludes(uid):
+    trusted_file(TERMINAL_SCOPE_PATH)
+    before = POLICY_PATH.lstat()
+    flags = os.O_RDONLY | os.O_NOFOLLOW | os.O_NONBLOCK | os.O_CLOEXEC
+    with os.fdopen(os.open(TERMINAL_SCOPE_PATH, flags), "rb") as stream:
+        info = os.fstat(stream.fileno())
+        if not stat.S_ISREG(info.st_mode) or info.st_uid != 0 or info.st_mode & 0o022:
+            raise ValueError("Invalid terminal scope ownership")
+        contents = stream.read(MAX_POLICY + 1)
+    if len(contents) > MAX_POLICY:
+        raise ValueError("The terminal scope is too large")
+    data = json.loads(contents)
+    if (not isinstance(data, dict) or data.keys() != {"policy", "uids"}
+            or data["policy"] != file_identity(before) or not valid_uids(data["uids"])
+            or data["policy"] != file_identity(POLICY_PATH.lstat())):
+        raise ValueError("The terminal scope does not match the local launch policy")
+    return uid not in data["uids"]
+
+
+def terminal_nonmember(uid, group):
+    account = pwd.getpwuid(uid)
+    return account.pw_gid != group.gr_gid and account.pw_name not in group.gr_mem
+
+
+def match_graphical_intake(path, *, ordinary=False, scripts=False, descriptor=False, activation_path=None, terminal=False):
     try:
-        launch_group = grp.getgrnam("openedr-launch").gr_gid
+        launch_group = grp.getgrnam("openedr-launch")
     except KeyError:
-        return INTAKE_NOT_ENROLLED
+        markers = (POLICY_PATH, INTAKE_CATALOG_PATH, TERMINAL_SCOPE_PATH) if terminal else (POLICY_PATH,) if ordinary else ()
+        try:
+            if not enrollment_artifacts_exist(markers):
+                return TERMINAL_UNENROLLED if terminal else INTAKE_NOT_ENROLLED
+        except OSError:
+            pass
+        return LAUNCH_FAILED
     except OSError:
         return LAUNCH_FAILED
-    if launch_group not in {os.getegid(), *os.getgroups()}:
+    member = launch_group.gr_gid in {os.getegid(), *os.getgroups()}
+    if not member and not terminal:
         return INTAKE_NOT_ENROLLED
     try:
         uid = os.getuid()
         if ordinary:
             policy = read_policy()
             if uid in policy[-1].get("pending_uids", ()):
-                return INTAKE_NOT_ENROLLED
+                return LAUNCH_FAILED if terminal else INTAKE_NOT_ENROLLED
+            if terminal and uid not in policy[-1]["uids"]:
+                return TERMINAL_UNENROLLED
             directory = graphical_intake_directory(uid, policy)
             folder = policy[-1].get("folders", {}).get(str(uid))
         else:
             directory = graphical_intake_directory(uid)
             folder = None
+    except (PermissionError, FileNotFoundError) as error:
+        if terminal and not member:
+            try:
+                if terminal_nonmember(uid, launch_group):
+                    if isinstance(error, FileNotFoundError):
+                        outside = not enrollment_artifacts_exist((POLICY_PATH, INTAKE_CATALOG_PATH, TERMINAL_SCOPE_PATH))
+                    else:
+                        outside = terminal_scope_excludes(uid)
+                    if outside:
+                        return TERMINAL_UNENROLLED
+            except (KeyError, OSError, ValueError, RecursionError):
+                pass
+        return LAUNCH_FAILED
     except (OSError, ValueError, RuntimeError):
         return LAUNCH_FAILED
     for selected in (path, activation_path) if activation_path is not None else (path,):
@@ -488,13 +553,72 @@ def match_graphical_intake(path, *, ordinary=False, scripts=False, descriptor=Fa
                 route = desktop_download_route(stream.read(32), stream.fileno())
                 if route == ORDINARY_DESKTOP_SCRIPT and not scripts:
                     return INTAKE_NOT_ENROLLED
+                if terminal and route == INTAKE_NOT_ENROLLED:
+                    return LAUNCH_FAILED
                 return route
         except (OSError, ValueError, RuntimeError):
             return LAUNCH_FAILED
     return INTAKE_NOT_ENROLLED
 
 
-def read_graphical_download(path, *, route=ORDINARY_GRAPHICAL_DOWNLOAD):
+def terminal_route(path, resolved, *, descriptor=False, activation_path=None):
+    route = match_graphical_intake(path, ordinary=True, scripts=True, descriptor=descriptor,
+                                  activation_path=activation_path, terminal=True)
+    if route in TERMINAL_FILE_ROUTES:
+        if resolved != Path(activation_path or path):
+            alias = match_graphical_intake(str(resolved), ordinary=True, scripts=True, descriptor=True, terminal=True)
+            if route not in TERMINAL_NATIVE_ROUTES or alias not in TERMINAL_NATIVE_ROUTES:
+                return LAUNCH_FAILED if alias == LAUNCH_FAILED else DESKTOP_DESCRIPTOR_REFUSED
+            if route != alias:
+                return LAUNCH_FAILED
+    return route
+
+
+def select_terminal(path, *, descriptor=False, activation_path=None):
+    try:
+        path = str(Path(path).absolute())
+        if activation_path is not None:
+            activation_path = str(Path(activation_path).absolute())
+        with open_terminal_selection(activation_path or path) as (resolved, _, descriptor_fd, metadata):
+            route = terminal_route(path, resolved, descriptor=descriptor, activation_path=activation_path)
+            if route in TERMINAL_FILE_ROUTES:
+                identity = file_identity(metadata)
+                if identity != file_identity(os.fstat(descriptor_fd)):
+                    return LAUNCH_FAILED
+                print(identity)
+            return INTAKE_NOT_ENROLLED if route == TERMINAL_UNENROLLED else route
+    except (OSError, ValueError, RuntimeError):
+        return LAUNCH_FAILED
+
+
+def run_terminal_native(identity, path):
+    try:
+        path = str(Path(path).absolute())
+        with open_terminal_selection(path) as (resolved, directory, descriptor, metadata):
+            route = terminal_route(path, resolved)
+            if (identity != file_identity(metadata) or route not in TERMINAL_NATIVE_ROUTES
+                    or identity != file_identity(os.fstat(descriptor))):
+                raise ValueError("The selected file or its launch policy changed")
+            os.fchdir(directory)
+            # Outside enrollment, retain the ordinary script path. Enrolled users can execute native
+            # files by name only when the canonical path is controlled by the administrator.
+            if route == TERMINAL_UNENROLLED:
+                if identity != file_identity(Path(path).stat()):
+                    raise ValueError("The selected native file changed")
+                os.execve(path, [path], os.environ)
+            if all(info.st_uid == 0 and not info.st_mode & 0o022 and not stat.S_ISLNK(info.st_mode)
+                   for info in (component.lstat() for component in (resolved, *resolved.parents))):
+                if identity != file_identity(resolved.stat()):
+                    raise ValueError("The selected native file changed")
+                os.execve(resolved, [str(resolved)], os.environ)
+            os.set_inheritable(descriptor, True)  # The shebang interpreter must be able to read this descriptor.
+            os.execve(descriptor, [path], os.environ)
+    except (OSError, ValueError, RuntimeError):
+        print("OpenEDR could not run the selected file under the local launch policy", file=sys.stderr)
+    return LAUNCH_FAILED
+
+
+def read_graphical_download(path, *, route=ORDINARY_GRAPHICAL_DOWNLOAD, identity=None):
     _, _, _, _, downloads = read_policy()
     uid = os.getuid()
     folder = downloads.get("folders", {}).get(str(uid))
@@ -503,6 +627,8 @@ def read_graphical_download(path, *, route=ORDINARY_GRAPHICAL_DOWNLOAD):
     relative = relative_intake_path(folder, ".", path)
     with open_graphical_download(folder, relative) as stream:
         before = os.fstat(stream.fileno())
+        if identity is not None and identity != file_identity(before):
+            raise ValueError("The selected download changed before the terminal opened")
         if not 0 < before.st_size <= MAX_EXECUTABLE_SIZE:
             raise ValueError("Expected an executable file within the size limit")
         data = stream.read(before.st_size + 1)
@@ -551,10 +677,13 @@ def service(connection, *, intake_only=False):
         return
     download = "download" in request
     intake_path = request.get("intake_path")
+    identity = request.get("terminal_selection")
     name = request.get("application")
     if intake_only:
-        valid = (request.keys() <= {"download", "intake_path", "arguments", *IO_OPTIONS}
-                 and request.get("download") is True and isinstance(intake_path, str))
+        valid = (request.keys() <= {"download", "intake_path", "arguments", "terminal_selection", *IO_OPTIONS}
+                 and request.get("download") is True and isinstance(intake_path, str)
+                 and ("terminal_selection" not in request or request.get("interactive") is True
+                      and isinstance(identity, str) and FILE_IDENTITY.fullmatch(identity)))
     elif download:
         valid = request.keys() <= {"download", "arguments", *IO_OPTIONS} and request["download"] is True
     else:
@@ -579,7 +708,7 @@ def service(connection, *, intake_only=False):
         block("request_not_authorized")
         return
     event["openedr_containment_application"] = "downloaded file" if download else name
-    requested = request.keys() - {"application", "download", "intake_path", "arguments"}
+    requested = request.keys() - {"application", "download", "intake_path", "arguments", "terminal_selection"}
     for key in IO_OPTIONS:
         if key in requested and not (app.get(key, False) or uid in app.get(f"{key}_uids", ())):
             block(f"{key}_not_allowed")
@@ -598,7 +727,7 @@ def service(connection, *, intake_only=False):
         launch_io = {"libraries": app.get("libraries", ())}
         if intake_only:
             try:
-                snapshot = stack.enter_context(intake_snapshot(filesystem, volume, intake, intake_path, uid))
+                snapshot = stack.enter_context(intake_snapshot(filesystem, volume, intake, intake_path, uid, identity=identity))
             except (OSError, ValueError, RuntimeError, subprocess.SubprocessError):
                 block("invalid_download_intake")
                 return
@@ -764,6 +893,12 @@ def client_main(args=None, *, input_enabled=True):
         return match_graphical_intake(args[1], ordinary=True)
     if len(args) == 2 and args[0] == "--match-desktop-open":
         return match_graphical_intake(args[1], ordinary=True, scripts=True)
+    if len(args) == 2 and args[0] == "--match-terminal-open":
+        return select_terminal(args[1])
+    if len(args) in (2, 3) and args[0] == "--match-terminal-descriptor":
+        return select_terminal(args[1], descriptor=True, activation_path=args[2] if len(args) == 3 else None)
+    if len(args) == 3 and args[0] == "--run-terminal-native":
+        return run_terminal_native(args[1], args[2])
     if len(args) in (2, 3) and args[0] == "--match-desktop-descriptor":
         activation_path = args[2] if len(args) == 3 else None
         return match_graphical_intake(args[1], ordinary=True, descriptor=True, activation_path=activation_path)
@@ -783,9 +918,10 @@ def client_main(args=None, *, input_enabled=True):
     download_source = parser.add_mutually_exclusive_group()
     download_source.add_argument("--intake-only", action="store_true", help="use the protected intake for a selected download")
     download_source.add_argument("--ordinary-download", action="store_true",
-                                 help="require a native executable from the account's graphical downloads folder")
+                                 help="require a native executable from the account's managed Downloads folder")
     download_source.add_argument("--ordinary-script", action="store_true",
-                                 help="require an executable script from the account's graphical downloads folder")
+                                 help="require an executable script from the account's managed Downloads folder")
+    parser.add_argument("--terminal-selection", help=argparse.SUPPRESS)
     display_mode = parser.add_mutually_exclusive_group()
     display_mode.add_argument("--interactive", action="store_true", help="connect standard input and plain-text output")
     display_mode.add_argument("--graphical", action="store_true", help="open a nested window in a local Wayland session")
@@ -796,10 +932,13 @@ def client_main(args=None, *, input_enabled=True):
         parser.error("Choose an enrolled application or use --download FILE")
     if options.intake_only and options.download is None:
         parser.error("--intake-only requires --download FILE")
-    if options.ordinary_download and (options.download is None or not options.graphical):
-        parser.error("--ordinary-download requires --graphical --download FILE")
+    if options.ordinary_download and (options.download is None or not (options.graphical or options.interactive)):
+        parser.error("--ordinary-download requires --download FILE with --graphical or --interactive")
     if options.ordinary_script and (options.download is None or not options.interactive):
         parser.error("--ordinary-script requires --interactive --download FILE")
+    if options.terminal_selection is not None and (not FILE_IDENTITY.fullmatch(options.terminal_selection)
+            or not options.interactive or not (options.intake_only or options.ordinary_download or options.ordinary_script)):
+        parser.error("Invalid terminal selection")
     if options.application is not None and not APPLICATION.fullmatch(options.application):
         parser.error("Use a lowercase application name with letters, digits, and hyphens")
     if options.argument is not None:
@@ -817,7 +956,7 @@ def client_main(args=None, *, input_enabled=True):
             elif options.ordinary_download or options.ordinary_script:
                 route = ORDINARY_DESKTOP_SCRIPT if options.ordinary_script else ORDINARY_GRAPHICAL_DOWNLOAD
                 try:
-                    download = read_graphical_download(str(options.download.absolute()), route=route)
+                    download = read_graphical_download(str(options.download.absolute()), route=route, identity=options.terminal_selection)
                 except (OSError, ValueError, RuntimeError):
                     print("Could not read the selected executable in the configured graphical downloads folder", file=sys.stderr)
                     return LAUNCH_FAILED
@@ -841,6 +980,8 @@ def client_main(args=None, *, input_enabled=True):
             request = {"download": True} if options.download is not None else {"application": options.application}
             if intake_path is not None:
                 request["intake_path"] = intake_path
+                if options.terminal_selection is not None:
+                    request["terminal_selection"] = options.terminal_selection
             if options.interactive:
                 request["interactive"] = True
             if options.graphical:

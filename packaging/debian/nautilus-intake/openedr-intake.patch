@@ -6,17 +6,17 @@ License: LGPL-2.0-or-later
 +++ b/src/nautilus-mime-actions.c
 @@ -23,6 +23,8 @@
  #include "nautilus-mime-actions.h"
-
+ 
  #include <eel/eel-stock-dialogs.h>
 +#include <grp.h>
 +#include <unistd.h>
  #include <glib.h>
  #include <glib/gi18n.h>
  #include <glib/gstdio.h>
-@@ -50,10 +52,20 @@
+@@ -50,10 +52,21 @@
      ACTIVATION_ACTION_DO_NOTHING,
  } ActivationAction;
-
+ 
 +typedef enum
 +{
 +    OPENEDR_NONE,
@@ -30,12 +30,13 @@ License: LGPL-2.0-or-later
      NautilusFile *file;
      char *uri;
 +    char *openedr_selection_uri;
++    char *openedr_terminal_identity;
 +    OpenedrLaunchMode openedr_mode;
  } LaunchLocation;
-
+ 
  typedef struct
-@@ -64,11 +76,13 @@
-
+@@ -64,11 +77,15 @@
+ 
  typedef struct
  {
 +    grefcount ref_count;
@@ -45,18 +46,21 @@ License: LGPL-2.0-or-later
      GCancellable *cancellable;
      GList *locations;
 +    GList *openedr_check;
++    gboolean openedr_terminal;
++    gboolean openedr_allow_native_terminal;
      GList *mountables;
      GList *start_mountables;
      GList *not_mounted;
-@@ -401,6 +415,7 @@
+@@ -401,6 +418,8 @@
  {
      nautilus_file_unref (location->file);
      g_free (location->uri);
 +    g_free (location->openedr_selection_uri);
++    g_free (location->openedr_terminal_identity);
      g_free (location);
  }
-
-@@ -433,9 +448,10 @@
+ 
+@@ -433,9 +452,10 @@
  launch_location_from_file (NautilusFile *file)
  {
      LaunchLocation *location;
@@ -65,17 +69,16 @@ License: LGPL-2.0-or-later
      location->file = nautilus_file_ref (file);
      location->uri = nautilus_file_get_uri (file);
 +    location->openedr_selection_uri = g_strdup (location->uri);
-
+ 
      return location;
  }
-@@ -987,8 +1003,13 @@
+@@ -987,8 +1007,13 @@
  }
-
+ 
  static void
 -activation_parameters_free (ActivateParameters *parameters)
--{
 +activation_parameters_unref (ActivateParameters *parameters)
-+{
+ {
 +    if (!g_ref_count_dec (&parameters->ref_count))
 +    {
 +        return;
@@ -84,7 +87,7 @@ License: LGPL-2.0-or-later
      if (parameters->timed_wait_active)
      {
          eel_timed_wait_stop (cancel_activate_callback, parameters);
-@@ -1032,7 +1053,7 @@
+@@ -1032,7 +1057,7 @@
      {
          nautilus_file_list_cancel_call_when_ready (parameters->files_handle);
          parameters->files_handle = NULL;
@@ -92,8 +95,8 @@ License: LGPL-2.0-or-later
 +        activation_parameters_unref (parameters);
      }
  }
-
-@@ -1099,7 +1120,7 @@
+ 
+@@ -1099,7 +1124,7 @@
      }
      else
      {
@@ -101,8 +104,8 @@ License: LGPL-2.0-or-later
 +        activation_parameters_unref (parameters);
      }
  }
-
-@@ -1557,7 +1578,115 @@
+ 
+@@ -1557,7 +1582,178 @@
      }
      else
      {
@@ -119,6 +122,69 @@ License: LGPL-2.0-or-later
 +        _("Could not open the file with All OS OpenEDR"), message));
 +    adw_alert_dialog_add_response (dialog, "close", _("_Close"));
 +    adw_dialog_present (ADW_DIALOG (dialog), GTK_WIDGET (parent_window));
++}
++
++static void
++openedr_launch_terminal (ActivateParameters *parameters)
++{
++    GtkWindow *parent = parameters->parent_window;
++    LaunchLocation *item = parameters->locations->data;
++    if (parent == NULL)
++    {
++        return;
++    }
++
++    g_autoptr (GFile) location = g_file_new_for_uri (item->uri);
++    g_autofree char *path = g_file_is_native (location) ? g_file_get_path (location) : NULL;
++    if (path == NULL)
++    {
++        return;
++    }
++
++    if (item->openedr_terminal_identity == NULL)
++    {
++        show_openedr_intake_error (parent, _("Could not identify the selected terminal file."));
++        return;
++    }
++
++    const char *source;
++    switch (item->openedr_mode)
++    {
++        case OPENEDR_INTAKE:
++            source = "--intake-only";
++            break;
++        case OPENEDR_DOWNLOAD:
++            source = "--ordinary-download";
++            break;
++        case OPENEDR_SCRIPT:
++            source = "--ordinary-script";
++            break;
++        case OPENEDR_NONE:
++            if (!parameters->openedr_allow_native_terminal)
++            {
++                show_openedr_intake_error (parent, _("This file cannot run directly in the terminal."));
++                return;
++            }
++            source = "--native-selection";
++            break;
++        default:
++            g_assert_not_reached ();
++    }
++
++    GdkDisplay *display = gtk_widget_get_display (GTK_WIDGET (parent));
++    g_autofree char *command = g_strdup_printf (
++        "/usr/lib/all-os-openedr/all-os-openedr-desktop-download --terminal %s %s",
++        source, item->openedr_terminal_identity);
++
++    g_autoptr (GError) error = NULL;
++    g_autoptr (GAppInfo) launcher =
++        g_app_info_create_from_commandline (command, NULL, G_APP_INFO_CREATE_NEEDS_TERMINAL, &error);
++    g_autoptr (GdkAppLaunchContext) context = gdk_display_get_app_launch_context (display);
++    GList files = { .data = location };
++    if (launcher == NULL || !g_app_info_launch (launcher, &files, G_APP_LAUNCH_CONTEXT (context), &error))
++    {
++        show_openedr_intake_error (parent, error->message);
++    }
 +}
 +
 +typedef struct
@@ -218,11 +284,11 @@ License: LGPL-2.0-or-later
 +                                            openedr_script_finished, result);
      }
  }
-
-@@ -1588,6 +1717,12 @@
+ 
+@@ -1588,6 +1784,12 @@
              continue;
          }
-
+ 
 +        if (location->openedr_mode != OPENEDR_NONE)
 +        {
 +            num_windows++;
@@ -230,14 +296,12 @@ License: LGPL-2.0-or-later
 +        }
 +
          action = get_activation_action (file);
-
+ 
          switch (action)
-@@ -1690,6 +1825,15 @@
-     {
-         old_working_dir = g_get_current_dir ();
+@@ -1692,6 +1894,15 @@
          g_chdir (parameters->activation_directory);
-+    }
-+
+     }
+ 
 +    for (l = parameters->locations; l != NULL; l = l->next)
 +    {
 +        LaunchLocation *item = l->data;
@@ -245,32 +309,33 @@ License: LGPL-2.0-or-later
 +        {
 +            openedr_launch (parameters, item);
 +        }
-     }
-
++    }
++
      display = gtk_widget_get_display (GTK_WIDGET (parameters->parent_window));
-@@ -1823,7 +1967,7 @@
+     for (l = g_queue_peek_head_link (parameters->launch_files); l != NULL; l = l->next)
+     {
+@@ -1823,7 +2034,7 @@
          }
      }
-
+ 
 -    activation_parameters_free (parameters);
 +    activation_parameters_unref (parameters);
  }
-
+ 
  static void
-@@ -1904,7 +2048,7 @@
-
+@@ -1904,7 +2115,7 @@
+ 
      if (parameters->locations == NULL)
      {
 -        activation_parameters_free (parameters);
 +        activation_parameters_unref (parameters);
          return;
      }
-
-@@ -1927,6 +2071,145 @@
-     nautilus_file_list_free (files);
+ 
+@@ -1928,6 +2139,228 @@
  }
-
-+
+ 
+ 
 +static gboolean
 +openedr_requires_selector (void)
 +{
@@ -321,8 +386,29 @@ License: LGPL-2.0-or-later
 +{
 +    ActivateParameters *parameters = user_data;
 +    LaunchLocation *item = parameters->openedr_check->data;
-+    g_autoptr (GError) error = NULL;
-+    gboolean matched = g_subprocess_wait_check_finish (G_SUBPROCESS (source), result, &error);
++    GSubprocess *check = G_SUBPROCESS (source);
++    gboolean complete = g_subprocess_wait_finish (check, result, NULL);
++    int status = complete && g_subprocess_get_if_exited (check) ? g_subprocess_get_exit_status (check) : -1;
++
++    if (parameters->openedr_terminal && (status == 0 || status == 3 || status == 4 || status == 5))
++    {
++        /* The selector writes one 64-byte hex identity plus a newline. Waiting first
++         * guarantees the complete record fits in the pipe without a streaming splice. */
++        GInputStream *output = g_subprocess_get_stdout_pipe (check);
++        char identity[66] = { 0 };
++        gssize bytes = G_IS_POLLABLE_INPUT_STREAM (output)
++            ? g_pollable_input_stream_read_nonblocking (G_POLLABLE_INPUT_STREAM (output),
++                                                        identity, sizeof identity, NULL, NULL)
++            : -1;
++        if (bytes != 65 || identity[64] != '\n' || strspn (identity, "0123456789abcdef") != 64)
++        {
++            status = -1;
++        }
++        else
++        {
++            item->openedr_terminal_identity = g_strndup (identity, 64);
++        }
++    }
 +
 +    if (g_cancellable_is_cancelled (parameters->cancellable))
 +    {
@@ -330,26 +416,26 @@ License: LGPL-2.0-or-later
 +        return;
 +    }
 +
-+    if (matched)
++    if (status == 0)
 +    {
 +        item->openedr_mode = OPENEDR_INTAKE;
 +    }
-+    else if (g_error_matches (error, G_SPAWN_EXIT_ERROR, 4))
++    else if (status == 4)
 +    {
 +        item->openedr_mode = OPENEDR_DOWNLOAD;
 +    }
-+    else if (g_error_matches (error, G_SPAWN_EXIT_ERROR, 5))
++    else if (status == 5)
 +    {
 +        item->openedr_mode = OPENEDR_SCRIPT;
 +    }
-+    else if (g_error_matches (error, G_SPAWN_EXIT_ERROR, 6))
++    else if (status == 6)
 +    {
 +        show_openedr_intake_error (parameters->parent_window,
 +                                   _("Open the application file directly. OpenEDR blocks desktop launchers and indirect links in managed folders."));
 +        activation_parameters_unref (parameters);
 +        return;
 +    }
-+    else if (!g_error_matches (error, G_SPAWN_EXIT_ERROR, 3))
++    else if (status != 3)
 +    {
 +        /* Only a definite non-match may proceed to normal activation. */
 +        show_openedr_intake_error (parameters->parent_window, _("Could not check the local launch policy."));
@@ -372,7 +458,8 @@ License: LGPL-2.0-or-later
 +        gboolean redirected = !g_file_equal (location, selection);
 +        gboolean descriptor = redirected || nautilus_file_is_symbolic_link (item->file) ||
 +                              nautilus_file_is_mime_type (item->file, "application/x-desktop");
-+        if (!descriptor && nautilus_file_get_file_type (item->file) != G_FILE_TYPE_REGULAR)
++        if (!parameters->openedr_terminal && !descriptor &&
++            nautilus_file_get_file_type (item->file) != G_FILE_TYPE_REGULAR)
 +        {
 +            continue;
 +        }
@@ -384,18 +471,29 @@ License: LGPL-2.0-or-later
 +            continue;
 +        }
 +
++        const char *action;
++        if (parameters->openedr_terminal)
++        {
++            action = descriptor ? "--match-terminal-descriptor" : "--match-terminal-open";
++        }
++        else
++        {
++            action = descriptor ? "--match-desktop-descriptor" : "--match-desktop-open";
++        }
 +        const char *arguments[] = {
++            "/usr/bin/timeout", "--kill-after=1s", "10s",
 +            "/usr/bin/all-os-openedr-run",
-+            descriptor ? "--match-desktop-descriptor" : "--match-desktop-open",
++            action,
 +            selected_path != NULL ? selected_path : path,
 +            redirected && selected_path != NULL ? path : NULL,
 +            NULL,
 +        };
++        GSubprocessFlags flags = G_SUBPROCESS_FLAGS_STDERR_SILENCE |
++            (parameters->openedr_terminal ? G_SUBPROCESS_FLAGS_STDOUT_PIPE : G_SUBPROCESS_FLAGS_STDOUT_SILENCE);
 +        g_autoptr (GError) error = NULL;
-+        g_autoptr (GSubprocess) check =
-+            g_subprocess_newv (arguments,
-+                               G_SUBPROCESS_FLAGS_STDOUT_SILENCE | G_SUBPROCESS_FLAGS_STDERR_SILENCE,
-+                               &error);
++        /* Keep a blocked local selector from holding this terminal action open. */
++        const char * const *argv = parameters->openedr_terminal ? arguments : arguments + 3;
++        g_autoptr (GSubprocess) check = g_subprocess_newv (argv, flags, &error);
 +        if (check == NULL)
 +        {
 +            show_openedr_intake_error (parameters->parent_window, error->message);
@@ -403,16 +501,67 @@ License: LGPL-2.0-or-later
 +            return;
 +        }
 +
-+        g_subprocess_wait_check_async (check, parameters->cancellable, openedr_intake_checked, parameters);
++        g_subprocess_wait_async (check, parameters->cancellable, openedr_intake_checked, parameters);
 +        return;
 +    }
 +
-+    activate_files (parameters);
++    if (parameters->openedr_terminal)
++    {
++        openedr_launch_terminal (parameters);
++        activation_parameters_unref (parameters);
++    }
++    else
++    {
++        activate_files (parameters);
++    }
 +}
-
++
++gboolean
++nautilus_mime_can_offer_terminal (NautilusFile *file)
++{
++    if (!nautilus_file_is_regular_file (file) ||
++        !nautilus_file_can_get_permissions (file) ||
++        (nautilus_file_get_permissions (file) & 0111) == 0 ||
++        !openedr_requires_selector ())
++    {
++        return FALSE;
++    }
++
++    g_autoptr (GFile) location = nautilus_file_get_location (file);
++    return g_file_is_native (location);
++}
++
++void
++nautilus_mime_run_in_terminal (GtkWindow *parent,
++                               NautilusFile *file,
++                               gboolean allow_native)
++{
++    if (parent == NULL)
++    {
++        return;
++    }
++
++    ActivateParameters *parameters = g_new0 (ActivateParameters, 1);
++    g_ref_count_init (&parameters->ref_count);
++    parameters->parent_window = parent;
++    g_object_add_weak_pointer (G_OBJECT (parent), (gpointer *) &parameters->parent_window);
++    parameters->cancellable = g_cancellable_new ();
++    parameters->openedr_terminal = TRUE;
++    parameters->openedr_allow_native_terminal = allow_native;
++
++    LaunchLocation *item = launch_location_from_file (file);
++    g_free (item->uri);
++    item->uri = nautilus_file_get_activation_uri (file);
++    parameters->locations = g_list_prepend (NULL, item);
++
++    parameters->openedr_check = parameters->locations;
++    openedr_check_next (parameters);
++}
++
  static void
  activate_callback (GList    *files,
-@@ -1973,6 +2256,11 @@
+                    gpointer  callback_data)
+@@ -1973,6 +2406,11 @@
      {
          activation_mount_not_mounted (parameters);
      }
@@ -424,26 +573,26 @@ License: LGPL-2.0-or-later
      else
      {
          activate_files (parameters);
-@@ -2026,7 +2314,7 @@
-
+@@ -2026,7 +2464,7 @@
+ 
      if (parameters->locations == NULL)
      {
 -        activation_parameters_free (parameters);
 +        activation_parameters_unref (parameters);
          return;
      }
-
-@@ -2081,7 +2369,7 @@
-
+ 
+@@ -2081,7 +2519,7 @@
+ 
      if (parameters->locations == NULL)
      {
 -        activation_parameters_free (parameters);
 +        activation_parameters_unref (parameters);
          return;
      }
-
-@@ -2153,7 +2441,7 @@
-
+ 
+@@ -2153,7 +2591,7 @@
+ 
          if (error->code == G_IO_ERROR_CANCELLED)
          {
 -            activation_parameters_free (parameters);
@@ -451,8 +600,8 @@ License: LGPL-2.0-or-later
              return;
          }
      }
-@@ -2244,7 +2532,7 @@
-
+@@ -2244,7 +2682,7 @@
+ 
          if (error->code == G_IO_ERROR_CANCELLED)
          {
 -            activation_parameters_free (parameters);
@@ -460,11 +609,85 @@ License: LGPL-2.0-or-later
              return;
          }
      }
-@@ -2312,6 +2600,7 @@
+@@ -2312,6 +2750,7 @@
      nautilus_file_list_debug (files);
-
+ 
      parameters = g_new0 (ActivateParameters, 1);
 +    g_ref_count_init (&parameters->ref_count);
      parameters->slot = slot;
      g_object_add_weak_pointer (G_OBJECT (parameters->slot), (gpointer *) &parameters->slot);
      if (parent_window)
+--- a/src/nautilus-mime-actions.h
++++ b/src/nautilus-mime-actions.h
+@@ -47,6 +47,10 @@
+ 									   NautilusFile       *file,
+ 									   const char         *launch_directory,
+ 									   NautilusOpenFlags   flags);
++gboolean               nautilus_mime_can_offer_terminal                  (NautilusFile            *file);
++void                   nautilus_mime_run_in_terminal                      (GtkWindow               *parent,
++                                                                           NautilusFile            *file,
++                                                                           gboolean                 allow_native);
+ guint                  nautilus_mime_types_get_number_of_groups           (void);
+ const gchar*           nautilus_mime_types_group_get_name                 (guint                    group_index);
+ GPtrArray*             nautilus_mime_types_group_get_mimetypes            (guint                    group_index);
+--- a/src/nautilus-files-view.c
++++ b/src/nautilus-files-view.c
+@@ -6715,12 +6715,6 @@
+ {
+     NautilusFilesView *view;
+     g_autolist (NautilusFile) selection = NULL;
+-    g_autofree char *old_working_dir = NULL;
+-    g_autofree char *uri = NULL;
+-    g_autofree char *executable_path = NULL;
+-    g_autofree char *quoted_path = NULL;
+-    GtkWindow *parent_window;
+-    GdkDisplay *display;
+ 
+     g_assert (NAUTILUS_IS_FILES_VIEW (user_data));
+ 
+@@ -6728,26 +6722,18 @@
+ 
+     selection = nautilus_view_get_selection (NAUTILUS_VIEW (view));
+ 
+-    if (!can_run_in_terminal (selection))
++    if (!list_len_is_one (selection))
+     {
+         return;
+     }
+ 
+-    uri = nautilus_file_get_activation_uri (NAUTILUS_FILE (selection->data));
+-    executable_path = g_filename_from_uri (uri, NULL, NULL);
+-    quoted_path = g_shell_quote (executable_path);
+-    g_autofree char *executable_dir = g_path_get_dirname (executable_path);
+-
+-    parent_window = nautilus_files_view_get_containing_window (view);
+-    display = gtk_widget_get_display (GTK_WIDGET (parent_window));
+-
+-    g_debug ("Launching in terminal %s", quoted_path);
+-
+-    old_working_dir = g_get_current_dir ();
+-
+-    g_chdir (executable_dir);
+-    nautilus_launch_application_from_command (display, quoted_path, TRUE, NULL);
+-    g_chdir (old_working_dir);
++    NautilusFile *file = NAUTILUS_FILE (selection->data);
++    gboolean native = can_run_in_terminal (selection);
++    if (native || nautilus_mime_can_offer_terminal (file))
++    {
++        nautilus_mime_run_in_terminal (nautilus_files_view_get_containing_window (view),
++                                      file, native);
++    }
+ }
+ 
+ static gboolean
+@@ -7765,7 +7751,9 @@
+                                          "run-in-terminal");
+     g_simple_action_set_enabled (G_SIMPLE_ACTION (action),
+                                  mode == NAUTILUS_MODE_BROWSE &&
+-                                 can_run_in_terminal (selection));
++                                 (can_run_in_terminal (selection) ||
++                                  (list_len_is_one (selection) &&
++                                   nautilus_mime_can_offer_terminal (NAUTILUS_FILE (selection->data)))));
+     action = g_action_map_lookup_action (G_ACTION_MAP (view_action_group),
+                                          "set-as-wallpaper");
+     g_simple_action_set_enabled (G_SIMPLE_ACTION (action),

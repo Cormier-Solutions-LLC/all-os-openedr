@@ -2,7 +2,7 @@
 set -eu
 
 source_version=48.3-2
-package_version=$source_version+allosedr6
+package_version=$source_version+allosedr7
 patch_dir=$(CDPATH= cd -- "$(dirname -- "$0")" && pwd)
 if [ "$#" -eq 1 ]; then
     case "$1" in
@@ -31,10 +31,10 @@ to Nautilus.
 NOTICE
 printf '\n%s\n' openedr-intake.patch >> debian/patches/series
 printf '\n%s\n' debian/openedr-intake.COPYING.LIB debian/openedr-intake.NOTICE >> debian/nautilus.docs
-sed -i '/^Package: nautilus$/,/^Description:/s/^Depends: /Depends: all-os-openedr, all-os-openedr-graphical-intake-selector (>= 5), /' debian/control
+sed -i '/^Package: nautilus$/,/^Description:/s/^Depends: /Depends: all-os-openedr, all-os-openedr-graphical-intake-selector (>= 6), /' debian/control
 {
     printf 'nautilus (%s) trixie; urgency=medium\n\n' "$package_version"
-    printf '  * Check indirect activation against the local OpenEDR policy.\n\n'
+    printf '  * Route managed scripts opened with Run as a Program through OpenEDR.\n\n'
     printf ' -- All OS OpenEDR maintainers <all-os-openedr@users.noreply.github.com>  %s\n\n' "$(LC_ALL=C date -R)"
     cat debian/changelog
 } > debian/changelog.openedr
