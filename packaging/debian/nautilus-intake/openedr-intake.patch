@@ -107,7 +107,7 @@ License: LGPL-2.0-or-later
      }
  }
  
-@@ -1557,7 +1584,237 @@
+@@ -1557,7 +1584,244 @@
      }
      else
      {
@@ -281,6 +281,7 @@ License: LGPL-2.0-or-later
 +    g_autoptr (GFile) location = g_file_new_for_uri (item->uri);
 +    g_autofree char *path = g_file_get_path (location);
 +    const gboolean script = item->openedr_mode == OPENEDR_SCRIPT;
++    const gboolean ordinary = script || item->openedr_mode == OPENEDR_DOWNLOAD;
 +    const gboolean graphical = item->openedr_mode == OPENEDR_GRAPHICAL_DOCUMENT;
 +    const gboolean document = item->openedr_mode == OPENEDR_TEXT_DOCUMENT || graphical;
 +    const char *launch_source = "--intake-only";
@@ -314,10 +315,16 @@ License: LGPL-2.0-or-later
 +                                     &error, "/usr/bin/all-os-openedr-run", "--run-desktop-document",
 +                                     item->openedr_identity, path, NULL);
 +    }
-+    else
++    else if (ordinary)
 +    {
 +        GSubprocessFlags flags = script ? G_SUBPROCESS_FLAGS_STDOUT_PIPE : G_SUBPROCESS_FLAGS_NONE;
 +        launcher = g_subprocess_new (flags, &error,
++                                     "/usr/lib/all-os-openedr/all-os-openedr-desktop-download",
++                                     "--graphical", launch_source, item->openedr_identity, path, NULL);
++    }
++    else
++    {
++        launcher = g_subprocess_new (G_SUBPROCESS_FLAGS_NONE, &error,
 +                                     "/usr/lib/all-os-openedr/all-os-openedr-desktop-download",
 +                                     "--graphical", launch_source, path, NULL);
 +    }
@@ -346,7 +353,7 @@ License: LGPL-2.0-or-later
      }
  }
  
-@@ -1588,6 +1845,12 @@
+@@ -1588,6 +1852,12 @@
              continue;
          }
  
@@ -359,7 +366,7 @@ License: LGPL-2.0-or-later
          action = get_activation_action (file);
  
          switch (action)
-@@ -1692,6 +1955,15 @@
+@@ -1692,6 +1962,15 @@
          g_chdir (parameters->activation_directory);
      }
  
@@ -375,7 +382,7 @@ License: LGPL-2.0-or-later
      display = gtk_widget_get_display (GTK_WIDGET (parameters->parent_window));
      for (l = g_queue_peek_head_link (parameters->launch_files); l != NULL; l = l->next)
      {
-@@ -1823,7 +2095,7 @@
+@@ -1823,7 +2102,7 @@
          }
      }
  
@@ -384,7 +391,7 @@ License: LGPL-2.0-or-later
  }
  
  static void
-@@ -1904,7 +2176,7 @@
+@@ -1904,7 +2183,7 @@
  
      if (parameters->locations == NULL)
      {
@@ -393,7 +400,7 @@ License: LGPL-2.0-or-later
          return;
      }
  
-@@ -1928,6 +2200,237 @@
+@@ -1928,6 +2207,237 @@
  }
  
  
@@ -452,7 +459,7 @@ License: LGPL-2.0-or-later
 +    int status = complete && g_subprocess_get_if_exited (check) ? g_subprocess_get_exit_status (check) : -1;
 +    gboolean document = !parameters->openedr_terminal && (status == 9 || status == 10);
 +
-+    if (document || (parameters->openedr_terminal && (status == 0 || status == 3 || status == 4 || status == 5)))
++    if (document || status == 4 || status == 5 || (parameters->openedr_terminal && (status == 0 || status == 3)))
 +    {
 +        /* The selector writes one 64-byte hex identity plus a newline. Waiting first
 +         * guarantees the complete record fits in the pipe without a streaming splice. */
@@ -631,7 +638,7 @@ License: LGPL-2.0-or-later
  static void
  activate_callback (GList    *files,
                     gpointer  callback_data)
-@@ -1973,6 +2476,11 @@
+@@ -1973,6 +2483,11 @@
      {
          activation_mount_not_mounted (parameters);
      }
@@ -643,7 +650,7 @@ License: LGPL-2.0-or-later
      else
      {
          activate_files (parameters);
-@@ -2026,7 +2534,7 @@
+@@ -2026,7 +2541,7 @@
  
      if (parameters->locations == NULL)
      {
@@ -652,7 +659,7 @@ License: LGPL-2.0-or-later
          return;
      }
  
-@@ -2081,7 +2589,7 @@
+@@ -2081,7 +2596,7 @@
  
      if (parameters->locations == NULL)
      {
@@ -661,7 +668,7 @@ License: LGPL-2.0-or-later
          return;
      }
  
-@@ -2153,7 +2661,7 @@
+@@ -2153,7 +2668,7 @@
  
          if (error->code == G_IO_ERROR_CANCELLED)
          {
@@ -670,7 +677,7 @@ License: LGPL-2.0-or-later
              return;
          }
      }
-@@ -2244,7 +2752,7 @@
+@@ -2244,7 +2759,7 @@
  
          if (error->code == G_IO_ERROR_CANCELLED)
          {
@@ -679,7 +686,7 @@ License: LGPL-2.0-or-later
              return;
          }
      }
-@@ -2312,6 +2820,7 @@
+@@ -2312,6 +2827,7 @@
      nautilus_file_list_debug (files);
  
      parameters = g_new0 (ActivateParameters, 1);
