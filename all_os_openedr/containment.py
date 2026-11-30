@@ -283,12 +283,16 @@ def sandbox(snapshot, arguments, timeout, script, on_created, *, streams=None, d
         shell_setup = []
         permissions = "0555"
         entrypoint = [PROGRAM]
+        python_stdin = python and script[1][:1] == ("stdin",)
         if python:
             permissions = "0444"
             entrypoint = [str(PYTHON_EXECUTABLE), "-I", "-S", "-B", "-u"]
             if script[1] == ("command",):
                 bootstrap = f"exec(compile(open({PROGRAM!r}, 'rb').read().decode('utf-8'), '<string>', 'exec'))"
                 entrypoint.extend(("-c", bootstrap))
+            elif python_stdin:
+                if script[1][1]:
+                    entrypoint.append(script[1][1])
             else:
                 entrypoint.extend(("--", PROGRAM))
         elif script is not None:
@@ -308,6 +312,12 @@ def sandbox(snapshot, arguments, timeout, script, on_created, *, streams=None, d
                 raise ValueError("The sandbox requires a regular runtime file")
             bindings.extend(("--ro-bind", source, destination))
         descriptors = (fd, status_fd, filter_fd)
+        program_binding = ["--perms", permissions, "--ro-bind-data", str(fd), PROGRAM]
+        if python_stdin:
+            outputs = streams[1:] if streams is not None else (subprocess.DEVNULL,)
+            streams = (fd, *outputs)
+            descriptors = (status_fd, filter_fd)
+            program_binding = []
         if document is not None:
             bindings.extend(("--perms", "0444", "--ro-bind-data", str(document), DOCUMENT))
             descriptors += (document,)
@@ -330,7 +340,7 @@ def sandbox(snapshot, arguments, timeout, script, on_created, *, streams=None, d
             "--unshare-ipc", "--unshare-uts", "--unshare-cgroup", "--new-session", "--die-with-parent",
             "--cap-drop", "ALL", "--clearenv", "--setenv", "HOME", "/tmp", "--chdir", "/tmp",
             "--size", "67108864", "--perms", "01777", "--tmpfs", "/tmp", "--dev", "/dev",
-            "--perms", permissions, "--ro-bind-data", str(fd), PROGRAM, *bindings, *shell_setup,
+            *program_binding, *bindings, *shell_setup,
             "--remount-ro", "/", "--seccomp", str(filter_fd), "--json-status-fd", str(status_fd),
             "--", *entrypoint, *arguments,
         ]
@@ -428,7 +438,7 @@ def contain_snapshot(snapshot, options, event, report, *, delegated, streams=Non
             if operand is None:
                 script = script_runtime(snapshot)
             else:
-                script = (operand, ("command",) if getattr(options, "python_command", False) else ())
+                script = (operand, getattr(options, "python_input", ()))
         if script is None:
             report(event, "blocked", "unsupported_interpreter")
             return LAUNCH_FAILED
