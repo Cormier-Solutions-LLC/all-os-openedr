@@ -1389,6 +1389,21 @@ with TemporaryDirectory() as temporary:
             send.assert_called_once_with(client_socket.return_value.__enter__.return_value,
                                          {"download": True, "interactive": True, "split_output": True,
                                           "python_operand": True, "terminal_selection": identity, "arguments": ["arg"]})
+        with outside.open("rb") as native, redirect_stdout(StringIO()) as output, \
+                patch("all_os_openedr.launch_broker.identify_terminal_selection",
+                      return_value=(INTAKE_NOT_ENROLLED, file_identity(outside.stat()))), \
+                patch("all_os_openedr.launch_broker.administrator_controls_path", return_value=False) as trusted:
+            command = ["--match-python-operand", str(outside), str(native.fileno())]
+            assert client_main(command) == LAUNCH_FAILED
+            assert output.getvalue() == ""
+            trusted.return_value = True
+            assert client_main(command) == INTAKE_NOT_ENROLLED
+            assert output.getvalue().strip() == file_identity(outside.stat())
+        with patch("all_os_openedr.launch_broker.match_graphical_intake", return_value=TERMINAL_UNENROLLED) as scope:
+            command = ["--match-python-operand", str(outside.with_name("missing.py")), "-1"]
+            assert client_main(command) == TERMINAL_UNENROLLED
+            scope.return_value = INTAKE_NOT_ENROLLED
+            assert client_main(command) == LAUNCH_FAILED
         for mode in ("source", "startup"):
             check = f"--match-bash-{mode}"
             with document.open("rb") as selected, outside.open("rb") as native, \

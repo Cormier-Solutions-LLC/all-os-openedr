@@ -627,6 +627,11 @@ def select_terminal(path, *, descriptor=False, activation_path=None):
     return INTAKE_NOT_ENROLLED if route == TERMINAL_UNENROLLED else route
 
 
+def administrator_controls_path(path):
+    return all(info.st_uid == 0 and not info.st_mode & 0o022 and not stat.S_ISLNK(info.st_mode)
+               for info in (component.lstat() for component in (path, *path.parents)))
+
+
 def select_shell(path, descriptor, mode):
     host_input = mode in {"source", "startup"}
     try:
@@ -639,8 +644,15 @@ def select_shell(path, descriptor, mode):
                 raise ValueError("Shell input must have a verifiable file path")
         route, identity = identify_terminal_selection(path, shell=True, bash_operand=mode != "shell",
                                                        activation_path=activation_path)
-        if identity is None or file_identity(os.fstat(fd)) != identity:
+        metadata = os.fstat(fd)
+        if identity is None or file_identity(metadata) != identity:
             route, identity = LAUNCH_FAILED, None
+        elif mode == "python-operand" and route == INTAKE_NOT_ENROLLED:
+            # Python opens its filename again, so every component of the original path must stay trusted.
+            native = Path(path).absolute()
+            if (not stat.S_ISREG(metadata.st_mode) or not administrator_controls_path(native)
+                    or file_identity(native.stat()) != identity):
+                route, identity = LAUNCH_FAILED, None
     except (OSError, ValueError, OverflowError):
         route, identity = LAUNCH_FAILED, None
     if host_input and route not in TERMINAL_NATIVE_ROUTES:
@@ -690,8 +702,7 @@ def run_terminal_native(identity, path):
                 if identity != file_identity(Path(path).stat()):
                     raise ValueError("The selected native file changed")
                 os.execve(path, [path], os.environ)
-            if all(info.st_uid == 0 and not info.st_mode & 0o022 and not stat.S_ISLNK(info.st_mode)
-                   for info in (component.lstat() for component in (resolved, *resolved.parents))):
+            if administrator_controls_path(resolved):
                 if identity != file_identity(resolved.stat()):
                     raise ValueError("The selected native file changed")
                 os.execve(resolved, [str(resolved)], os.environ)
@@ -1140,9 +1151,13 @@ def client_main(args=None, *, input_enabled=True):
         return select_terminal(args[1], descriptor=True, activation_path=args[2] if len(args) == 3 else None)
     if len(args) == 3 and args[0] == "--run-terminal-native":
         return run_terminal_native(args[1], args[2])
-    shell_checks = {"--match-shell-open": "shell", "--match-bash-operand": "operand", "--match-python-operand": "operand",
+    shell_checks = {"--match-shell-open": "shell", "--match-bash-operand": "operand", "--match-python-operand": "python-operand",
                     "--match-bash-source": "source", "--match-bash-startup": "startup"}
     if len(args) == 3 and args[0] in shell_checks:
+        if args[0] == "--match-python-operand" and args[2] == "-1":
+            # An unsuccessful file open can only establish that the account has no enrollment.
+            route = match_graphical_intake(args[1], ordinary=True, terminal=True, bash_operand=True)
+            return TERMINAL_UNENROLLED if route == TERMINAL_UNENROLLED else LAUNCH_FAILED
         return select_shell(args[1], args[2], shell_checks[args[0]])
     shell_runs = {"--run-shell-selection": None, "--run-bash-operand": "--bash-operand",
                   "--run-python-operand": "--python-operand"}
