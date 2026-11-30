@@ -18,12 +18,16 @@ sh scripts/build-arch-container.sh --target artifacts --build-arg "RELEASE_VERSI
     --output "type=local,dest=$work/arch"
 install -m 0644 "$work/arch/all-os-openedr-$version-1-any.pkg.tar.zst" "$output/"
 nautilus="all-os-openedr-nautilus-debian13-amd64-$version.tar.gz"
-if timeout --kill-after=30s 10m sh scripts/build-nautilus-container.sh --no-cache --target artifacts \
-    --build-arg "RELEASE_VERSION=$version" --output "type=local,dest=$work/nautilus" &&
-    test -s "$work/nautilus/$nautilus"; then
+nautilus_status=0
+printf 'Building Debian 13 Nautilus with a 20-minute budget\n'
+timeout --kill-after=30s 20m sh scripts/build-nautilus-container.sh --no-cache --progress=plain --target artifacts \
+    --build-arg "RELEASE_VERSION=$version" --output "type=local,dest=$work/nautilus" || nautilus_status=$?
+if [ "$nautilus_status" -eq 0 ] && test -s "$work/nautilus/$nautilus"; then
     install -m 0644 "$work/nautilus/$nautilus" "$output/"
+elif [ "$nautilus_status" -eq 0 ]; then
+    printf 'Debian 13 Nautilus bundle unavailable for %s: missing build output\n' "$version" >&2
 else
-    printf 'Debian 13 Nautilus bundle unavailable for %s\n' "$version" >&2
+    printf 'Debian 13 Nautilus bundle unavailable for %s: build exited with status %s\n' "$version" "$nautilus_status" >&2
 fi
 bash_bundle="all-os-openedr-bash-debian13-amd64-$version.tar.gz"
 if timeout --kill-after=30s 10m sh scripts/build-bash-container.sh --no-cache --target artifacts \
