@@ -10,7 +10,7 @@
 +#include <sys/wait.h>
 
  #if !defined (errno)
-@@ -5948,4 +5953,520 @@
+@@ -5948,4 +5953,574 @@
  /* Call execve (), handling interpreting shell scripts, and handling
     exec failures. */
 +static char *const openedr_environment[] = {"PATH=/usr/bin:/bin", "LANG=C.UTF-8", (char *) 0};
@@ -299,6 +299,60 @@
 +}
 +
 +static int
++openedr_stock_script (int bash, char **args, int index, int supported)
++{
++  const char *interpreter = bash ? openedr_bash : openedr_dash;
++  char *script = args[index], *found = 0;
++  char identity[66] = {0};
++  int selected, duplicate, route, saved_errno, result = EX_NOEXEC;
++
++  selected = open (script, O_PATH | O_CLOEXEC);
++  if (selected < 0 && bash && errno == ENOENT && absolute_program (script) == 0)
++    {
++      found = find_path_file (script);
++      if (found)
++        selected = open (found, O_PATH | O_CLOEXEC);
++      else
++        errno = ENOENT;
++    }
++  if (selected >= 0 && selected < 3)
++    {
++      duplicate = fcntl (selected, F_DUPFD_CLOEXEC, 3);
++      saved_errno = errno;
++      close (selected);
++      selected = duplicate;
++      errno = saved_errno;
++    }
++  saved_errno = errno;
++  route = openedr_selection (found ? found : script, selected, "--match-stock-shell-operand", identity);
++  if (selected >= 0)
++    close (selected);
++  if (route == OPENEDR_UNENROLLED)
++    result = 0;
++  else if (selected < 0 && saved_errno == ENOENT)
++    {
++      errno = saved_errno;
++      file_error (script);
++      result = bash ? EX_NOTFOUND : 2;
++    }
++  else if (supported && route == OPENEDR_CONTAINED)
++    result = openedr_client_launch (bash ? "--run-bash-operand" : "--run-dash-operand", found ? found : script,
++                                    identity, args + index + 1);
++  else if (supported && route == OPENEDR_NATIVE && identity[0])
++    {
++      char *invocation = args[0];
++      /* Disable login-by-argv[0] and inherited environment startup hooks. */
++      args[0] = (char *) interpreter;
++      args[index] = found ? found : script;
++      execve (interpreter, args, openedr_environment);
++      args[0] = invocation;
++      args[index] = script;
++    }
++  free (found);
++  return result;
++}
++
++static int
 +openedr_shell_source (char **args, int bash)
 +{
 +  char identity[66] = {0};
@@ -374,7 +428,7 @@
 +          }
 +    }
 +  if (args[i] && !from_stdin)
-+    return 0;   /* An explicit script-file operand has its own launch policy. */
++    return openedr_stock_script (bash, args, i, supported);
 +  return openedr_shell_stdin (bash, args[0], args + i, supported);
 +}
 +
@@ -394,8 +448,7 @@
 +  struct stat metadata;
 +  int selected, duplicate, route, bash;
 +
-+  if (current_user.uid == 0 || current_user.uid != current_user.euid ||
-+      current_user.gid != current_user.egid || privileged_mode || restricted)
++  if (current_user.uid == 0 || current_user.uid != current_user.euid || current_user.gid != current_user.egid)
 +    return 0;
 +
 +  selected = open (command, O_PATH | O_CLOEXEC);
@@ -408,7 +461,7 @@
 +    }
 +  if (S_ISREG (metadata.st_mode) && metadata.st_uid == 0 && (metadata.st_mode & (S_IWGRP | S_IWOTH)) == 0)
 +    {
-+      if (openedr_same_executable (&metadata, openedr_python))
++      if (!privileged_mode && !restricted && openedr_same_executable (&metadata, openedr_python))
 +        {
 +          close (selected);
 +          return openedr_python_operand (command, args, env);
@@ -420,7 +473,8 @@
 +          return openedr_shell_source (args, bash);
 +        }
 +    }
-+  if (!S_ISREG (metadata.st_mode) || metadata.st_uid != current_user.uid || (metadata.st_mode & S_IXUSR) == 0)
++  if (privileged_mode || restricted || !S_ISREG (metadata.st_mode) || metadata.st_uid != current_user.uid ||
++      (metadata.st_mode & S_IXUSR) == 0)
 +    {
 +      close (selected);
 +      return 0;
@@ -531,7 +585,7 @@
 +
  int
  shell_execve (command, args, env)
-@@ -5956,4 +6477,14 @@
+@@ -5956,4 +6531,14 @@
    char sample[HASH_BANG_BUFSIZ];
    int sample_len;
 +
@@ -546,7 +600,7 @@
 +    return i;
 
    SETOSTYPE (0);		/* Some systems use for USG/POSIX semantics */
-@@ -5962,4 +6493,11 @@
+@@ -5962,4 +6547,11 @@
    CHECK_TERMSIG;
    SETOSTYPE (1);
 +

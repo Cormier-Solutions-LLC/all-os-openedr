@@ -25,6 +25,7 @@ bash_python_console_version=$(sh "$root/packaging/debian/bash-containment/build-
 bash_python_module_version=$(sh "$root/packaging/debian/bash-containment/build-local.sh" --python-module-version)
 bash_shell_command_version=$(sh "$root/packaging/debian/bash-containment/build-local.sh" --shell-command-version)
 bash_shell_stdin_version=$(sh "$root/packaging/debian/bash-containment/build-local.sh" --shell-stdin-version)
+stock_shell_operand_version=$(sh "$root/packaging/debian/bash-containment/build-local.sh" --stock-shell-operand-version)
 stage=$(mktemp -d)
 trap 'rm -rf -- "$stage"' EXIT
 install -d "$stage/DEBIAN" "$stage/usr/lib/all-os-openedr/all_os_openedr" \
@@ -40,7 +41,7 @@ Priority: optional
 Architecture: all
 Maintainer: All OS OpenEDR maintainers <all-os-openedr@users.noreply.github.com>
 Depends: python3 (>= 3.10), init-system-helpers
-Provides: all-os-openedr-graphical-intake-selector (= $selector_version), all-os-openedr-shell-selector (= $bash_selector_version), all-os-openedr-shell-operands (= $bash_operand_version), all-os-openedr-shell-source-policy (= $bash_source_policy_version), all-os-openedr-shell-startup-policy (= $bash_startup_policy_version), all-os-openedr-shell-python-operand (= $bash_python_operand_version), all-os-openedr-shell-python-command (= $bash_python_command_version), all-os-openedr-shell-python-stdin (= $bash_python_stdin_version), all-os-openedr-shell-python-console (= $bash_python_console_version), all-os-openedr-shell-python-module (= $bash_python_module_version), all-os-openedr-shell-command (= $bash_shell_command_version), all-os-openedr-shell-stdin (= $bash_shell_stdin_version)
+Provides: all-os-openedr-graphical-intake-selector (= $selector_version), all-os-openedr-shell-selector (= $bash_selector_version), all-os-openedr-shell-operands (= $bash_operand_version), all-os-openedr-shell-source-policy (= $bash_source_policy_version), all-os-openedr-shell-startup-policy (= $bash_startup_policy_version), all-os-openedr-shell-python-operand (= $bash_python_operand_version), all-os-openedr-shell-python-command (= $bash_python_command_version), all-os-openedr-shell-python-stdin (= $bash_python_stdin_version), all-os-openedr-shell-python-console (= $bash_python_console_version), all-os-openedr-shell-python-module (= $bash_python_module_version), all-os-openedr-shell-command (= $bash_shell_command_version), all-os-openedr-shell-stdin (= $bash_shell_stdin_version), all-os-openedr-stock-shell-operand (= $stock_shell_operand_version)
 Suggests: acl, apparmor, auditd, bpftrace, bubblewrap, clang-19, libbpf-dev, libc6-dev, linux-libc-dev, nftables, openssh-client, python3-nautilus, python3-pyudev, python3-seccomp, rsyslog, samba, samba-vfs-modules, wazuh-agent, weston, zenity
 Description: OpenEDR endpoint detection and protection preview for Linux
  The unprivileged collector writes local JSON process observations for Wazuh.

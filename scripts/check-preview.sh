@@ -1422,6 +1422,11 @@ with TemporaryDirectory() as temporary:
                                          {"download": True, "interactive": True, "split_output": True,
                                           "bash_operand": True, "terminal_selection": identity, "arguments": ["arg"]})
             send.reset_mock()
+            assert client_main(["--run-dash-operand", identity, str(document), "--", "arg"]) == 126
+            send.assert_called_once_with(client_socket.return_value.__enter__.return_value,
+                                         {"download": True, "interactive": True, "split_output": True,
+                                          "dash_operand": True, "terminal_selection": identity, "arguments": ["arg"]})
+            send.reset_mock()
             assert client_main(["--match-python-operand", str(document), str(selected.fileno())]) == 0
             assert client_main(["--run-python-operand", identity, str(document), "--", "arg"]) == 126
             send.assert_called_once_with(client_socket.return_value.__enter__.return_value,
@@ -1430,17 +1435,23 @@ with TemporaryDirectory() as temporary:
         with outside.open("rb") as native, redirect_stdout(StringIO()) as output, \
                 patch("all_os_openedr.launch_broker.identify_terminal_selection",
                       return_value=(INTAKE_NOT_ENROLLED, file_identity(outside.stat()))), \
-                patch("all_os_openedr.launch_broker.administrator_controls_path", return_value=False) as trusted:
-            command = ["--match-python-operand", str(outside), str(native.fileno())]
-            assert client_main(command) == LAUNCH_FAILED
-            assert output.getvalue() == ""
-            trusted.return_value = True
-            assert client_main(command) == INTAKE_NOT_ENROLLED
-            assert output.getvalue().strip() == file_identity(outside.stat())
+                patch("all_os_openedr.launch_broker.administrator_controls_path") as trusted, \
+                patch("all_os_openedr.launch_broker.match_graphical_intake", return_value=0):
+            for selector in ("--match-python-operand", "--match-stock-shell-operand"):
+                command = [selector, str(outside), str(native.fileno())]
+                trusted.return_value = False
+                assert client_main(command) == LAUNCH_FAILED
+                assert output.getvalue() == ""
+                trusted.return_value = True
+                assert client_main(command) == INTAKE_NOT_ENROLLED
+                assert output.getvalue().strip() == file_identity(outside.stat())
+                output.seek(0)
+                output.truncate(0)
         with patch("all_os_openedr.launch_broker.match_graphical_intake", return_value=TERMINAL_UNENROLLED) as scope:
             command = ["--match-python-operand", str(outside.with_name("missing.py")), "-1"]
             assert client_main(command) == TERMINAL_UNENROLLED
             assert client_main(["--match-python-command", "", "-1"]) == TERMINAL_UNENROLLED
+            assert client_main(["--match-stock-shell-operand", "missing", "-1"]) == TERMINAL_UNENROLLED
             scope.assert_called_with(None, ordinary=True, terminal=True, bash_operand=True)
             scope.return_value = INTAKE_NOT_ENROLLED
             assert client_main(command) == LAUNCH_FAILED
@@ -2325,8 +2336,9 @@ bash_python_console_version=$(sh packaging/debian/bash-containment/build-local.s
 bash_python_module_version=$(sh packaging/debian/bash-containment/build-local.sh --python-module-version)
 bash_shell_command_version=$(sh packaging/debian/bash-containment/build-local.sh --shell-command-version)
 bash_shell_stdin_version=$(sh packaging/debian/bash-containment/build-local.sh --shell-stdin-version)
+stock_shell_operand_version=$(sh packaging/debian/bash-containment/build-local.sh --stock-shell-operand-version)
 test "$(dpkg-deb --field "$package" Provides)" = \
-    "all-os-openedr-graphical-intake-selector (= $selector_version), all-os-openedr-shell-selector (= $bash_selector_version), all-os-openedr-shell-operands (= $bash_operand_version), all-os-openedr-shell-source-policy (= $bash_source_policy_version), all-os-openedr-shell-startup-policy (= $bash_startup_policy_version), all-os-openedr-shell-python-operand (= $bash_python_operand_version), all-os-openedr-shell-python-command (= $bash_python_command_version), all-os-openedr-shell-python-stdin (= $bash_python_stdin_version), all-os-openedr-shell-python-console (= $bash_python_console_version), all-os-openedr-shell-python-module (= $bash_python_module_version), all-os-openedr-shell-command (= $bash_shell_command_version), all-os-openedr-shell-stdin (= $bash_shell_stdin_version)"
+    "all-os-openedr-graphical-intake-selector (= $selector_version), all-os-openedr-shell-selector (= $bash_selector_version), all-os-openedr-shell-operands (= $bash_operand_version), all-os-openedr-shell-source-policy (= $bash_source_policy_version), all-os-openedr-shell-startup-policy (= $bash_startup_policy_version), all-os-openedr-shell-python-operand (= $bash_python_operand_version), all-os-openedr-shell-python-command (= $bash_python_command_version), all-os-openedr-shell-python-stdin (= $bash_python_stdin_version), all-os-openedr-shell-python-console (= $bash_python_console_version), all-os-openedr-shell-python-module (= $bash_python_module_version), all-os-openedr-shell-command (= $bash_shell_command_version), all-os-openedr-shell-stdin (= $bash_shell_stdin_version), all-os-openedr-stock-shell-operand (= $stock_shell_operand_version)"
 previous=
 for version in 0.1.0-nightly.20260101.gffffffffffff 0.1.0-nightly.20260101.r.9.gffffffffffff \
     0.1.0-nightly.20260101.r.10.g000000000000 0.1.0; do
