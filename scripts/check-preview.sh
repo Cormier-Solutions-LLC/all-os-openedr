@@ -2446,7 +2446,7 @@ if grep -q '^AmbientCapabilities=' "$work/package/usr/lib/systemd/system/all-os-
 fi
 cmp packaging/debian/all-os-openedr-launch@.service \
     "$work/package/usr/lib/systemd/system/all-os-openedr-launch@.service"
-grep -Fxq 'RuntimeMaxSec=150s' "$work/package/usr/lib/systemd/system/all-os-openedr-launch@.service"
+grep -Fxq 'RuntimeMaxSec=180s' "$work/package/usr/lib/systemd/system/all-os-openedr-launch@.service"
 test -x "$work/package/usr/lib/all-os-openedr/all-os-openedr-ima-audit"
 test -x "$work/package/usr/bin/all-os-openedr-apparmor-policy"
 test -x "$work/package/usr/bin/all-os-openedr-samba-policy"

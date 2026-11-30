@@ -15,7 +15,7 @@ ProtectSystem=strict
 PrivateTmp=yes
 TemporaryFileSystem=/run/all-os-openedr-export:rw,nosuid,nodev,noexec,size=16M,mode=1777
 UMask=0077
-# The broker bounds an interactive Python console to 120 seconds.
-RuntimeMaxSec=150s
+# Allow the 120-second console deadline plus request setup and cleanup.
+RuntimeMaxSec=180s
 TasksMax=48
 MemoryMax=256M
