@@ -62,7 +62,9 @@ ORDINARY_DESKTOP_SCRIPT = 5
 DESKTOP_DESCRIPTOR_REFUSED = 6
 TERMINAL_UNENROLLED = 7
 TERMINAL_NATIVE_ROUTES = {INTAKE_NOT_ENROLLED, TERMINAL_UNENROLLED}
-TERMINAL_FILE_ROUTES = {0, ORDINARY_GRAPHICAL_DOWNLOAD, ORDINARY_DESKTOP_SCRIPT, *TERMINAL_NATIVE_ROUTES}
+TERMINAL_DOWNLOAD_ROUTES = {0: "--intake-only", ORDINARY_GRAPHICAL_DOWNLOAD: "--ordinary-download",
+                            ORDINARY_DESKTOP_SCRIPT: "--ordinary-script"}
+TERMINAL_FILE_ROUTES = {*TERMINAL_DOWNLOAD_ROUTES, *TERMINAL_NATIVE_ROUTES}
 PEER = struct.Struct("=iII")
 IO_READY = {"ready_for_io": True}
 IO_OPTIONS = ("interactive", "document", "export", "graphical")
@@ -574,21 +576,48 @@ def terminal_route(path, resolved, *, descriptor=False, activation_path=None):
     return route
 
 
-def select_terminal(path, *, descriptor=False, activation_path=None):
+def identify_terminal_selection(path, *, descriptor=False, activation_path=None, shell=False):
     try:
         path = str(Path(path).absolute())
         if activation_path is not None:
             activation_path = str(Path(activation_path).absolute())
         with open_terminal_selection(activation_path or path) as (resolved, _, descriptor_fd, metadata):
             route = terminal_route(path, resolved, descriptor=descriptor, activation_path=activation_path)
+            if shell and route in TERMINAL_DOWNLOAD_ROUTES and (
+                    metadata.st_uid != os.getuid() or not metadata.st_mode & stat.S_IXUSR):
+                return LAUNCH_FAILED, None
             if route in TERMINAL_FILE_ROUTES:
                 identity = file_identity(metadata)
                 if identity != file_identity(os.fstat(descriptor_fd)):
-                    return LAUNCH_FAILED
-                print(identity)
-            return INTAKE_NOT_ENROLLED if route == TERMINAL_UNENROLLED else route
+                    return LAUNCH_FAILED, None
+                return route, identity
+            return route, None
     except (OSError, ValueError, RuntimeError):
+        return LAUNCH_FAILED, None
+
+
+def select_terminal(path, *, descriptor=False, activation_path=None):
+    route, identity = identify_terminal_selection(path, descriptor=descriptor, activation_path=activation_path)
+    if identity is not None:
+        print(identity)
+    return INTAKE_NOT_ENROLLED if route == TERMINAL_UNENROLLED else route
+
+
+def select_shell(path):
+    route, identity = identify_terminal_selection(path, shell=True)
+    if route in TERMINAL_DOWNLOAD_ROUTES:
+        print(identity)
+        return 0
+    return INTAKE_NOT_ENROLLED if route in TERMINAL_NATIVE_ROUTES else LAUNCH_FAILED
+
+
+def run_shell_selection(path, identity, arguments):
+    route, observed = identify_terminal_selection(path, shell=True)
+    if route not in TERMINAL_DOWNLOAD_ROUTES or observed != identity:
+        print("OpenEDR could not verify the selected shell executable", file=sys.stderr)
         return LAUNCH_FAILED
+    return client_main(["--interactive", TERMINAL_DOWNLOAD_ROUTES[route], f"--terminal-selection={identity}",
+                        f"--download={path}", *(f"--argument={argument}" for argument in arguments)])
 
 
 def run_terminal_native(identity, path):
@@ -899,6 +928,10 @@ def client_main(args=None, *, input_enabled=True):
         return select_terminal(args[1], descriptor=True, activation_path=args[2] if len(args) == 3 else None)
     if len(args) == 3 and args[0] == "--run-terminal-native":
         return run_terminal_native(args[1], args[2])
+    if len(args) == 2 and args[0] == "--match-shell-open":
+        return select_shell(args[1])
+    if len(args) >= 4 and args[0] == "--run-shell-selection" and args[3] == "--":
+        return run_shell_selection(args[2], args[1], args[4:])
     if len(args) in (2, 3) and args[0] == "--match-desktop-descriptor":
         activation_path = args[2] if len(args) == 3 else None
         return match_graphical_intake(args[1], ordinary=True, descriptor=True, activation_path=activation_path)
@@ -942,7 +975,8 @@ def client_main(args=None, *, input_enabled=True):
     if options.application is not None and not APPLICATION.fullmatch(options.application):
         parser.error("Use a lowercase application name with letters, digits, and hyphens")
     if options.argument is not None:
-        if options.download is None or options.ordinary_download or options.ordinary_script:
+        if options.download is None or ((options.ordinary_download or options.ordinary_script)
+                                       and options.terminal_selection is None):
             parser.error("--argument requires an explicit --download launch")
         if not valid_arguments(options.argument):
             parser.error(f"Use up to {MAX_ARGUMENTS} UTF-8 arguments of at most {MAX_ARGUMENT_BYTES} bytes each")

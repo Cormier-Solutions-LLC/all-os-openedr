@@ -20,3 +20,7 @@ uses [LGPL-2.0-or-later](packaging/debian/nautilus-intake/COPYING.LIB) for the p
 itself. The build recipe preserves Debian's Nautilus copyright notices, the
 package's GPL-3-or-later terms, and the upstream file-level notices. It produces
 corresponding source alongside the locally built Nautilus packages.
+
+The separate [Debian Bash patch](packaging/debian/bash-containment/openedr-execute.patch)
+uses [GPL-3.0-or-later](packaging/debian/bash-containment/COPYING). Bash retains
+its Free Software Foundation copyright and the upstream and Debian notices.

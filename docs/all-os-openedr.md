@@ -602,6 +602,17 @@ sudo all-os-openedr-enroll-intake desktop-downloads alex /home/alex/Downloads --
 
 The desktop action covers a script selected from the enrolled folder. Explicit reads by host interpreters from ordinary filesystems require separate protection. Use the read-protected intake when the kernel must deny ordinary users access to unsigned script contents.
 
+#### Test containment of direct Bash launches
+
+The Debian 13 Bash source patch builds a separate shell for testing direct commands such as `./program` and `./script.sh`. Install the matching All OS OpenEDR build and activate enrollment with native execution protection. Configure the managed Downloads folder and protected intake as described above. On the build host, enable Debian source packages and download Debian's `bash` source version `5.2.37-2`. Build the separate shell from the matching `.dsc` and its accompanying archives.
+
+```sh
+sh packaging/debian/bash-containment/build-local.sh ./bash_5.2.37-2.dsc ./bash-build
+./bash-build/all-os-openedr-bash --noprofile --norc
+```
+
+In that shell, run a supported executable owned by the enrolled account with its owner execute bit set. A direct launch from either managed location checks the file identity before sending the exact program to the broker. The broker receives up to 16 literal arguments of up to 256 UTF-8 bytes each and connects standard input to the contained process. The client's stdout carries bounded plain text combining the contained program's stdout and stderr. The shell returns the contained program's exit status. Native system commands use the regular Bash execution path. Keep the booted IMA policy active for direct launches from other shells and programs. Explicit interpreter invocations such as `bash script.sh` are outside the direct launch hook.
+
 #### Configure a protected Downloads directory manually
 
 For a Downloads directory on an IMA read-protected volume, add a `download_intakes` object to the managed volume launch policy. Map each enrolled UID to its relative intake directory. Keep the account in `download_uids` and configure the existing `filesystem`, `uuid`, and `applications` settings. Enable `all-os-openedr-intake.socket` after setting up the root-owned volume and the broker's existing IMA read exemption. The ordinary `--download` command and desktop action use the intake socket when the client encounters a permission error opening a file.

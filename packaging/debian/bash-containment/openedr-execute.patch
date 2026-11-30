@@ -1,0 +1,136 @@
+--- a/execute_cmd.c
++++ b/execute_cmd.c
+@@ -53,4 +53,9 @@
+
+ #include <errno.h>
++#include <linux/memfd.h>
++#include <poll.h>
++#include <sys/mman.h>
++#include <sys/pidfd.h>
++#include <sys/wait.h>
+
+ #if !defined (errno)
+@@ -5948,4 +5953,111 @@
+ /* Call execve (), handling interpreting shell scripts, and handling
+    exec failures. */
++static char *const openedr_environment[] = {"PATH=/usr/bin:/bin", "LANG=C.UTF-8", (char *) 0};
++static const char openedr_client[] = "/usr/bin/all-os-openedr-run";
++
++/* Wait for the selector to exit before reading its fixed-size response. */
++static int
++openedr_selection (const char *command, char identity[66])
++{
++  struct pollfd completion;
++  sigset_t blocked, saved;
++  pid_t child, waited;
++  int output, status, result = EX_NOEXEC;
++  ssize_t length;
++
++  output = memfd_create ("openedr-shell-selection", MFD_CLOEXEC | MFD_NOEXEC_SEAL);
++  if (output < 0)
++    return EX_NOEXEC;
++  sigemptyset (&blocked);
++  sigaddset (&blocked, SIGCHLD);
++  if (sigprocmask (SIG_BLOCK, &blocked, &saved) < 0)
++    {
++      close (output);
++      return EX_NOEXEC;
++    }
++  child = fork ();
++  if (child == 0)
++    {
++      char *probe[] = {(char *) openedr_client, "--match-shell-open", (char *) command, (char *) 0};
++      if (dup2 (output, STDOUT_FILENO) < 0 || fcntl (STDOUT_FILENO, F_SETFD, 0) < 0)
++        _exit (EX_NOEXEC);
++      if (output != STDOUT_FILENO)
++        close (output);
++      if (sigprocmask (SIG_SETMASK, &saved, (sigset_t *) 0) < 0)
++        _exit (EX_NOEXEC);
++      execve (openedr_client, probe, openedr_environment);
++      _exit (EX_NOEXEC);
++    }
++  if (child > 0)
++    {
++      completion.fd = pidfd_open (child, 0);
++      completion.events = POLLIN;
++      if (completion.fd >= 0 && poll (&completion, 1, 10000) > 0 && (completion.revents & POLLIN))
++        {
++          waited = waitpid (child, &status, WNOHANG);
++          if (waited == child && WIFEXITED (status))
++            {
++              length = pread (output, identity, 66, 0);
++              if (WEXITSTATUS (status) == 3 && length == 0)
++                result = 3;
++              else if (WEXITSTATUS (status) == 0 && length == 65 && identity[64] == '\n')
++                {
++                  identity[64] = '\0';
++                  if (strspn (identity, "0123456789abcdef") == 64)
++                    result = 0;
++                }
++            }
++        }
++      else
++        {
++          kill (child, SIGKILL);
++          /* If the child is still exiting, Bash's SIGCHLD handler will reap it. */
++          waitpid (child, &status, WNOHANG);
++        }
++      if (completion.fd >= 0)
++        close (completion.fd);
++    }
++  sigprocmask (SIG_SETMASK, &saved, (sigset_t *) 0);
++  close (output);
++  return result;
++}
++
++/* Return 0 when Bash should use its normal execution path. */
++static int
++openedr_exec (const char *command, char **args)
++{
++  char identity[66];
++  struct stat metadata;
++  int route, count, index;
++  char **forward;
++
++  if (current_user.uid == 0 || current_user.uid != current_user.euid ||
++      current_user.gid != current_user.egid || privileged_mode || restricted ||
++      stat (command, &metadata) < 0 || !S_ISREG (metadata.st_mode) ||
++      metadata.st_uid != current_user.uid || (metadata.st_mode & S_IXUSR) == 0)
++    return 0;
++
++  route = openedr_selection (command, identity);
++  if (route == 3)
++    return 0;
++  if (route != 0)
++    return EX_NOEXEC;
++
++  for (count = 1; args[count]; count++)
++    ;
++  forward = xmalloc ((count + 5) * sizeof (char *));
++  forward[0] = (char *) openedr_client;
++  forward[1] = "--run-shell-selection";
++  forward[2] = identity;
++  forward[3] = (char *) command;
++  forward[4] = "--";
++  for (index = 1; index <= count; index++)
++    forward[index + 4] = args[index];
++  execve (openedr_client, forward, openedr_environment);
++  free (forward);
++  return EX_NOEXEC;
++}
++
++
+ int
+ shell_execve (command, args, env)
+@@ -5956,4 +6068,11 @@
+   char sample[HASH_BANG_BUFSIZ];
+   int sample_len;
++
++  if (openedr_exec (command, args) != 0)
++    {
++      internal_error (_("%s: OpenEDR refused the shell launch"), command);
++      errno = EACCES;
++      return EX_NOEXEC;
++    }
+
+   SETOSTYPE (0);		/* Some systems use for USG/POSIX semantics */
