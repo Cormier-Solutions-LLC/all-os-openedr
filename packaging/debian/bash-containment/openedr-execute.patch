@@ -10,7 +10,7 @@
 +#include <sys/wait.h>
 
  #if !defined (errno)
-@@ -5948,4 +5953,460 @@
+@@ -5948,4 +5953,520 @@
  /* Call execve (), handling interpreting shell scripts, and handling
     exec failures. */
 +static char *const openedr_environment[] = {"PATH=/usr/bin:/bin", "LANG=C.UTF-8", (char *) 0};
@@ -265,37 +265,88 @@
 +  return openedr_client_launch ("--run-python-operand", args[index], identity, args + index + 1);
 +}
 +
++int
++openedr_shell_stdin (int bash, const char *name, char **arguments, int supported)
++{
++  char identity[66] = {0};
++  int route;
++
++  if (isatty (STDIN_FILENO) || current_user.uid == 0 || current_user.uid != current_user.euid ||
++      current_user.gid != current_user.egid)
++    return 0;
++  route = openedr_selection ("", -1, "--match-shell-command", identity);
++  if (route == OPENEDR_UNENROLLED)
++    return 0;
++  if (route != OPENEDR_CONTAINED || !supported)
++    return EX_NOEXEC;
++  return openedr_client_launch (bash ? "--run-bash-stdin" : "--run-dash-stdin", name, identity, arguments);
++}
++
++/* Bash 5.2 accepts these remaining long names with one or two leading dashes. */
 +static int
-+openedr_shell_command (char **args, int bash)
++openedr_bash_long_flag (const char *name)
++{
++  static const char *const flags[] = {
++    "debug", "debugger", "dump-po-strings", "dump-strings", "login", "noediting", "posix",
++    "pretty-print", "protected", "restricted", "verbose", "wordexp", (const char *) 0
++  };
++  int i;
++
++  for (i = 0; flags[i]; i++)
++    if (STREQ (name, flags[i]))
++      return 1;
++  return 0;
++}
++
++static int
++openedr_shell_source (char **args, int bash)
 +{
 +  char identity[66] = {0};
 +  char *default_arguments[] = {args[0], (char *) 0};
-+  char *option;
-+  int i, route, supported = 1;
++  const char *option, *name, *letter;
++  int i, route, supported = 1, from_stdin = 0, bash_long = bash;
 +
 +  for (i = 1; (option = args[i]); i++)
 +    {
-+      if ((option[0] != '-' && option[0] != '+') || option[1] == '\0' || STREQ (option, "--"))
-+        return 0;
-+      if (bash && (STREQ (option, "--noprofile") || STREQ (option, "--norc")))
-+        continue;
-+      if (bash && (STREQ (option, "--rcfile") || STREQ (option, "-rcfile") ||
-+                   STREQ (option, "--init-file") || STREQ (option, "-init-file")))
++      if (option[0] != '-' && option[0] != '+')
++        break;
++      if (STREQ (option, "-") || STREQ (option, "--"))
 +        {
-+          if (args[i + 1] == 0)
-+            return 0;
 +          i++;
-+          supported = 0;
-+          continue;
++          break;
 +        }
-+      if (option[0] == '-' && option[1] != '-' && strchr (option + 1, 'c'))
++      if (bash_long && option[0] == '-')
++        {
++          name = option + 1 + (option[1] == '-');
++          if (STREQ (name, "help") || STREQ (name, "version"))
++            return 0;
++          if (STREQ (name, "noprofile") || STREQ (name, "norc"))
++            continue;
++          if (STREQ (name, "rcfile") || STREQ (name, "init-file"))
++            {
++              if (args[i + 1] == 0)
++                return 0;
++              i++;
++              supported = 0;
++              continue;
++            }
++          if (openedr_bash_long_flag (name))
++            {
++              supported = 0;
++              continue;
++            }
++        }
++      bash_long = 0;
++      if (option[1] == '-')
++        return 0;   /* An unknown long option is rejected by the stock shell. */
++      if (strchr (option + 1, 'c'))
 +        {
 +          int source = i + 1;
 +
 +          route = openedr_selection ("", -1, "--match-shell-command", identity);
 +          if (route == OPENEDR_UNENROLLED)
 +            return 0;
-+          if (route != OPENEDR_CONTAINED || !supported || !STREQ (option, "-c") || args[source] == 0)
++          if (route != OPENEDR_CONTAINED || !supported || from_stdin || !STREQ (option, "-c") || args[source] == 0)
 +            return EX_NOEXEC;
 +          if (STREQ (args[source], "--"))
 +            source++;
@@ -306,16 +357,25 @@
 +          return openedr_client_launch (bash ? "--run-bash-command" : "--run-dash-command", args[source], identity,
 +                                        args[source + 1] ? args + source + 1 : default_arguments);
 +        }
-+      supported = 0;
-+      if (STREQ (option, "-o") || STREQ (option, "+o") ||
-+          (bash && (STREQ (option, "-O") || STREQ (option, "+O"))))
++      if (STREQ (option, "-s") && !from_stdin)
 +        {
-+          if (args[i + 1] == 0 || args[i + 1][0] == '-' || args[i + 1][0] == '+')
-+            continue;
-+          i++;
++          from_stdin = 1;
++          continue;
 +        }
++      supported = 0;
++      if (strchr (option + 1, 's'))
++        from_stdin = 1;
++      for (letter = option + 1; *letter && args[i + 1]; letter++)
++        if (*letter == 'o' || (bash && *letter == 'O'))
++          {
++            i++;
++            if (!bash && *letter == 'o' && STREQ (args[i], "stdin"))
++              from_stdin = 1;
++          }
 +    }
-+  return 0;
++  if (args[i] && !from_stdin)
++    return 0;   /* An explicit script-file operand has its own launch policy. */
++  return openedr_shell_stdin (bash, args[0], args + i, supported);
 +}
 +
 +static int
@@ -357,7 +417,7 @@
 +      if (bash || openedr_same_executable (&metadata, openedr_dash))
 +        {
 +          close (selected);
-+          return openedr_shell_command (args, bash);
++          return openedr_shell_source (args, bash);
 +        }
 +    }
 +  if (!S_ISREG (metadata.st_mode) || metadata.st_uid != current_user.uid || (metadata.st_mode & S_IXUSR) == 0)
@@ -471,7 +531,7 @@
 +
  int
  shell_execve (command, args, env)
-@@ -5956,4 +6417,14 @@
+@@ -5956,4 +6477,14 @@
    char sample[HASH_BANG_BUFSIZ];
    int sample_len;
 +
@@ -486,7 +546,7 @@
 +    return i;
 
    SETOSTYPE (0);		/* Some systems use for USG/POSIX semantics */
-@@ -5962,4 +6433,11 @@
+@@ -5962,4 +6493,11 @@
    CHECK_TERMSIG;
    SETOSTYPE (1);
 +
@@ -500,10 +560,11 @@
    /* If we get to this point, then start checking out the file.
 --- a/execute_cmd.h
 +++ b/execute_cmd.h
-@@ -77,4 +77,7 @@
+@@ -77,4 +77,8 @@
  extern int execute_command_internal PARAMS((COMMAND *, int, int, int, struct fd_bitmap *));
  extern int shell_execve PARAMS((char *, char **, char **));
 +extern int openedr_script_input PARAMS((const char *, char **, int, int, char *));
++extern int openedr_shell_stdin PARAMS((int, const char *, char **, int));
 +extern int openedr_source_input PARAMS((const char *, int, char *));
 +extern int openedr_startup_input PARAMS((const char *, int, char *));
  extern void setup_async_signals PARAMS((void));
@@ -528,7 +589,7 @@
 +  openedr_native_identity[0] = '\0';
    want_pending_command = locally_skip_execution = read_from_stdin = 0;
    default_input = stdin;
-@@ -694,5 +697,25 @@
+@@ -694,9 +697,47 @@
    else if (arg_index != argc && read_from_stdin == 0)
      {
 +      int openedr_status, openedr_script_supported;
@@ -554,7 +615,30 @@
 +        }
        arg_index = bind_args (argv, arg_index, argc, 1);	/* $1 ... $n */
      }
-@@ -1106,4 +1129,38 @@
+   else
+-    arg_index = bind_args (argv, arg_index, argc, 1);	/* $1 ... $n */
++    {
++      int openedr_status, openedr_stdin_supported;
++
++      openedr_stdin_supported = login_shell == 0 && act_like_sh == 0;
++#if defined (RESTRICTED_SHELL)
++      openedr_stdin_supported = openedr_stdin_supported && saverst == 0 && restricted_shell == 0;
++#endif
++      for (i = 1; i < arg_index; i++)
++        if (STREQ (argv[i], "--") == 0 && STREQ (argv[i], "-") == 0 && STREQ (argv[i], "-s") == 0 &&
++            STREQ (argv[i], "--noprofile") == 0 && STREQ (argv[i], "--norc") == 0)
++          openedr_stdin_supported = 0;
++      openedr_status = openedr_shell_stdin (1, dollar_vars[0], argv + arg_index, openedr_stdin_supported);
++      if (openedr_status)
++        {
++          internal_error (_("OpenEDR refused Bash standard input"));
++          sh_exit (openedr_status);
++        }
++      arg_index = bind_args (argv, arg_index, argc, 1);	/* $1 ... $n */
++    }
+
+   /* The startup files are run with `set -e' temporarily disabled. */
+@@ -1106,4 +1147,38 @@
  */
 
 +/* Only pathname literals and simple named parameters can select startup files. */
@@ -593,7 +677,7 @@
 +
  static void
  execute_env_file (env_file)
-@@ -1114,4 +1171,15 @@
+@@ -1114,4 +1189,15 @@
    if (env_file && *env_file)
      {
 +      if (current_user.uid != 0 && current_user.uid == current_user.euid &&
@@ -609,7 +693,7 @@
 +        }
        fn = expand_string_unsplit_to_string (env_file, Q_DOUBLE_QUOTES);
        if (fn && *fn)
-@@ -1594,4 +1662,15 @@
+@@ -1594,4 +1680,15 @@
      }
 
 +  if (fd >= 0 && openedr_native_identity[0])

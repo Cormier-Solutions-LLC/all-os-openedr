@@ -283,7 +283,7 @@ def sandbox(snapshot, arguments, timeout, script, on_created, *, streams=None, d
         shell_setup = []
         permissions = "0555"
         entrypoint = [PROGRAM]
-        python_stdin = python and script[1][:1] == ("stdin",)
+        source_stdin = script is not None and script[1][:1] == ("stdin",)
         if python:
             permissions = "0444"
             entrypoint = [str(PYTHON_EXECUTABLE), "-I", "-S", "-B", "-u"]
@@ -297,7 +297,7 @@ def sandbox(snapshot, arguments, timeout, script, on_created, *, streams=None, d
                 bootstrap = (f"import runpy, sys; sys.path.insert(0, {PROGRAM!r}); "
                              "runpy.run_module(sys.argv.pop(1), run_name='__main__', alter_sys=True)")
                 entrypoint.extend(("-c", bootstrap, script[1][1]))
-            elif python_stdin:
+            elif source_stdin:
                 if script[1][1]:
                     entrypoint.append(script[1][1])
             else:
@@ -309,7 +309,7 @@ def sandbox(snapshot, arguments, timeout, script, on_created, *, streams=None, d
             shell_setup = ["--setenv", "PATH", "/bin", "--symlink", "dash", "/bin/sh"]
             startup = []
             command_source = options == ("command",)
-            if shell == "bash" or command_source:
+            if shell == "bash" or command_source or source_stdin:
                 runtime += BASH_AMD64
                 startup = ["--noprofile", "--norc"]
             if command_source:
@@ -318,6 +318,9 @@ def sandbox(snapshot, arguments, timeout, script, on_created, *, streams=None, d
                              'IFS= read -r -d "" source <&3 || :; exec 3<&-; '
                              'shell=$1; shift; exec "$shell" -c -- "$source" "$@"')
                 entrypoint = ["/bin/bash", *startup, "-c", bootstrap, "openedr-shell", f"/bin/{shell}"]
+            elif source_stdin:
+                bootstrap = 'shell=$1; name=$2; shift 2; exec -a "$name" "$shell" -s -- "$@"'
+                entrypoint = ["/bin/bash", *startup, "-c", bootstrap, "openedr-shell", f"/bin/{shell}", options[1]]
             else:
                 entrypoint = [f"/bin/{shell}", *startup, *options, "--", PROGRAM]
         for source, destination in runtime:
@@ -328,7 +331,7 @@ def sandbox(snapshot, arguments, timeout, script, on_created, *, streams=None, d
             bindings.extend(("--ro-bind", source, destination))
         descriptors = (fd, status_fd, filter_fd)
         program_binding = ["--perms", permissions, "--ro-bind-data", str(fd), PROGRAM]
-        if python_stdin:
+        if source_stdin:
             outputs = streams[1:] if streams is not None else (subprocess.DEVNULL,)
             streams = (fd, *outputs)
             descriptors = (status_fd, filter_fd)

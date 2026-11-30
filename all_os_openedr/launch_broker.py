@@ -61,8 +61,9 @@ MAX_WORKSPACES = 16
 LAUNCH_TIMEOUT = 30
 COMMAND_SOURCE_LIMIT = 128 * 1024 - 1  # One Linux argument also includes its terminating NUL.
 SHELL_COMMANDS = {"--run-bash-command": "bash", "--run-dash-command": "dash"}
-PYTHON_STDIN_LIMIT = 1024 * 1024
-PYTHON_STDIN_TIMEOUT = 10
+SHELL_STDIN = {"--run-bash-stdin": "bash", "--run-dash-stdin": "dash"}
+STDIN_SOURCE_LIMIT = 1024 * 1024
+STDIN_SOURCE_TIMEOUT = 10
 PYTHON_CONSOLE_TIMEOUT = 120
 PYTHON_CONSOLE_SOURCE = (
     b"import sys\n"
@@ -808,32 +809,38 @@ def run_shell_selection(path, identity, arguments, *, operand_option=None):
     return client_main(options)
 
 
-def read_python_stdin():
+def read_stdin_source():
     if sys.stdin is None or sys.stdin.isatty():
-        raise ValueError("Python source requires noninteractive standard input")
+        raise ValueError("Source requires noninteractive standard input")
 
     def expire(*_):
-        raise TimeoutError("Python source collection expired")
+        raise TimeoutError("Source collection expired")
 
     previous = signal.signal(signal.SIGALRM, expire)
     try:
-        signal.setitimer(signal.ITIMER_REAL, PYTHON_STDIN_TIMEOUT)
-        data = sys.stdin.buffer.read(PYTHON_STDIN_LIMIT + 1)
+        signal.setitimer(signal.ITIMER_REAL, STDIN_SOURCE_TIMEOUT)
+        data = sys.stdin.buffer.read(STDIN_SOURCE_LIMIT + 1)
     finally:
         signal.setitimer(signal.ITIMER_REAL, 0)
         signal.signal(signal.SIGALRM, previous)
-    if len(data) > PYTHON_STDIN_LIMIT:
-        raise ValueError("Python source exceeds the standard input limit")
+    if len(data) > STDIN_SOURCE_LIMIT:
+        raise ValueError("Source exceeds the standard input limit")
     return data
+
+
+def valid_shell_name(name):
+    return isinstance(name, str) and bool(name) and not name.startswith("-") and valid_arguments([name])
 
 
 def run_interpreter_source(command, arguments, *, stdin_operand=None, console=False, module_archive=None, shell=None):
     interpreter = "Shell" if shell is not None else "Python"
+    shell_stdin = shell is not None and stdin_operand is not None
     if console and (sys.stdin is None or not sys.stdin.isatty()):
         print("Contained Python console requires a terminal", file=sys.stderr)
         return LAUNCH_FAILED
     try:
-        if not valid_arguments(arguments) or (stdin_operand == "" and arguments):
+        if (not valid_arguments(arguments) or (stdin_operand == "" and arguments)
+                or (shell_stdin and not valid_shell_name(stdin_operand))):
             raise ValueError("Invalid command selection")
         if module_archive is not None:
             source = module_archive
@@ -849,7 +856,9 @@ def run_interpreter_source(command, arguments, *, stdin_operand=None, console=Fa
         print(message, file=sys.stderr)
         return LAUNCH_FAILED
     request = {"download": True, "interactive": True, "split_output": True, "arguments": arguments}
-    if shell is not None:
+    if shell_stdin:
+        request.update(shell_stdin=shell, shell_name=stdin_operand)
+    elif shell is not None:
         request["shell_command"] = shell
     elif module_archive is not None:
         request["python_module"] = command
@@ -866,10 +875,10 @@ def run_interpreter_source(command, arguments, *, stdin_operand=None, console=Fa
             if reply == IO_READY:
                 if stdin_operand is not None and not console:
                     try:
-                        source = read_python_stdin()
+                        source = read_stdin_source()
                     except (OSError, ValueError):
-                        print(f"Python standard input must reach EOF within {PYTHON_STDIN_TIMEOUT} seconds "
-                              f"and fit within {PYTHON_STDIN_LIMIT} bytes", file=sys.stderr)
+                        print(f"{interpreter} standard input must reach EOF within {STDIN_SOURCE_TIMEOUT} seconds "
+                              f"and fit within {STDIN_SOURCE_LIMIT} bytes", file=sys.stderr)
                         return LAUNCH_FAILED
                 if not console:
                     send_snapshot(connection, source, DOWNLOAD_TIMEOUT)
@@ -1076,8 +1085,9 @@ def service(connection, *, intake_only=False):
     python_console = "python_repl" in request
     python_module = "python_module" in request
     python_source = python_module or python_console or python_stdin or "python_command" in request
-    shell_source = "shell_command" in request
-    shell = request.get("shell_command")
+    shell_stdin = "shell_stdin" in request
+    shell_source = shell_stdin or "shell_command" in request
+    shell = request.get("shell_stdin" if shell_stdin else "shell_command")
     operand_fields = request.keys() & SCRIPT_OPERANDS.keys()
     operand_field = next(iter(operand_fields), None)
     ordinary_kind = request.get("ordinary_kind")
@@ -1100,9 +1110,10 @@ def service(connection, *, intake_only=False):
                  and (not uses_operand or request[source_field] == "-" or not request.get("arguments")))
     elif shell_source:
         required = ("download", "interactive", "split_output")
-        valid = (not intake_only and request.keys() <= {*required, "arguments", "shell_command"}
-                 and all(request.get(field) is True for field in required)
-                 and shell in ("bash", "dash") and bool(request.get("arguments")))
+        fields = {"shell_stdin", "shell_name"} if shell_stdin else {"shell_command"}
+        valid = (not intake_only and request.keys() <= {*required, "arguments", *fields}
+                 and all(request.get(field) is True for field in required) and shell in ("bash", "dash")
+                 and (valid_shell_name(request.get("shell_name")) if shell_stdin else bool(request.get("arguments"))))
     elif intake_viewer:
         valid = (request.keys() <= {"application", "intake_document", "document_selection", "document", "interactive",
                                     "graphical", "viewer_ready"}
@@ -1168,10 +1179,10 @@ def service(connection, *, intake_only=False):
         event["openedr_containment_application"] = "Python standard input" if python_stdin else "Python command"
         script_input = ("stdin", request["python_stdin"]) if python_stdin else ("command",)
     elif shell_source:
-        event["openedr_containment_application"] = "Shell command"
+        event["openedr_containment_application"] = "Shell standard input" if shell_stdin else "Shell command"
         event["openedr_containment_interpreter"] = shell
         script_operand = shell
-        script_input = ("command",)
+        script_input = ("stdin", request["shell_name"]) if shell_stdin else ("command",)
     requested = request.keys() & set(IO_OPTIONS)
     for key in IO_OPTIONS:
         if key in requested and not (app.get(key, False) or uid in app.get(f"{key}_uids", ())):
@@ -1248,7 +1259,7 @@ def service(connection, *, intake_only=False):
                     if python_module:
                         limit = MODULE_LIMIT
                     elif python_source or shell_source:
-                        limit = PYTHON_STDIN_LIMIT if python_stdin else COMMAND_SOURCE_LIMIT
+                        limit = STDIN_SOURCE_LIMIT if python_stdin or shell_stdin else COMMAND_SOURCE_LIMIT
                     snapshot = stack.enter_context(receive_snapshot(
                         connection, limit=limit, name="openedr-download", timeout=DOWNLOAD_TIMEOUT,
                     ))
@@ -1523,6 +1534,8 @@ def client_main(args=None, *, input_enabled=True, expected_document=None, report
         return run_interpreter_source(args[2], args[4:])
     if len(args) >= 5 and args[0] in SHELL_COMMANDS and args[1] == "" and args[3] == "--":
         return run_interpreter_source(args[2], args[4:], shell=SHELL_COMMANDS[args[0]])
+    if len(args) >= 4 and args[0] in SHELL_STDIN and args[1] == "" and args[3] == "--":
+        return run_interpreter_source(None, args[4:], stdin_operand=args[2], shell=SHELL_STDIN[args[0]])
     if len(args) >= 4 and args[0] == "--run-python-stdin" and args[1] == "" and args[3] == "--" and args[2] in ("", "-"):
         return run_interpreter_source(None, args[4:], stdin_operand=args[2])
     if len(args) >= 4 and args[0] == "--run-python-repl" and args[1] == "" and args[3] == "--" and args[2] in ("", "-"):
