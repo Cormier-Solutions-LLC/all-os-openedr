@@ -1527,7 +1527,10 @@ for request in ({"download": "path"}, {"download": True, "application": "fixture
                 {"download": True, "export": "host-file"}, {"download": True, "path": "/host/file"},
                 {"download": True, "intake_path": "/srv/execution/downloads/alex/test"},
                 {"download": True, "libraries": [library]}, {"application": "fixture", "libraries": [library]},
-                {"download": True, "python": True}, {"application": "fixture", "python": True}):
+                {"download": True, "python": True}, {"application": "fixture", "python": True},
+                {"application": "fixture", "arguments": ["override"]},
+                *({"download": True, "arguments": value} for value in
+                  (None, "literal", [1], ["a\0b"], ["\udcff"], ["é" * 129], [""] * 17))):
     peer, worker = socket.socketpair()
     with peer, worker:
         send_message(peer, request)
@@ -1557,6 +1560,20 @@ with patch("all_os_openedr.launch_broker.PEER", SimpleNamespace(size=struct.calc
         assert receive_message(peer, 1)["exit_code"] == 0
         snapshot.assert_called_once_with(policy["filesystem"], policy["uuid"], "downloads/alex", intake_path, 1000)
         assert run_download.call_args.args[0] == "sealed"
+    arguments = ["--mode=batch", "words with spaces", "", "café", "$(literal)"]
+    for protected in (False, True):
+        peer, worker = socket.socketpair()
+        def receive_download(*args, **kwargs):
+            assert receive_message(peer, 1) == {"ready_for_io": True}
+            return nullcontext("uploaded")
+
+        with peer, worker, patch("all_os_openedr.launch_broker.receive_snapshot", side_effect=receive_download):
+            request = intake_request if protected else {"download": True}
+            send_message(peer, {**request, "arguments": arguments})
+            service(worker, intake_only=protected)
+            assert receive_message(peer, 1)["exit_code"] == 0
+            assert run_download.call_args.args[0] == ("sealed" if protected else "uploaded")
+            assert run_download.call_args.args[1].arguments == arguments
     for key in ("document", "export"):
         for protected in (False, True):
             peer, worker = socket.socketpair()
@@ -1580,6 +1597,12 @@ for key in ("document", "export"):
             raise AssertionError("Accepted invalid download file grant")
 peer, worker = socket.socketpair()
 with peer, worker:
+    try:
+        send_message(peer, {"download": True, "arguments": ["é" * 128] * 16})
+    except ValueError:
+        pass
+    else:
+        raise AssertionError("An oversized launch request was sent")
     peer.sendall(b" " * MAX_MESSAGE + b"\n")
     try:
         receive_message(worker, 1)

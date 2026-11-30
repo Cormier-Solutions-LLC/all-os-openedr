@@ -43,6 +43,8 @@ EXPORT_DIRECTORY = "/run/all-os-openedr-export"
 APPLICATION = re.compile(r"[a-z][a-z0-9-]{0,63}")
 MAX_MESSAGE = 4096
 MAX_POLICY = 65536
+MAX_ARGUMENTS = 16
+MAX_ARGUMENT_BYTES = 256
 LAUNCH_TIMEOUT = 30
 OUTPUT_LIMIT = 256 * 1024
 DOCUMENT_LIMIT = 8 * 1024 * 1024
@@ -90,8 +92,11 @@ def receive_message(connection, timeout):
 
 
 def send_message(connection, message):
+    payload = json.dumps(message, separators=(",", ":")).encode("utf-8") + b"\n"
+    if len(payload) > MAX_MESSAGE:
+        raise ValueError("Launch message is too large")
     connection.settimeout(3)
-    connection.sendall(json.dumps(message, separators=(",", ":")).encode("utf-8") + b"\n")
+    connection.sendall(payload)
 
 
 def read_local_file(path, limit):
@@ -206,6 +211,15 @@ def valid_uids(uids):
     return isinstance(uids, list) and all(type(uid) is int and 0 < uid < 0xFFFFFFFF for uid in uids)
 
 
+def valid_arguments(arguments):
+    try:
+        return (isinstance(arguments, list) and len(arguments) <= MAX_ARGUMENTS
+                and all(isinstance(arg, str) and "\0" not in arg and len(arg.encode("utf-8")) <= MAX_ARGUMENT_BYTES
+                        for arg in arguments))
+    except UnicodeEncodeError:
+        return False
+
+
 def parse_policy(value):
     base = {"schema", "catalog"}
     staged = {"filesystem", "uuid", "applications"}
@@ -317,8 +331,7 @@ def parse_policy(value):
             raise ValueError("Application paths must be relative to the execution volume")
         if not valid_uids(uids):
             raise ValueError("Invalid application caller UIDs")
-        if (not isinstance(arguments, list) or len(arguments) > 16
-                or any(not isinstance(arg, str) or "\0" in arg or len(arg.encode("utf-8")) > 256 for arg in arguments)):
+        if not valid_arguments(arguments):
             raise ValueError("Invalid application arguments")
     return filesystem, str(volume), catalog, applications, download_app
 
@@ -540,14 +553,15 @@ def service(connection, *, intake_only=False):
     intake_path = request.get("intake_path")
     name = request.get("application")
     if intake_only:
-        valid = (request.keys() <= {"download", "intake_path", *IO_OPTIONS}
+        valid = (request.keys() <= {"download", "intake_path", "arguments", *IO_OPTIONS}
                  and request.get("download") is True and isinstance(intake_path, str))
     elif download:
-        valid = request.keys() <= {"download", *IO_OPTIONS} and request["download"] is True
+        valid = request.keys() <= {"download", "arguments", *IO_OPTIONS} and request["download"] is True
     else:
         valid = (request.keys() <= {"application", *IO_OPTIONS} and isinstance(name, str)
                  and APPLICATION.fullmatch(name))
-    if (not valid or any(request.get(key, True) is not True for key in IO_OPTIONS)
+    if (not valid or not valid_arguments(request.get("arguments", []))
+            or any(request.get(key, True) is not True for key in IO_OPTIONS)
             or {"interactive", "graphical"} <= request.keys()):
         block("invalid_request")
         return
@@ -565,13 +579,13 @@ def service(connection, *, intake_only=False):
         block("request_not_authorized")
         return
     event["openedr_containment_application"] = "downloaded file" if download else name
-    requested = request.keys() - {"application", "download", "intake_path"}
+    requested = request.keys() - {"application", "download", "intake_path", "arguments"}
     for key in IO_OPTIONS:
         if key in requested and not (app.get(key, False) or uid in app.get(f"{key}_uids", ())):
             block(f"{key}_not_allowed")
             return
     options = SimpleNamespace(
-        catalog=catalog, arguments=app["arguments"], timeout=LAUNCH_TIMEOUT,
+        catalog=catalog, arguments=request.get("arguments", app["arguments"]), timeout=LAUNCH_TIMEOUT,
         catalog_target=download_app.get("catalog_target"),
         allow_python=app.get("python", False) or uid in app.get("python_uids", ()),
     )
@@ -764,6 +778,8 @@ def client_main(args=None, *, input_enabled=True):
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument("application", nargs="?", help="application name from the administrator's launch policy")
     parser.add_argument("--download", type=Path, help="run a selected local executable in containment")
+    parser.add_argument("--argument", action="append", metavar="VALUE",
+                        help="pass one literal argument to a selected download (repeatable)")
     download_source = parser.add_mutually_exclusive_group()
     download_source.add_argument("--intake-only", action="store_true", help="use the protected intake for a selected download")
     download_source.add_argument("--ordinary-download", action="store_true",
@@ -786,6 +802,11 @@ def client_main(args=None, *, input_enabled=True):
         parser.error("--ordinary-script requires --interactive --download FILE")
     if options.application is not None and not APPLICATION.fullmatch(options.application):
         parser.error("Use a lowercase application name with letters, digits, and hyphens")
+    if options.argument is not None:
+        if options.download is None or options.ordinary_download or options.ordinary_script:
+            parser.error("--argument requires an explicit --download launch")
+        if not valid_arguments(options.argument):
+            parser.error(f"Use up to {MAX_ARGUMENTS} UTF-8 arguments of at most {MAX_ARGUMENT_BYTES} bytes each")
     try:
         document = None
         download = None
@@ -828,6 +849,8 @@ def client_main(args=None, *, input_enabled=True):
                 request["document"] = True
             if options.export is not None:
                 request["export"] = True
+            if options.argument is not None:
+                request["arguments"] = options.argument
             send_message(connection, request)
             reply = receive_message(connection, LAUNCH_TIMEOUT + 10)
             if (options.download is not None or len(request) > 1) and reply == IO_READY:
