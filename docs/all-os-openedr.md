@@ -732,7 +732,7 @@ Use this mode for text-based jobs that can work with the sandbox's runtime and p
 
 #### Protected SFTP transfers
 
-Use a dedicated SFTP listener for accounts that need file transfer and the managed shell. The listener runs `internal-sftp` inside a root-owned jail, with the account's `transfer` directory as its writable area. Mount a dedicated ext4 filesystem at `/var/lib/all-os-openedr-sftp`. Keep protected files, additional mounts, and other uses of that filesystem outside this transfer setup. Provision a separate public key for transfer. The example binds a loopback listener on port 2222. Select the address and port intended for your transfer clients. [OpenSSH chroot configuration](https://manpages.debian.org/trixie/openssh-server/sshd_config.5.en.html#ChrootDirectory) · [SFTP-server options](https://manpages.debian.org/trixie/openssh-sftp-server/sftp-server.8.en.html)
+Use a dedicated SFTP listener for accounts that need file transfer and the managed shell. The listener runs `internal-sftp` inside a root-owned jail, with the account's `transfer` directory as its writable area. Mount a dedicated ext4 filesystem at `/var/lib/all-os-openedr-sftp`. OpenSSH requires root ownership and root-only write access on each component of the jail path. Keep protected files on other filesystems so no hard link can share an inode with a transfer file. The checker rejects nested mounts and other mounts of the transfer filesystem. Provision a separate public key for transfer. The example binds a loopback listener on port 2222. Select the address and port intended for your transfer clients. [OpenSSH chroot configuration](https://manpages.debian.org/trixie/openssh-server/sshd_config.5.en.html#ChrootDirectory) · [SFTP-server options](https://manpages.debian.org/trixie/openssh-sftp-server/sftp-server.8.en.html)
 
 ```sh
 uid=$(id -u alex)
@@ -748,7 +748,23 @@ sudo all-os-openedr-enroll-intake ssh-sftp-policy alex --bind 127.0.0.1 --port 2
 
 Before enabling the transfer listener, remove all `Subsystem` declarations and any `internal-sftp` forced commands from the listener used by the enrolled account for normal SSH. OpenSSH permits forced commands from keys as well as daemon configuration, so an external subsystem declaration can still open an in-process SFTP session. Run `ssh-login-policy --check` with `--separate-sftp` against the shell listener for each intended connection. Other users who need an existing subsystem can use a separate listener where the enrolled account is denied access. [OpenSSH forced command dispatch](https://raw.githubusercontent.com/openssh/openssh-portable/V_10_0_P1/session.c)
 
-Start the dedicated configuration with `/usr/sbin/sshd -D -e -f /etc/ssh/all-os-openedr-sftp.conf` in the site's service manager. Have the service require the transfer mount and recheck the installed configuration before start. Connect with `sftp -P 2222 alex@127.0.0.1` using the provisioned key. Verify an upload and download, a refused write outside `/transfer`, and a fresh normal SSH login. OpenSSH records authentication and session details in its local service log. The generated listener leaves transaction diagnostics to the SFTP client. To roll back, stop the dedicated listener, restore the previous validated shell-listener configuration if desired, and retain the transfer data and keys until the operator decides how to handle them. The jail and key paths include the UID and username. Reprovision these paths after an account rename, and retire them before reusing both identifiers.
+Run the dedicated configuration from the site's service manager. The following systemd unit uses the settings from the example and verifies the mount and listener each time it starts. Use a separate configuration and service name for each account.
+
+```ini
+[Unit]
+Description=Protected OpenEDR SFTP listener for alex
+After=network.target ssh.service
+RequiresMountsFor=/var/lib/all-os-openedr-sftp
+
+[Service]
+ExecStartPre=/usr/bin/all-os-openedr-enroll-intake ssh-sftp-policy alex --bind 127.0.0.1 --port 2222 --config /etc/ssh/all-os-openedr-sftp.conf
+ExecStart=/usr/sbin/sshd -D -e -f /etc/ssh/all-os-openedr-sftp.conf
+
+[Install]
+WantedBy=multi-user.target
+```
+
+Connect with `sftp -P 2222 alex@127.0.0.1` using the provisioned key. Verify an upload and download, a refused write outside `/transfer`, and a fresh normal SSH login. OpenSSH records authentication and session details in its local service log. The generated listener leaves transaction diagnostics to the SFTP client. To roll back, stop the dedicated listener, restore the previous validated shell-listener configuration if desired, and retain the transfer data and keys until the operator decides how to handle them. The jail and key paths include the UID and username. Reprovision these paths after an account rename, and retire them before reusing both identifiers.
 
 Restore the saved shell before withdrawing the account or removing the Bash package. The restore record follows the local UID across username, home, and group changes, and restoration works with the local broker down. The package refuses removal while a local account still uses its registered executable.
 

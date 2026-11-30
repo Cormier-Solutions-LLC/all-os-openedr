@@ -778,6 +778,7 @@ def ssh_sftp_policy(account, bind, port, *, prepare=False, config=None):
     if not prepare and not transfer.is_dir():
         raise ValueError("Prepare the account's transfer directory before rendering or checking its configuration")
     directory(jail, 0, 0, 0o755)
+    trusted_file(jail)
     directory(transfer, account.pw_uid, account.pw_gid, 0o700)
     if set(jail.iterdir()) != {transfer}:
         raise ValueError("Keep only the approved transfer directory inside the SFTP jail")
