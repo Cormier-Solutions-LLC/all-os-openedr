@@ -258,6 +258,14 @@ For account-only appraisal on a host without an enrolled volume, omit `--filesys
 
 When IMA rejects an executable after Linux has started replacing the calling process, the caller may report `SIGSEGV`. Check the matching kernel integrity denial to identify the policy decision. [Linux execve failure behavior](https://manpages.debian.org/trixie/manpages-dev/execve.2.en.html)
 
+On a disposable Debian 13 endpoint, load the tested account policy and stop Wazuh before running the qualification fixture. Provide an enrolled non-root account, a second non-root account outside the policy, and a disposable directory on a mount that allows native execution.
+
+```sh
+sudo sh scripts/qualify-debian-account-ima.sh enrolled-user control-user /srv/ima-fixture
+```
+
+The fixture checks that the enrolled user can read an unsigned file for submission to containment and run an administrator-owned tool. It checks that the same user is denied direct execution and executable mapping of user-owned unsigned files. The second account runs and maps the same files as a positive control. [Account IMA qualification fixture](../scripts/qualify-debian-account-ima.sh)
+
 For Wazuh alerts, install the packaged Audit dispatcher configuration and the separate JSON input. This keeps each IMA appraisal failure searchable even when the original Audit log groups it with syscall records for another Wazuh rule. The dispatcher records appraisal failures and IMA denials of changes to executable file mappings. It includes the raw record, path, failure cause, process ID, and login UID. Kernel appraisal mode determines whether an appraisal failure denies the operation. [Debian Audit plugins](https://manpages.debian.org/trixie/auditd/auditd-plugins.5.en.html)
 
 ```sh
@@ -332,6 +340,14 @@ StandardError=append:/var/log/all-os-openedr-containment/launches.jsonl
 
 The launcher hashes and copies the opened file before handing its sealed bytes to Bubblewrap. The isolated process starts with private file, network, IPC, and PID namespaces and a bounded scratch directory. A syscall filter denies socket creation and cross-process memory operations. The read-only view includes the captured program and three Debian amd64 glibc runtime files for static and basic glibc-linked ELF programs. The launcher discards isolated process I/O and returns its exit status. Desktop sessions, direct execution outside the launcher, and applications requiring other libraries or host data need additional controls and qualification. [Bubblewrap execution options](https://manpages.debian.org/trixie/bubblewrap/bwrap.1.en.html)
 
+Use the offline qualification fixture on a disposable Debian 13 amd64 VM with the package installed. Provide a dedicated non-root test account, a disposable local directory, and a disposable mounted SMB directory. Both directories must be writable by the test account. Install `bubblewrap`, `python3-seccomp`, and a C compiler with static glibc support. Stop the VM's Wazuh services before running the fixture.
+
+```sh
+sudo sh scripts/qualify-debian-offline-containment.sh workload-user /srv/local-fixture /mnt/smb-fixture
+```
+
+The test uses the same executable in a managed systemd service for each verdict. An unknown executable must complete a private scratch write while its local and SMB write attempts fail and both protected files stay unchanged. An explicit deny, a missing catalog, and an inaccessible sandbox backend must block execution. An approved run must change both files, confirming the test account's underlying write permissions. The fixture checks the local decisions and requires Wazuh to stay offline. [Offline qualification fixture](../scripts/qualify-debian-offline-containment.sh)
+
 For a managed shell service, pass the script path directly as the launcher program, followed by its arguments. The launcher supports fixed dash and Bash shebangs or `env` aliases for `sh`, `dash`, and `bash`, with one optional `-e`, `-u`, `-eu`, or `-ue` option. Use `env -S` when specifying an option with an `env` shebang. The selected shell reads a non-executable copy inside the sandbox. The runtime supplies the selected shell and the Debian `/bin/sh` alias, with scratch storage for shell built-ins and child shells. Scripts requiring other commands, profile files, or other interpreters need additional runtime support. Launch records identify the selected interpreter. Direct interpreter commands outside the launcher remain outside this control.
 
 On Debian 13 amd64, `all-os-openedr-launch --allow-python --catalog CATALOG /absolute/path/tool.py` enables contained Python 3.13 scripts for a managed service. Use `#!/usr/bin/python3`, `#!/usr/bin/python3.13`, or an equivalent `env` shebang. An optional `-u` is accepted. The launcher fixes the interpreter to the Debian `/usr/bin/python3.13` runtime and passes the sealed script copy as its input. It mounts the interpreter and standard library read-only and uses isolated Python startup with site initialization and bytecode writes disabled. Install the Debian `python3.13` package and keep its runtime administrator-controlled. Python packages installed in a virtual environment or in Debian's separate `dist-packages` directory stay outside the sandbox. Standard-library extensions that require extra native libraries use the administrator-approved shared library grants on the broker route. [Python command-line options](https://docs.python.org/3.13/using/cmdline.html) · [Debian Python package](https://packages.debian.org/trixie/python3.13)
@@ -376,6 +392,8 @@ ExecStart=/usr/bin/all-os-openedr-launch --catalog /etc/all-os-openedr-executabl
 
 The launcher checks the mount, UUID, and opened file's device before it runs the program. A trusted file must also have the matching approval from `all-os-openedr-ima approve`. Native execution uses the original file descriptor, so the kernel still appraises that file. Unknown files run from a sealed copy in the isolated environment. The UUID is included in the launch decision. To withdraw native trust, stop the service, revoke the IMA approval, then update the catalog and restart the service. The catalog and the kernel approval are separate inputs.
 
+Add `--contain-only` before the program path when a managed service must run inside containment on every launch. Use the enrolled ext4 filesystem's mount root for `MOUNT`. The program and its parent directories must be administrator-controlled. To stage a program on a `noexec` mount, make it executable by its root owner. Even an approved digest runs inside the sandbox with this option. The mount's native execution restriction stays in force.
+
 After each deployment or boot-policy change, verify on the endpoint that a benign unsigned file on the volume is denied when launched directly and runs in isolation through the managed service. Verify that the enrolled service blocks execution when the volume is unavailable or replaced. This option validates the volume and its local approval attribute. The boot-time IMA policy supplies the direct-execution enforcement.
 
 #### Protect interpreter reads on the enrolled volume
@@ -418,7 +436,11 @@ Apply the policy at boot with the volume enrolled as described above. Keep the s
 
 Enable the listener with `sudo systemctl enable --now all-os-openedr-launch.socket`. After signing in again to pick up group membership, the authorized user can run `all-os-openedr-run my-app`. Local Unix credentials identify the caller. The policy identifies authorized UIDs, paths relative to the enrolled volume, and fixed arguments. The client prints the decision and audit ID and returns the contained program's exit status. Each allowed launch uses the sandbox, including for a catalog-trusted program. Keep the broker UID reserved for this service and update the policy before removing or reassigning a caller UID.
 
-Set `interactive` to `true` for applications that need line-oriented input and output. The user can type input with `all-os-openedr-run --interactive my-app` or select a readable input file with `all-os-openedr-run --interactive my-app < document.txt`. The sandbox sees anonymous pipes. Its filesystem, network, devices, and process namespace use the same isolation policy. Standard output and error are combined as plain UTF-8 text, with terminal controls replaced and a 256 KiB output limit. The launch decision and audit ID go to standard error. Use this mode for line-oriented commands that finish within 30 seconds. Full-screen terminal and graphical applications require separate support. Ctrl+C, disconnecting the client, and exceeding its output limit end the session. The default launch keeps input and output disconnected.
+Set `contain_only` to `true` on an enrolled application to allow staging it on a managed `noexec` volume. Use the filesystem's mount root in the policy. The broker reads and measures the staged file from that volume and runs a sealed copy under the existing isolation controls.
+
+Set `interactive` to `true` for applications that need line-oriented input and output. The user can type input with `all-os-openedr-run --interactive my-app` or select a readable input file with `all-os-openedr-run --interactive my-app < document.txt`. The sandbox sees anonymous pipes. Its filesystem, network, devices, and process namespace use the same isolation policy. Standard output and error are combined as plain UTF-8 text, with terminal controls replaced and a 256 KiB output limit. The launch decision and audit ID go to standard error. Use this mode for line-oriented commands that finish within 30 seconds. Ctrl+C, disconnecting the client, and exceeding its output limit end the session. The default launch keeps input and output disconnected.
+
+For a software-rendered Wayland application, install `weston`. Set `graphical` to `true` on the staged application and run `all-os-openedr-run --graphical my-app` as the enrolled user from a local Wayland session. Add the needed Debian libraries to that application's `libraries` settings. A basic Wayland client needs `libwayland-client.so.0` and `libffi.so.8`. The broker starts a private Weston kiosk window under its dedicated service account. Only Weston receives the connection to the host compositor. The sandbox gets a separate broker-created Wayland connection and retains its private file, device, and network namespaces. The service's 30-second launch limit applies. The command also accepts the staged application's configured document and export options. [Debian Weston manual](https://manpages.debian.org/trixie/weston/weston.1.en.html)
 
 Set `document` to `true` for an application that takes a document path as its last argument. An authorized user can run `all-os-openedr-run --interactive --document "./document.txt" my-app`. The client reads a regular file up to 8 MiB with the user's permissions. The sandbox receives a seekable, read-only snapshot at `/run/openedr/document` and the original host path stays outside the sandbox. The broker records its launch decision without the document name or contents. Omit `--interactive` for applications that can run without terminal I/O. [Linux file sealing](https://manpages.debian.org/trixie/manpages-dev/memfd_create.2.en.html) · [Bubblewrap file binding](https://manpages.debian.org/trixie/bubblewrap/bwrap.1.en.html)
 
@@ -461,11 +483,154 @@ Set `export` to `true` for a command that can write to a pre-created output file
 
 Add `"download_uids": [1000]` to the root-owned launch policy for the ordinary accounts allowed to open selected programs. Keep the same broker account, socket group, catalog ownership, and package dependencies. An installation that only handles downloads can use `schema`, `catalog`, and `download_uids` and omit the staged application settings. Apply the account IMA policy to the same users to restrict direct native execution.
 
-Run `all-os-openedr-run --interactive --download "./selected-program"` or select **Open in All OS OpenEDR Containment** through the desktop application chooser. The packaged entry uses the desktop's terminal and accepts one selected file. The client reads up to 32 MiB with the user's permissions. The broker seals and hashes the exact bytes before making the catalog decision. An untrusted verdict or unavailable catalog prevents launch. Eligible unknown and trusted downloads both start under containment. The enrolled application route remains available for administrator-staged programs.
+Run `all-os-openedr-run --interactive --download "./selected-program"` or select **Open in All OS OpenEDR Containment** through the desktop application chooser. The packaged entry uses the desktop's terminal and accepts one selected file. If the launch fails, the terminal keeps the result visible until the user presses Enter. The client reads up to 32 MiB with the user's permissions. The broker seals and hashes the exact bytes before making the catalog decision. An untrusted verdict or unavailable catalog prevents launch. Eligible unknown and trusted downloads both start under containment. The enrolled application route remains available for administrator-staged programs.
 
 Set `"download_python": true` in the root-owned launch policy to enable downloaded Python scripts for the enrolled download UIDs. A script with a supported shebang can receive input over the interactive pipe. The packaged desktop action also registers for `text/x-python` files. Direct reads by a host interpreter outside an IMA-protected volume remain outside this launch path.
 
-On a GIO-based desktop, a protected user can select the containment entry as the default for a supported executable type. For example, `gio mime application/x-pie-executable all-os-openedr-contain-download.desktop` routes ordinary desktop opens of that type through containment. Apply the association to the file types used by that account. The package leaves desktop defaults to the administrator or user.
+Set `"download_graphical": true` to authorize graphical downloads for those UIDs. Use `all-os-openedr-run --graphical --download FILE` in the Wayland login. Configure its runtime libraries in `download_libraries`. An explicit deny or unavailable sandbox still blocks execution. `--graphical` and `--interactive` are separate modes. The packaged graphical mode supports native Wayland clients using shared-memory rendering. X11 applications and desktops, GPU acceleration, and desktop portals require separate qualification.
+
+For normal file manager opens in an enrolled Wayland session, choose **Open Graphically in All OS OpenEDR Containment** as the default application for the supported ELF types. Set the defaults from the enrolled user's desktop session after setting up the managed `noexec` Downloads mount and the graphical launch policy. Use the default for downloads that use the configured graphical runtime. Install `zenity` to show policy denials and backend errors in the desktop session.
+
+```sh
+gio mime application/x-executable all-os-openedr-contain-graphical-download.desktop
+gio mime application/x-pie-executable all-os-openedr-contain-graphical-download.desktop
+```
+
+On a GIO-based desktop, set the containment entry as the default for eligible file types for the enrolled account. For example, use `gio mime application/x-pie-executable all-os-openedr-contain-download.desktop` for PIE binaries. Thunar can launch a file with execute permission directly on an executable mount. For a managed Downloads directory, use a `noexec` mount together with the MIME association. On Debian 13, Thunar routed an ELF with execute permission from a `noexec` Downloads mount through containment. Apply the account IMA policy to cover direct native launches from other locations. [GIO application associations](https://manpages.debian.org/trixie/libglib2.0-bin/gio.1.en.html)
+
+#### Exchange selected files with a contained download
+
+On a managed endpoint, grant document input, file export, or both to an active local account. Each grant applies to the account's explicitly requested launches through either download socket.
+
+```bash
+sudo all-os-openedr-enroll-intake download-files alex --document --export
+all-os-openedr-run --interactive --download ./converter --document ./report.txt --export ./converted.txt
+```
+
+The program receives a read-only snapshot at `/run/openedr/document` followed by a private writable file at `/run/openedr/export` when both options are requested. The input and output each have an 8 MiB limit. The client publishes the export under the requesting account after a successful contained exit. Use a new destination on a local filesystem such as ext4. The client rejects an existing destination, including a symlink, and publishes the output with owner-only permissions. The program receives only the two sandbox paths. Kernel isolation and the active executable verdict still apply with Wazuh offline.
+
+`download-files USER` replaces that account's grants with the flags supplied. Run it with neither flag to clear both. Withdrawing the account also removes its grants. Automatic desktop opens continue without file grants unless the caller supplies explicit input or output options.
+
+#### Enroll a Debian 13 endpoint for offline containment
+
+On a fresh Debian 13 amd64 endpoint with the standard IMA-enabled kernel, install the All OS OpenEDR package, `acl`, `bubblewrap`, and `python3-seccomp`. Give a dedicated ext4 filesystem its own UUID and root-owned mount path, such as `/srv/openedr-intake`. Mount it persistently with `noexec,nodev,nosuid`. Ensure it comes up at boot before the account uses it. Choose an existing local account and keep its normal data on other filesystems.
+
+For a local Wayland desktop, also install `weston` and `zenity`. Use `--graphical` and grant only the shared libraries needed by the contained applications. The following libraries are for a basic Wayland client. For command-line use, omit `--graphical` and its library arguments.
+
+```sh
+sudo all-os-openedr-enroll-intake stage alex /srv/openedr-intake --graphical \
+    --library /usr/lib/x86_64-linux-gnu/libwayland-client.so.0 \
+    --library /usr/lib/x86_64-linux-gnu/libffi.so.8
+sudo reboot
+# After the endpoint comes back up
+sudo all-os-openedr-enroll-intake activate alex
+sudo all-os-openedr-health --check-intake alex
+```
+
+Staging prints the new private directory `intake-UID` on the volume. The command also prepares the locked broker account, adds the selected account to `openedr-launch`, creates a local verdict catalog and fixed canaries, and writes the boot policy. Activation tests kernel reads and a contained broker process before enabling both launch sockets at future boots. Sign in again after staging to pick up the account's launch group. Save applications to the intake after activation succeeds. Wazuh can be offline throughout this procedure.
+
+Use `--additional-user sam` on `stage` to enroll another local account. Repeat the option for each additional account. Each user gets a separate private intake on the same volume. Keep every existing enrolled account in the list when extending a managed enrollment. Repeat the same mount, graphical options, and libraries, and keep `--protect-native` if it was already set. Staging preserves the catalog, existing intake files, and ordinary Downloads settings. Reboot and run `activate` with any enrolled account. New accounts stay pending while the existing accounts can use containment. Activation checks every enrolled intake and any staged native protection before admitting pending accounts to the broker.
+
+Keep existing site-managed IMA and broker policies under operator control and use the manual procedures below. To withdraw the enrollment, stop and disable both launch sockets. Restore the previous IMA policy or remove the enrollment's `/etc/ima/ima-policy`, then reboot. Keep the volume, local catalog, and launch policy for inspection or reuse. Direct use of the intake through Nautilus requires the matching package described below. For another location, apply the separate account IMA policy as appropriate.
+
+#### Withdraw an account from a managed enrollment
+
+Withdraw the account before deleting it from Debian or reassigning its UID.
+
+```sh
+sudo all-os-openedr-enroll-intake withdraw sam
+```
+
+The broker denies new requests for the withdrawn user immediately. The command removes that user's Downloads mapping, Python grant, and supplementary launch-group membership. Already admitted workloads keep their current containment until they exit or the endpoint reboots. The intake directory and shared catalog remain on disk. Preserve or transfer the intake data before assigning its UID to a different person.
+
+Reboot to remove the withdrawn account's native IMA execution rules if they were enabled. That reboot retains the other enrolled accounts' rules. Withdrawing the last account also disables the two launch sockets and leaves the dedicated volume's read protection in place. Repeat the same withdrawal to recover from an interrupted update. The withdrawn UID stays blocked while the command finishes updating the boot policy.
+
+#### Use signed verdicts for managed containment
+
+Apply a revision for this endpoint using the signed executable policy procedure above. Include any verdicts from `/etc/all-os-openedr-intake-verdicts.json` that the endpoint still needs. After staging intake enrollment, switch both broker sockets to the same catalog used by the executable sensor.
+
+```bash
+sudo all-os-openedr-enroll-intake use-signed-catalog
+```
+
+New broker requests use the signed catalog as soon as the command succeeds. The broker keeps the enrolled accounts, Downloads folders, and boot policy. The earlier local catalog stays on disk. A missing catalog, an unsigned catalog, or a catalog with a different endpoint target blocks new launches through either socket. The executable sensor reports unavailable verdicts in these cases and when the public target file is missing. Run `sudo all-os-openedr-executable-policy prepare-sensor` to recover that file from the local enrollment and applied catalog. The last applied revision is available across reboots and while Wazuh is offline. To restore earlier verdicts, sign and apply them as a higher revision for the same target.
+
+#### Block unsigned native launches outside the intake
+
+Add `--protect-native` when staging an account to require IMA signatures for user-owned native code. Survey existing user-installed applications and file-backed executable mappings before turning this on. Administrator-owned tools and ordinary file reads outside the intake retain their normal behavior. The dedicated intake policy continues to govern files saved inside the intake. See the [kernel policy scope](#require-integrity-approval-for-native-code-owned-by-ordinary-users) for interpreter and mapping boundaries.
+
+On an existing endpoint enrolled by this command, repeat `stage` with the same user, mount, graphical settings, and libraries, and add `--protect-native`. The command upgrades the matching enrollment boot policy and preserves the catalog. Keep a copy of `/etc/ima/ima-policy` before staging so you can restore the prior behavior and reboot if needed. Site-managed boot policies require a separate operator review. Activation checks both sets of rules after reboot and reports the native probe results in `native_execution`.
+
+```sh
+sudo all-os-openedr-enroll-intake activate alex
+sudo all-os-openedr-health --check-native alex
+```
+
+Check native protection locally even while the sockets or Wazuh are offline. The command places temporary probes under `/var/lib`, which needs to allow execution. The report exercises an administrator-owned executable, ordinary reading, direct execution, and an executable file mapping of an unsigned file. It also checks that the broker account can still run and map the same unsigned fixture. To open an unknown application from an ordinary Downloads folder inside containment, use `all-os-openedr-run --interactive --download ./PROGRAM` or move the application to the dedicated intake for normal Nautilus activation.
+
+#### Automatically contain ELF apps opened from Downloads
+
+Activate an enrollment staged with both `--graphical` and `--protect-native`. Install the matching patched Nautilus bundle described below, then restart Nautilus. Use an existing directory owned by the enrolled account below its home. Save a copy of `/etc/all-os-openedr-launch.json` before configuring the folder so you can restore your earlier desktop policy.
+
+```sh
+sudo all-os-openedr-enroll-intake desktop-downloads alex /home/alex/Downloads
+```
+
+The command checks native and intake kernel protection before adding the folder. From a local Nautilus Wayland session, open a single regular ELF app from the folder or a subdirectory on the same mount. The selector uses the file header and works for an extensionless executable. Nautilus sends the application to the containment broker. The broker checks the actual file bytes against its local catalog and runs eligible apps inside containment. Broker or policy errors show a launch error. Ordinary documents use their existing handlers. The dedicated read-protected intake keeps its existing path through the separate intake socket.
+
+This desktop route covers local ELF executables and executable shebang scripts. The account's kernel policy also covers direct unsigned user-owned native launches. Launcher files, symlink selections, and other desktop environments require separate qualification. Restore the saved launch policy before withdrawing the native execution boot policy.
+
+In the matching Nautilus bundle, OpenEDR checks each eligible file in a selection before any selected item opens. Matching applications enter containment and ordinary documents keep their registered applications. The existing confirmation dialog includes the contained applications when Nautilus asks whether to open a large selection. A policy check failure stops the selection and shows an error.
+
+#### Automatically contain executable scripts opened from Downloads
+
+Use the same enrolled folder and the matching Nautilus bundle. A local file with a shebang and execute permission opens through the broker. Dash and Bash use the existing sandboxed runtime. Scripts without execute permission use their existing document handlers. Nautilus displays the script filename, bounded plain-text output, and the broker's decision after the script finishes. For a script that expects input, use the interactive terminal action. The broker denies unsupported shebang interpreters. [Debian interpreter scripts](https://manpages.debian.org/trixie/manpages-dev/execve.2.en.html#Interpreter_scripts)
+
+With the matching `+allosedr5` bundle, choose **Cancel** when Nautilus shows the waiting dialog for a running script. The local broker stops the script and its sandbox processes when the client disconnects. This works with Wazuh offline, and the broker records the reason as `client_disconnected`.
+
+An administrator can grant an enrolled account the isolated Debian Python 3.13 runtime. The grant applies to that account's ordinary Downloads launches and explicit broker download requests. Each other account needs its own grant. Manual policies can list granted UIDs in `download_python_uids`. Older policies using `download_python: true` keep their existing grants when an enrollment expands, and new accounts start without a grant.
+
+```sh
+sudo all-os-openedr-enroll-intake desktop-downloads alex /home/alex/Downloads --allow-python
+```
+
+The desktop action covers a script selected from the enrolled folder. Explicit reads by host interpreters from ordinary filesystems require separate protection. Use the read-protected intake when the kernel must deny ordinary users access to unsigned script contents.
+
+#### Configure a protected Downloads directory manually
+
+For a Downloads directory on an IMA read-protected volume, add a `download_intakes` object to the managed volume launch policy. Map each enrolled UID to its relative intake directory. Keep the account in `download_uids` and configure the existing `filesystem`, `uuid`, and `applications` settings. Enable `all-os-openedr-intake.socket` after setting up the root-owned volume and the broker's existing IMA read exemption. The ordinary `--download` command and desktop action use the intake socket when the client encounters a permission error opening a file.
+
+On Nautilus in a local Wayland session, install `python3-nautilus` and start a new Nautilus process to load the packaged extension. Enable `download_graphical` and keep the standard launch socket available for enrollment lookup. Right-click one local file in the account's enrolled intake directory and choose **Open in All OS OpenEDR Containment**. This action also works when IMA prevents the desktop from identifying an extensionless ELF. It uses the protected intake directly and preserves the existing MIME associations. [Nautilus menu extensions](https://gnome.pages.gitlab.gnome.org/nautilus/iface.MenuProvider.html)
+
+Normal double-click or Enter activation uses the optional patched Nautilus packages for Debian 13 amd64. They target Debian's `nautilus` source version `48.3-2`. A member of `openedr-launch` needs read access to the root-owned policy so Nautilus can scope a selected regular file to that user's intake even while the broker is down. On a policy already installed as `root:openedr-broker`, use `sudo setfacl -m g:openedr-launch:r /etc/all-os-openedr-launch.json` with the Debian `acl` package. Preserve root-only write access and retain the existing group permission for the broker.
+
+When the path matches the enrolled intake, Nautilus submits it to the protected socket and the broker revalidates the caller and file. A denied launch, an unavailable socket, or a missing or unreadable launch policy for a launch group member gives a graphical error. A definite non-match uses the existing Nautilus activation rules and MIME defaults. [Debian Nautilus source](https://sources.debian.org/src/nautilus/48.3-2/)
+
+On an endpoint using Debian Nautilus `48.3-2`, install the matching All OS OpenEDR package and download `all-os-openedr-nautilus-debian13-amd64-VERSION.tar.gz` from the same release. Check its hash against the versioned release manifest. Extract it to an empty directory and run the following from that directory, then restart Nautilus.
+
+```sh
+sha256sum --check SHA256SUMS
+sudo apt install ./packages/*.deb
+```
+
+The bundle includes corresponding Debian source and license notices. Publication omits the bundle if the build fails or Debian offers a newer Nautilus version than the one this patch targets. The `+allosedr5` revision supports canceling contained scripts and sorts before Debian's `+deb13u` security revisions. Allow Debian updates normally. Keep the root-owned IMA volume and broker configuration in place while switching Nautilus packages.
+
+To build from the All OS OpenEDR source archive, run these commands on a Debian 13 build host with authenticated `deb-src` entries for trixie.
+
+```sh
+sudo apt-get install build-essential dpkg-dev
+sudo apt-get build-dep nautilus=48.3-2
+mkdir nautilus-build
+sh packaging/debian/nautilus-intake/build-local.sh nautilus-build
+```
+
+The build prints the directory containing the local binaries and corresponding source. Install the matching local `nautilus`, `nautilus-data` and `libnautilus-extension4` packages together after the All OS OpenEDR package from the same release.
+
+```json
+{"download_uids": [1000], "download_intakes": {"1000": "downloads/alex"}}
+```
+
+The intake worker opens a regular file owned by the authenticated user under that account's configured directory. It uses the user's filesystem UID for file access and snapshots the selected bytes before classification. Private owner-readable files retain their permissions, including mode `0600`. The worker rejects symbolic links, paths outside the intake, nested mounts, hard-linked files, and files above 32 MiB. Stop and disable the intake socket to turn off this path. [Linux filesystem UID](https://manpages.debian.org/trixie/manpages-dev/setfsuid.2.en.html)
 
 The downloaded program receives the same minimal runtime, private scratch space, and syscall restrictions as other contained programs. The optional top-level `download_libraries` list grants individual read-only shared libraries to all contained downloads for the enrolled accounts, using the same file and ownership checks as staged applications. Keep the list specific to the runtime needed by those accounts. The user can connect plain-text terminal input and output. The broker records the authenticated UID and digest under `downloaded file`. The original pathname stays out of the broker request. Normal shell execution follows the kernel policy. Use the containment action to open a denied download. [Linux file sealing](https://manpages.debian.org/trixie/manpages-dev/memfd_create.2.en.html) · [Desktop file arguments](https://specifications.freedesktop.org/desktop-entry/latest/exec-variables.html)
 
@@ -480,6 +645,8 @@ sudo all-os-openedr-health --prepare-ima /srv/openedr-exec
 sudo all-os-openedr-health
 sudo systemctl enable --now all-os-openedr-health.timer
 ```
+
+For a protected `noexec` intake, prepare the same probes and run `sudo all-os-openedr-health --check-intake USER` after boot. Use an account enrolled in `download_intakes`. The check verifies the actual intake directory on the enrolled volume, the mount flag, the approved read for the selected account, the unsigned read denial for that account, and the dedicated broker account's read exception. Keep the probe files at their prepared Unix modes without file ACLs. The check reports the individual results as JSON and exits with status 1 if they show degraded protection. It runs locally without relying on the broker sockets or Wazuh.
 
 The root-only check asks the unprivileged broker to run the approved script directly, confirm that IMA denies the unsigned copy, and run a separate script in the actual sandbox. The sandbox probe requires a private writable `/tmp` and verifies that the host's `/etc/passwd` is absent. The IMA result covers direct execution on the configured volume. An account-only download policy reports `execution_volume_unconfigured`. The expected kernel denial references `.openedr-health/unsigned` on the configured mount.
 

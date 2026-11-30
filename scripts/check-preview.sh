@@ -26,7 +26,7 @@ import threading
 import uuid
 from argparse import ArgumentTypeError
 from concurrent.futures import ThreadPoolExecutor
-from contextlib import ExitStack, redirect_stdout
+from contextlib import ExitStack, nullcontext, redirect_stdout
 from io import BytesIO, StringIO
 from pathlib import Path
 from tempfile import TemporaryDirectory
@@ -39,13 +39,14 @@ from all_os_openedr.application_protocols import FTPRequests, HTTPRequests, PATH
 from all_os_openedr.audit_rules import config_target, executable, login_uid, render_config_rules, render_rules
 from all_os_openedr.containment import IMMUTABLE_SEALS, LAUNCH_FAILED, has_volume_approval, launch, namespace_status, run_backend, sandbox_identity, script_runtime
 from all_os_openedr.dns_observations import DNSTrace, dns_name
-from all_os_openedr.endpoint_health import broker_health, forwarder_health, sample
+from all_os_openedr.endpoint_health import broker_health, forwarder_health, intake_health, sample
 from all_os_openedr.executable import ExecutableOpen, MAX_EXECUTABLE_SIZE, inspect_descriptor, parse_catalog, read_catalog
 from all_os_openedr.executable_policy import policy_event, update_catalog
 from all_os_openedr.file_provenance import DFID_NAME, FID, INFO_HEADER, METADATA, NEW_DFID_NAME, OLD_DFID_NAME, ON_DIRECTORY, OVERFLOW, RENAME, FileProvenance, decode_events, mounted_filesystem_uuid
 from all_os_openedr.ima_audit import parse_failure as parse_ima_failure
 from all_os_openedr.ima_policy import IMA_ATTRIBUTE, IMA_SHA256_PREFIX, approve as ima_approve, policy_rules, revoke as ima_revoke, select_filesystem
 from all_os_openedr.launch_broker import DOCUMENT_LENGTH, DOCUMENT_LIMIT, MAX_MESSAGE, PEER, parse_policy, print_output, read_local_file, read_export, receive_snapshot, receive_message, receive_pipes, save_export, send_message, service, validate_reply
+from all_os_openedr.nested_display import validate_host_display, wait_for_display
 from all_os_openedr.manager import ACTIVITY_ROUTE, CONTAINMENT_ROUTE, PROCESSES_ROUTE, Index
 from all_os_openedr.network_trace import MAX_ACCOUNT_EVENTS_PER_SECOND, MAX_ACTOR_EVENTS_PER_SECOND, ObservationBudget
 from all_os_openedr.plugins import API_VERSION, Plugin, Registry
@@ -80,8 +81,14 @@ with TemporaryDirectory() as temporary:
         assert "openedr_executable_sha256" not in observation
     catalog = Path(temporary) / "catalog.json"
     catalog.write_text(json.dumps({"schema": 1, "verdicts": {digest: "trusted"}}))
+    target = "1" * 32
+    assert read_catalog(catalog, target=target) == (None, {})
     if os.geteuid() == 0:
         assert read_catalog(catalog)[1] == {digest: "trusted"}
+        catalog.write_text(json.dumps({"schema": 2, "target": target, "revision": 1,
+                                       "signer": "test-signer", "verdicts": {digest: "untrusted"}}))
+        assert read_catalog(catalog, target=target)[1] == {digest: "untrusted"}
+        assert read_catalog(catalog, target="2" * 32) == (None, {})
     catalog.chmod(0o666)
     assert read_catalog(catalog) == (None, {})
     assert read_catalog(None) == (None, {})
@@ -144,6 +151,50 @@ with TemporaryDirectory() as temporary:
          patch("all_os_openedr.containment.emit") as decision:
         assert launch(configured, event) == LAUNCH_FAILED
         decision.assert_called_once_with(event, "blocked", "execution_volume_mismatch")
+    staged = Path(temporary) / "staged"
+    staged_elf = b"\x7fELF" + bytes(60)
+    staged.write_bytes(staged_elf)
+    staged.chmod(0o755)
+    configured.program = staged
+    configured.catalog = catalog
+    configured.arguments = []
+    configured.timeout = 1
+    staged_digest = hashlib.sha256(staged_elf).hexdigest()
+    with patch("all_os_openedr.containment.select_filesystem",
+               return_value=(Path(temporary), staged.stat().st_dev, execution_uuid)) as select_volume, \
+         patch("all_os_openedr.containment.trusted_location", return_value=True), \
+         patch("all_os_openedr.containment.load_launch_catalog", return_value={staged_digest: "trusted"}), \
+         patch("all_os_openedr.containment.os.fstatvfs", return_value=SimpleNamespace(f_flag=os.ST_NOEXEC)) as mount, \
+         patch("all_os_openedr.containment.os.execve") as native, \
+         patch("all_os_openedr.containment.platform.machine", return_value="x86_64"), \
+         patch("all_os_openedr.containment.sandbox", return_value=(0, "isolated", 123)) as isolated, \
+         patch("all_os_openedr.containment.emit") as decision:
+        assert launch(configured, {}) == LAUNCH_FAILED
+        assert decision.call_args.args[1:] == ("blocked", "file_not_executable")
+        isolated.assert_not_called()
+        configured.contain_only = True
+        assert launch(configured, {}) == 0
+        assert decision.call_args.args[1:] == ("isolated", "containment_required")
+        select_volume.assert_called_with(temporary, require_filesystem_root=True)
+        staged.chmod(0o644)
+        assert launch(configured, {}) == LAUNCH_FAILED
+        assert decision.call_args.args[1:] == ("blocked", "file_not_executable")
+        isolated.assert_called_once()
+        staged.chmod(0o755)
+        mount.return_value = SimpleNamespace(f_flag=0)
+        assert launch(configured, {}) == 0
+        native.assert_not_called()
+        mount.return_value = SimpleNamespace(f_flag=os.ST_NOEXEC)
+        staged.write_bytes(b"#!/usr/bin/python3\nprint('fixture')\n")
+        staged.chmod(0o644)
+        configured.allow_python = True
+        isolated.reset_mock()
+        assert launch(configured, {}) == LAUNCH_FAILED
+        assert decision.call_args.args[1:] == ("blocked", "file_not_executable")
+        isolated.assert_not_called()
+        staged.chmod(0o755)
+        assert launch(configured, {}) == 0
+        assert decision.call_args.args[1:] == ("isolated", "catalog_unknown")
     candidate.write_bytes(content)
     with candidate.open("rb") as opened:
         fd = opened.fileno()
@@ -463,21 +514,42 @@ with TemporaryDirectory() as temporary:
     sensor = ExecutableOpen.__new__(ExecutableOpen)
     sensor.catalog, sensor.catalog_version, sensor.catalog_id, sensor.verdicts = catalog_path, None, None, {}
 
-    def read_sample_catalog(path):
+    def read_sample_catalog(path, *, target=None, allow_unscoped_policy=True):
         data = path.read_bytes()
-        return hashlib.sha256(data).hexdigest(), parse_catalog(data)["verdicts"]
+        catalog = parse_catalog(data)
+        if target is not None and catalog.get("target") != target:
+            return None, {}
+        if target is None and not allow_unscoped_policy and catalog["schema"] == 2:
+            return None, {}
+        return hashlib.sha256(data).hexdigest(), catalog["verdicts"]
 
     with patch("all_os_openedr.executable.read_catalog", side_effect=read_sample_catalog) as read, \
             patch("all_os_openedr.executable_policy.CATALOG", catalog_path):
         sensor.refresh_catalog()
         sensor.refresh_catalog()
-        read.assert_called_once_with(catalog_path)
+        read.assert_called_once_with(catalog_path, target=None, allow_unscoped_policy=True)
         with catalog_path.open("rb") as previous:
             update_catalog(policy_payload)
             assert parse_catalog(previous.read())["schema"] == 1
         sensor.refresh_catalog()
         assert read.call_count == 2 and sensor.verdicts == policy_catalog["verdicts"]
         assert sensor.catalog_id == hashlib.sha256(policy_payload).hexdigest()
+        enrollment_path = Path(temporary) / "policy-enrollment.json"
+        with patch("all_os_openedr.executable.SIGNED_CATALOG", catalog_path), \
+                patch("all_os_openedr.executable.SIGNED_CATALOG_ENROLLMENT", enrollment_path), \
+                patch("all_os_openedr.executable.read_catalog_target", return_value="9" * 32) as target:
+            sensor.refresh_catalog()
+            assert sensor.catalog_id is None and sensor.verdicts == {}
+            target.return_value = policy_catalog["target"]
+            sensor.refresh_catalog()
+            assert sensor.catalog_id == hashlib.sha256(policy_payload).hexdigest()
+            target.return_value = None
+            sensor.refresh_catalog()
+            assert sensor.catalog_id is None and sensor.verdicts == {}
+            enrollment_path.touch()
+            catalog_path.write_bytes(b'{"schema":1,"verdicts":{}}')
+            sensor.refresh_catalog()
+            assert sensor.catalog_id is None and sensor.verdicts == {}
 policy_feed = ElementTree.parse(integration / "policy-localfile.xml")
 assert policy_feed.findtext("location") == "/var/log/all-os-openedr-policy/changes.jsonl"
 policy_receipt = policy_event("applied", policy_catalog["target"], policy_catalog, hashlib.sha256(policy_payload).hexdigest())
@@ -1123,14 +1195,167 @@ policy = {
 }
 empty_download = {"uids": [], "libraries": [], "python": False, "interactive": True, "arguments": ()}
 assert parse_policy(policy) == (policy["filesystem"], policy["uuid"], policy["catalog"], policy["applications"], empty_download)
+contained_policy = {**policy, "applications": {"fixture": {**policy["applications"]["fixture"], "contain_only": True}}}
+assert parse_policy(contained_policy)[3]["fixture"]["contain_only"] is True
 download_policy = {"schema": 1, "catalog": "/etc/verdicts.json", "download_uids": [1000]}
 assert parse_policy(download_policy) == (None, None, "/etc/verdicts.json", {}, {**empty_download, "uids": [1000]})
 library = "/usr/lib/x86_64-linux-gnu/libjq.so.1"
 assert parse_policy({**download_policy, "download_libraries": [library], "download_python": True})[-1] == {
     **empty_download, "uids": [1000], "libraries": [library], "python": True,
 }
+python_policy = {**download_policy, "download_uids": [1000, 1001], "download_python_uids": [1000]}
+assert parse_policy(python_policy)[-1]["python_uids"] == [1000]
+for override in ({"download_python": True}, {"download_python_uids": [1002]},
+                 {"download_python_uids": [1000, 1000]}, {"download_python_uids": [True]}):
+    try:
+        parse_policy({**python_policy, **override})
+    except ValueError:
+        pass
+    else:
+        raise AssertionError("Accepted invalid per-account Python permission")
+assert parse_policy({**download_policy, "download_graphical": True})[-1]["graphical"] is True
+intake_policy = {**policy, "download_uids": [1000], "download_intakes": {"1000": "downloads/alex"}}
+assert parse_policy(intake_policy)[-1]["intakes"] == {"1000": "downloads/alex"}
+assert parse_policy({**intake_policy, "download_pending_uids": [1000]})[-1]["pending_uids"] == [1000]
+withdrawal = {**intake_policy, "download_pending_uids": [1000], "download_withdrawing_uid": 1000}
+assert parse_policy(withdrawal)[-1]["pending_uids"] == [1000]
+for invalid in (True, "1000", 1001):
+    try:
+        parse_policy({**withdrawal, "download_withdrawing_uid": invalid})
+    except ValueError:
+        pass
+    else:
+        raise AssertionError("Accepted a withdrawing UID without its pending gate")
+for pending in ([1001], [1000, 1000], [True], "1000"):
+    try:
+        parse_policy({**intake_policy, "download_pending_uids": pending})
+    except ValueError:
+        pass
+    else:
+        raise AssertionError("Accepted invalid pending intake enrollment")
+for invalid in ({"1001": "downloads/alex"}, {"1000": "../alex"}, {"1000": "/alex"},
+                {"1000": "downloads//alex"}, {1000: "downloads/alex"}):
+    try:
+        parse_policy({**intake_policy, "download_intakes": invalid})
+    except ValueError:
+        pass
+    else:
+        raise AssertionError("Accepted invalid intake authorization")
+from all_os_openedr.download_intake import relative_intake_path
+from all_os_openedr.launch_broker import (
+    INTAKE_NOT_ENROLLED, INTAKE_SOCKET_PATH, LAUNCH_FAILED, ORDINARY_DESKTOP_SCRIPT, ORDINARY_GRAPHICAL_DOWNLOAD,
+    client_main, graphical_intake_directory, match_graphical_intake, read_graphical_download,
+)
+from tempfile import TemporaryDirectory
+with patch("all_os_openedr.launch_broker.read_policy", return_value=parse_policy({
+    **intake_policy, "download_graphical": True,
+})), patch("all_os_openedr.launch_broker.os.getuid", return_value=999):
+    assert graphical_intake_directory(1000) == "/srv/execution/downloads/alex"
+    assert graphical_intake_directory(1001) is None
+with patch("all_os_openedr.launch_broker.read_policy", return_value=parse_policy(intake_policy)):
+    assert graphical_intake_directory(1000) is None
+with patch.object(sys, "argv", ["all-os-openedr-run", "--query-graphical-intake"]), \
+        patch("all_os_openedr.launch_broker.query_graphical_intake", return_value=Path("/srv/Download folder")), \
+        redirect_stdout(StringIO()) as output:
+    assert client_main() == 0
+    assert json.loads(output.getvalue()) == "/srv/Download folder"
+with patch("all_os_openedr.launch_broker.grp.getgrnam") as launch_group, \
+        patch("all_os_openedr.launch_broker.os.getegid", return_value=123), \
+        patch("all_os_openedr.launch_broker.os.getgroups", return_value=[]), \
+        patch("all_os_openedr.launch_broker.graphical_intake_directory") as configured_directory:
+    launch_group.return_value.gr_gid = 123
+    configured_directory.return_value = "/srv/Download folder"
+    for selected, matches in (("/srv/Download folder/My app", True), ("/srv/Download folder", False),
+                              ("/srv/Download folder suffix/file", False),
+                              ("/srv/Download folder/../file", False), ("relative", False)):
+        with patch.object(sys, "argv", ["all-os-openedr-run", "--match-graphical-intake", selected]):
+            assert client_main() == (0 if matches else INTAKE_NOT_ENROLLED)
+    with patch.object(sys, "argv", ["all-os-openedr-run", "--match-graphical-intake", "/srv/Download folder/My app"]):
+        configured_directory.side_effect = PermissionError
+        assert client_main() == LAUNCH_FAILED
+        configured_directory.side_effect = FileNotFoundError
+        assert client_main() == LAUNCH_FAILED
+        configured_directory.reset_mock()
+        launch_group.return_value.gr_gid = 124
+        assert client_main() == INTAKE_NOT_ENROLLED
+        configured_directory.assert_not_called()
+for invalid in ({"1001": "/home/alex/Downloads"}, {"1000": "/"}, {"1000": "/home/alex/../Downloads"},
+                {"1000": "home/alex/Downloads"}):
+    try:
+        parse_policy({**intake_policy, "download_graphical": True, "download_graphical_folders": invalid})
+    except ValueError:
+        pass
+    else:
+        raise AssertionError("Accepted an invalid ordinary graphical downloads folder")
+with TemporaryDirectory() as temporary:
+    folder = Path(temporary) / "Downloads"
+    folder.mkdir()
+    executable = folder / "Extensionless app"
+    executable.write_bytes(Path("/usr/bin/true").read_bytes())
+    document = folder / "document.txt"
+    document.write_text("sample text\n", encoding="utf-8")
+    script = folder / "Shell download"
+    script.write_bytes(b"#!/bin/sh\nprintf 'sandboxed output\\n'\n")
+    script.chmod(0o700)
+    alias = folder / "app alias"
+    alias.symlink_to(executable)
+    selected_policy = parse_policy({**intake_policy, "download_graphical": True,
+                                    "download_graphical_folders": {"1000": str(folder)}})
+    with (patch("all_os_openedr.launch_broker.read_policy", return_value=selected_policy),
+          patch("all_os_openedr.launch_broker.os.getuid", return_value=1000),
+          patch("all_os_openedr.launch_broker.os.getegid", return_value=123),
+          patch("all_os_openedr.launch_broker.os.getgroups", return_value=[]),
+          patch("all_os_openedr.launch_broker.grp.getgrnam") as launch_group):
+        launch_group.return_value.gr_gid = 123
+        assert match_graphical_intake(str(executable), ordinary=True) == ORDINARY_GRAPHICAL_DOWNLOAD
+        assert match_graphical_intake(str(executable)) == INTAKE_NOT_ENROLLED
+        assert match_graphical_intake(str(document), ordinary=True) == INTAKE_NOT_ENROLLED
+        assert match_graphical_intake(str(alias), ordinary=True) == LAUNCH_FAILED
+        assert match_graphical_intake("/srv/execution/downloads/alex/Protected app", ordinary=True) == 0
+        assert read_graphical_download(str(executable)) == executable.read_bytes()
+        assert match_graphical_intake(str(script), ordinary=True) == INTAKE_NOT_ENROLLED
+        assert match_graphical_intake(str(script), ordinary=True, scripts=True) == ORDINARY_DESKTOP_SCRIPT
+        assert read_graphical_download(str(script), route=ORDINARY_DESKTOP_SCRIPT) == script.read_bytes()
+        with patch("all_os_openedr.launch_broker.os.access", return_value=False):
+            assert match_graphical_intake(str(script), ordinary=True, scripts=True) == INTAKE_NOT_ENROLLED
+        script.chmod(0o600)
+        assert match_graphical_intake(str(script), ordinary=True, scripts=True) == INTAKE_NOT_ENROLLED
+        try:
+            read_graphical_download(str(script), route=ORDINARY_DESKTOP_SCRIPT)
+        except ValueError:
+            pass
+        else:
+            raise AssertionError("Ran a script after its executable mode was removed")
+        for invalid in (alias, document, folder.parent / "other"):
+            try:
+                read_graphical_download(str(invalid))
+            except (OSError, ValueError):
+                pass
+            else:
+                raise AssertionError("Accepted a changed or out-of-scope file for automatic containment")
+with patch.object(sys, "argv", ["all-os-openedr-run", "--intake-only", "--download", "/srv/Download file"]), \
+        patch("all_os_openedr.launch_broker.read_local_file") as source, \
+        patch("all_os_openedr.launch_broker.socket.socket") as client, \
+        patch("all_os_openedr.launch_broker.send_message") as send, \
+        patch("all_os_openedr.launch_broker.receive_message", return_value={
+            "decision": "isolated", "reason": "catalog_unknown", "event_id": "a" * 32, "exit_code": 0,
+        }), redirect_stdout(StringIO()):
+    assert client_main() == 0
+    source.assert_not_called()
+    connection = client.return_value.__enter__.return_value
+    connection.connect.assert_called_once_with(INTAKE_SOCKET_PATH)
+    send.assert_called_once_with(connection, {"download": True, "intake_path": "/srv/Download file"})
+assert relative_intake_path("/srv/execution", "downloads/alex", "/srv/execution/downloads/alex/example") == b"downloads/alex/example"
+for request_path in ("/etc/example", "/srv/execution/downloads/alexander/example",
+                     "/srv/execution/downloads/alex/../example", "/srv/execution/downloads/alex"):
+    try:
+        relative_intake_path("/srv/execution", "downloads/alex", request_path)
+    except ValueError:
+        pass
+    else:
+        raise AssertionError("Accepted a path outside the configured intake")
 for invalid in ({"download_uids": [True]}, {"download_uids": [0]}, {"filesystem": "/srv/execution"},
-                {"download_python": "true"},
+                {"download_python": "true"}, {"download_graphical": "true"},
                 {"download_libraries": [library, library]}, {"download_libraries": library},
                 {"download_libraries": ["/etc/libsecret.so.1"]},
                 {"download_libraries": ["/usr/lib/x86_64-linux-gnu/libc.so.6"]}):
@@ -1140,7 +1365,7 @@ for invalid in ({"download_uids": [True]}, {"download_uids": [0]}, {"filesystem"
         pass
     else:
         raise AssertionError("Accepted invalid download policy")
-for fields in ({"program": "../outside"}, {"program": "/bin/sh"}, {"uids": [True]},
+for fields in ({"program": "../outside"}, {"program": "/bin/sh"}, {"uids": [True]}, {"contain_only": "true"},
                {"arguments": ["x" * 257]}, {"interactive": 1}, {"document": "yes"}, {"export": 1}, {"python": 1},
                {"libraries": ["/usr/lib/x86_64-linux-gnu/../x86_64-linux-gnu/libjq.so.1"]},
                {"libraries": ["libjq.so.1"]}, {"libraries": ["/usr/lib/x86_64-linux-gnu"]},
@@ -1249,6 +1474,17 @@ with ExitStack() as stack:
         except ValueError:
             assert fds != (input_read, output_write)
         assert len(os.listdir("/proc/self/fd")) == fd_count
+client, display = socket.socketpair()
+with client, display:
+    try:
+        validate_host_display(client.fileno(), os.getuid())
+    except ValueError:
+        assert client.getpeername() == ""
+    else:
+        raise AssertionError("Accepted an unnamed socket as the host display")
+    display.sendall(struct.pack("=6I", 2, 12 << 16, 4, 1, (12 << 16) | 1, 2))
+    wait_for_display(client)
+    assert display.recv(12) == struct.pack("=3I", 1, 12 << 16, 2)
 with redirect_stdout(StringIO()) as rendered:
     print_output("café\t\x1b]0;title\x07\r\n")
 assert rendered.getvalue() == "café\t?]0;title??\n"
@@ -1270,7 +1506,10 @@ with peer, worker:
         assert emit.call_args.args[0]["openedr_requester_uid"] == os.getuid()
         launch_app.assert_not_called()
 for request in ({"download": "path"}, {"download": True, "application": "fixture"},
-                {"download": True, "export": True}, {"download": True, "path": "/host/file"},
+                {"download": True, "interactive": True, "graphical": True},
+                {"application": "fixture", "graphical": False}, {"application": "fixture", "graphical": "bad:1"},
+                {"download": True, "export": "host-file"}, {"download": True, "path": "/host/file"},
+                {"download": True, "intake_path": "/srv/execution/downloads/alex/test"},
                 {"download": True, "libraries": [library]}, {"application": "fixture", "libraries": [library]},
                 {"download": True, "python": True}, {"application": "fixture", "python": True}):
     peer, worker = socket.socketpair()
@@ -1280,6 +1519,49 @@ for request in ({"download": "path"}, {"download": True, "application": "fixture
             service(worker)
             assert receive_message(peer, 1)["reason"] == "invalid_request"
             read.assert_not_called()
+intake_path = f"{policy['filesystem']}/downloads/alex/test"
+intake_request = {"download": True, "intake_path": intake_path}
+with patch("all_os_openedr.launch_broker.PEER", SimpleNamespace(size=struct.calcsize("=iII"),
+                                                              unpack=lambda _: (42, 1000, 1000))), \
+        patch("all_os_openedr.launch_broker.os.getuid", return_value=999), \
+        patch("all_os_openedr.launch_broker.emit"), \
+        patch("all_os_openedr.launch_broker.read_policy", return_value=parse_policy(intake_policy)), \
+        patch("all_os_openedr.launch_broker.intake_snapshot", return_value=nullcontext("sealed")) as snapshot, \
+        patch("all_os_openedr.launch_broker.launch_download", return_value=0) as run_download:
+    peer, worker = socket.socketpair()
+    with peer, worker:
+        send_message(peer, {"download": True})
+        service(worker, intake_only=True)
+        assert receive_message(peer, 1)["reason"] == "invalid_request"
+        snapshot.assert_not_called()
+    peer, worker = socket.socketpair()
+    with peer, worker:
+        send_message(peer, intake_request)
+        service(worker, intake_only=True)
+        assert receive_message(peer, 1)["exit_code"] == 0
+        snapshot.assert_called_once_with(policy["filesystem"], policy["uuid"], "downloads/alex", intake_path, 1000)
+        assert run_download.call_args.args[0] == "sealed"
+    for key in ("document", "export"):
+        for protected in (False, True):
+            peer, worker = socket.socketpair()
+            with peer, worker:
+                snapshot.reset_mock()
+                run_download.reset_mock()
+                request = intake_request if protected else {"download": True}
+                send_message(peer, {**request, key: True})
+                service(worker, intake_only=protected)
+                assert receive_message(peer, 1)["reason"] == f"{key}_not_allowed"
+                snapshot.assert_not_called()
+                run_download.assert_not_called()
+for key in ("document", "export"):
+    assert parse_policy({**download_policy, f"download_{key}_uids": [1000]})[-1][f"{key}_uids"] == [1000]
+    for invalid in (True, [True], [1001], [1000, 1000]):
+        try:
+            parse_policy({**download_policy, f"download_{key}_uids": invalid})
+        except ValueError:
+            pass
+        else:
+            raise AssertionError("Accepted invalid download file grant")
 peer, worker = socket.socketpair()
 with peer, worker:
     peer.sendall(b" " * MAX_MESSAGE + b"\n")
@@ -1325,6 +1607,46 @@ with patch("all_os_openedr.endpoint_health.broker_health", return_value=("ready"
     degraded = sample()
     assert degraded["openedr_health_status"] == "degraded" and degraded["openedr_health_ima"] == "enforcing"
     assert sample()["openedr_health_status"] == "ready"
+with patch("all_os_openedr.endpoint_health.pwd.getpwnam", side_effect=lambda name: SimpleNamespace(
+        pw_uid={"tester": 1000, "openedr-broker": 999, "outside": 1001}[name])) as users, \
+        patch("all_os_openedr.endpoint_health.read_policy", return_value=(
+            "/srv/execution", "uuid", None, {}, {"intakes": {"1000": "downloads"}})), \
+        patch("all_os_openedr.endpoint_health.select_filesystem", return_value=(Path("/srv/execution"), 2, "uuid")) as fs, \
+        patch("all_os_openedr.endpoint_health.intake_mount_flags", return_value=os.ST_NOEXEC) as mount, \
+        patch("all_os_openedr.endpoint_health.verify_probes", return_value=Path("/srv/execution/.openedr-health")) as probes, \
+        patch("all_os_openedr.endpoint_health.observe_read") as read:
+    read.side_effect = ("allowed", "denied", "allowed")
+    assert intake_health("tester") == {
+        "status": "ready", "noexec": True, "probe_status": "checked", "account_approved_read": "allowed",
+        "account_unsigned_read": "denied", "broker_unsigned_read": "allowed",
+    }
+    assert [call.args[1].pw_uid for call in read.call_args_list] == [1000, 1000, 999]
+    read.side_effect = ("allowed", "allowed", "allowed")
+    assert intake_health("tester")["status"] == "degraded"
+    read.side_effect = ("allowed", "denied", "denied")
+    assert intake_health("tester")["status"] == "degraded"
+    mount.assert_called_with(Path("/srv/execution"), 2, "downloads")
+    mount.return_value = 0
+    read.side_effect = ("allowed", "denied", "allowed")
+    assert intake_health("tester")["status"] == "degraded"
+    probes.side_effect = FileNotFoundError
+    missing = intake_health("tester")
+    assert missing["status"] == "degraded" and missing["probe_status"] == "probes_unavailable"
+    assert missing["account_unsigned_read"] == "not_checked"
+    mount.side_effect = OSError
+    assert intake_health("tester")["probe_status"] == "intake_unavailable"
+    mount.side_effect = None
+    users.side_effect = (SimpleNamespace(pw_uid=1000), KeyError("openedr-broker"))
+    assert intake_health("tester")["probe_status"] == "broker_unavailable"
+    fs.side_effect = ValueError
+    users.side_effect = (SimpleNamespace(pw_uid=1000), SimpleNamespace(pw_uid=1001))
+    assert intake_health("tester")["probe_status"] == "volume_unavailable"
+    try:
+        intake_health("outside")
+    except ValueError:
+        pass
+    else:
+        raise AssertionError("Intake health accepted an unenrolled account")
 containment = ElementTree.parse(integration / "containment-localfile.xml")
 assert containment.findtext("location") == "/var/log/all-os-openedr-containment/launches.jsonl"
 assert containment.findtext("log_format") == "json"
@@ -1452,6 +1774,7 @@ fi
 sh packaging/debian/build.sh 0.1.0-ci "$work"
 package="$work/all-os-openedr_0.1.0-ci_all.deb"
 test "$(dpkg-deb --field "$package" Version)" = '0.1.0~ci'
+test "$(dpkg-deb --field "$package" Provides)" = 'all-os-openedr-graphical-intake-selector (= 4)'
 previous=
 for version in 0.1.0-nightly.20260101.gffffffffffff 0.1.0-nightly.20260101.r.9.gffffffffffff \
     0.1.0-nightly.20260101.r.10.g000000000000 0.1.0; do
@@ -1477,7 +1800,55 @@ test -x "$work/package/usr/bin/all-os-openedr-ima"
 test -x "$work/package/usr/bin/all-os-openedr-launch"
 test -x "$work/package/usr/bin/all-os-openedr-run"
 test -f "$work/package/usr/share/applications/all-os-openedr-contain-download.desktop"
+grep -Fxq 'Exec=/usr/lib/all-os-openedr/all-os-openedr-desktop-download %f' \
+    "$work/package/usr/share/applications/all-os-openedr-contain-download.desktop"
 grep -q 'text/x-python;' "$work/package/usr/share/applications/all-os-openedr-contain-download.desktop"
+graphical_desktop="$work/package/usr/share/applications/all-os-openedr-contain-graphical-download.desktop"
+grep -Fxq 'Exec=/usr/lib/all-os-openedr/all-os-openedr-desktop-download --graphical %f' "$graphical_desktop"
+grep -Fxq 'Terminal=false' "$graphical_desktop"
+grep -Fxq 'MimeType=application/x-executable;application/x-pie-executable;' "$graphical_desktop"
+test -f "$work/package/usr/share/nautilus-python/extensions/all-os-openedr-nautilus.py"
+test -x "$work/package/usr/lib/all-os-openedr/all-os-openedr-desktop-download"
+test -f "$work/package/usr/lib/all-os-openedr/all_os_openedr/desktop_script.py"
+python3 - <<'PY'
+import os
+import socket
+import sys
+from concurrent.futures import ThreadPoolExecutor
+from contextlib import redirect_stdout
+from io import StringIO
+from unittest.mock import patch
+
+from all_os_openedr import desktop_script
+from all_os_openedr.launch_broker import OUTPUT_LIMIT, exchange_pipes, receive_pipes
+
+def client(args, *, input_enabled):
+    assert args == ["--interactive", "--ordinary-script", "--download", "fixture"]
+    assert input_enabled is False
+    print("Example contained output")
+    print("blocked catalog_denied", file=sys.stderr)
+    return 125
+
+with patch.object(desktop_script, "client_main", client), redirect_stdout(StringIO()) as output:
+    assert desktop_script.main("fixture") == 0
+    assert output.getvalue() == "Example contained output\nblocked catalog_denied\n\nScript exit status 125\n"
+
+for payload, success in ((b"caf\xc3\xa9\x1b\xff\n", True), (b"A" * OUTPUT_LIMIT + b"X", False)):
+    reader, writer = socket.socketpair()
+    with reader, writer, ThreadPoolExecutor(max_workers=1) as pool, redirect_stdout(StringIO()) as output:
+        writer.settimeout(5)
+        capture = pool.submit(exchange_pipes, reader, input_enabled=False)
+        with receive_pipes(writer) as (input_fd, output_fd):
+            assert os.read(input_fd, 1) == b""
+            assert os.write(output_fd, payload) == len(payload)
+        assert capture.result(timeout=5) is success
+        if success:
+            assert output.getvalue() == "caf\u00e9?\ufffd\n"
+        else:
+            assert len(output.getvalue()) <= OUTPUT_LIMIT
+            assert "X" not in output.getvalue()
+            assert writer.recv(1) == b""
+PY
 test -x "$work/package/usr/lib/all-os-openedr/all-os-openedr-launch-broker"
 test -x "$work/package/usr/lib/all-os-openedr/all-os-openedr-containment-audit"
 cmp packaging/debian/containment-decisions.bt \
@@ -1486,6 +1857,16 @@ cmp packaging/debian/all-os-openedr-containment-audit.service \
     "$work/package/usr/lib/systemd/system/all-os-openedr-containment-audit.service"
 cmp packaging/debian/all-os-openedr-launch.socket \
     "$work/package/usr/lib/systemd/system/all-os-openedr-launch.socket"
+cmp packaging/debian/all-os-openedr-intake.socket \
+    "$work/package/usr/lib/systemd/system/all-os-openedr-intake.socket"
+cmp packaging/debian/all-os-openedr-intake@.service \
+    "$work/package/usr/lib/systemd/system/all-os-openedr-intake@.service"
+grep -Fxq 'CapabilityBoundingSet=CAP_SETUID' \
+    "$work/package/usr/lib/systemd/system/all-os-openedr-intake@.service"
+if grep -q '^AmbientCapabilities=' "$work/package/usr/lib/systemd/system/all-os-openedr-launch@.service"; then
+    echo "The ordinary broker must retain its unprivileged configuration" >&2
+    exit 1
+fi
 cmp packaging/debian/all-os-openedr-launch@.service \
     "$work/package/usr/lib/systemd/system/all-os-openedr-launch@.service"
 test -x "$work/package/usr/lib/all-os-openedr/all-os-openedr-ima-audit"
@@ -1496,6 +1877,114 @@ test -x "$work/package/usr/bin/all-os-openedr-executable-policy"
 sed "s|/usr/lib/all-os-openedr|$work/package/usr/lib/all-os-openedr|g" \
     "$work/package/usr/bin/all-os-openedr-executable-policy" | sh -s -- apply --help >/dev/null
 test -x "$work/package/usr/bin/all-os-openedr-health"
+test -x "$work/package/usr/bin/all-os-openedr-enroll-intake"
+sed "s|/usr/lib/all-os-openedr|$work/package/usr/lib/all-os-openedr|g" \
+    "$work/package/usr/bin/all-os-openedr-enroll-intake" | sh -s -- stage --help >/dev/null
+sed "s|/usr/lib/all-os-openedr|$work/package/usr/lib/all-os-openedr|g" \
+    "$work/package/usr/bin/all-os-openedr-enroll-intake" | sh -s -- withdraw --help >/dev/null
+sed "s|/usr/lib/all-os-openedr|$work/package/usr/lib/all-os-openedr|g" \
+    "$work/package/usr/bin/all-os-openedr-enroll-intake" | sh -s -- download-files --help >/dev/null
+sed "s|/usr/lib/all-os-openedr|$work/package/usr/lib/all-os-openedr|g" \
+    "$work/package/usr/bin/all-os-openedr-enroll-intake" | sh -s -- use-signed-catalog --help >/dev/null
+python3 - <<'PY'
+import os
+import stat
+import subprocess
+import tempfile
+from pathlib import Path
+from types import SimpleNamespace
+from unittest.mock import call, patch
+
+from all_os_openedr import enroll_intake as enrollment
+
+with tempfile.TemporaryDirectory() as work, patch.object(enrollment, "trusted_file"):
+    target = Path(work) / "intake"
+    with patch.object(enrollment.os, "chmod", side_effect=OSError("interrupted")):
+        try:
+            enrollment.directory(target, os.getuid(), os.getgid(), 0o755)
+        except OSError:
+            assert not target.exists()
+        else:
+            raise AssertionError("interrupted directory initialization succeeded")
+    enrollment.directory(target, os.getuid(), os.getgid(), 0o755)
+    enrollment.directory(target, os.getuid(), os.getgid(), 0o755)
+    assert stat.S_IMODE(target.stat().st_mode) == 0o755
+
+launch, intake = enrollment.SOCKETS
+states = [subprocess.CompletedProcess([], 0, "enabled\n"), subprocess.CompletedProcess([], 1, "disabled\n"),
+          subprocess.CompletedProcess([], 0), subprocess.CompletedProcess([], 3)]
+with (patch.object(enrollment.subprocess, "run", side_effect=states),
+      patch.object(enrollment, "broker_health", return_value=("ready", "unknown")),
+      patch.object(enrollment, "run", side_effect=[None, subprocess.CalledProcessError(1, "enable"), None, None]) as run):
+    try:
+        enrollment.activate_sockets()
+    except subprocess.CalledProcessError:
+        pass
+    else:
+        raise AssertionError("failed socket enable appeared successful")
+    assert run.call_args_list == [call(enrollment.SYSTEMCTL, action, intake)
+                                  for action in ("start", "enable", "stop", "disable")]
+
+account = SimpleNamespace(pw_name="alex", pw_uid=1000, pw_gid=1000)
+second = SimpleNamespace(pw_name="sam", pw_uid=1001, pw_gid=1001)
+broker = SimpleNamespace(pw_uid=900, pw_gid=900)
+volume = "30c11f3f-3966-4df6-aa4b-053e47ccd02a"
+baseline = enrollment.boot_contents(volume, broker)
+native = enrollment.boot_contents(volume, broker, (account.pw_uid, second.pw_uid))
+assert native.startswith(baseline) and b"euid=1000 fowner>0 appraise_type=imasig" in native
+assert b"euid=1001 fowner>0 appraise_type=imasig" in native
+policy = {"schema": 1, "filesystem": "/srv/intake", "uuid": volume, "catalog": str(enrollment.CATALOG),
+          "applications": {}, "download_uids": [1000, 1001],
+          "download_intakes": {"1000": "intake-1000", "1001": "intake-1001"}, "download_pending_uids": [1001]}
+file_grants = {"download_document_uids": [1001]}
+enrollment.set_file_grants(file_grants, 1000, document=True, export=True)
+assert file_grants == {"download_document_uids": [1000, 1001], "download_export_uids": [1000]}
+enrollment.set_file_grants(file_grants, 1000, document=False, export=False)
+assert file_grants == {"download_document_uids": [1001]}
+with (patch.object(enrollment, "broker_ids", return_value=(broker, 901)),
+      patch.object(enrollment, "accounts_for_uids", return_value=[account, second]),
+      patch.object(enrollment, "published_file"),
+      patch.object(enrollment, "stored_policy", return_value=(b"sample-policy", policy)),
+      patch.object(enrollment, "read_catalog", return_value=("catalog", {})),
+      patch.object(enrollment, "read_contents", return_value=native),
+      patch.object(enrollment.os, "getgrouplist", return_value=[901]),
+      patch.object(enrollment, "intake_health", return_value={"status": "ready"}),
+      patch.object(enrollment, "check_native", side_effect=[{"status": "ready"}, {"status": "degraded"}]) as check,
+      patch.object(enrollment, "activate_sockets") as sockets):
+    try:
+        enrollment.activate(account)
+    except ValueError as error:
+        assert "Native execution protection for sam is degraded" in str(error)
+    else:
+        raise AssertionError("activation succeeded without the staged native protection")
+    sockets.assert_not_called()
+    assert policy["download_pending_uids"] == [1001]
+    assert check.call_args_list == [call(account, broker), call(second, broker)]
+
+target = "1" * 32
+with (patch.object(enrollment, "broker_ids", return_value=(broker, 901)),
+      patch.object(enrollment, "accounts_for_uids", return_value=[account, second]),
+      patch.object(enrollment, "published_file"),
+      patch.object(enrollment, "stored_policy", return_value=(b"sample-policy", policy.copy())),
+      patch.object(enrollment.executable_policy, "protected_directory"),
+      patch.object(enrollment.executable_policy, "local_target", return_value=target),
+      patch.object(enrollment.executable_policy, "current_catalog") as catalog,
+      patch.object(enrollment.executable_policy, "publish_sensor_target") as publish_target,
+      patch.object(enrollment, "write_launch_policy") as publish):
+    catalog.return_value = ("legacy", {"schema": 1})
+    try:
+        enrollment.use_signed_catalog()
+    except ValueError as error:
+        assert "Apply a signed executable policy revision" in str(error)
+    else:
+        raise AssertionError("managed containment adopted an unsigned catalog")
+    publish.assert_not_called()
+    catalog.return_value = ("verified", {"schema": 2, "revision": 3})
+    enrollment.use_signed_catalog()
+    publish_target.assert_called_once_with(target)
+    publish.assert_called_once_with({**policy, "catalog": str(enrollment.executable_policy.CATALOG),
+                                     "catalog_target": target}, broker, 901, previous=b"sample-policy")
+PY
 for unit in all-os-openedr-health.service all-os-openedr-health.timer all-os-openedr-removable-storage.service \
     all-os-openedr-removable-copies.service all-os-openedr-tcp.service all-os-openedr-dns.service \
     all-os-openedr-protocol.service; do

@@ -3,7 +3,9 @@
 import argparse
 import array
 import codecs
+import ctypes
 import fcntl
+import grp
 import json
 import os
 import re
@@ -26,13 +28,16 @@ from .containment import (
     IMMUTABLE_SEALS, LAUNCH_FAILED, MEMFD_NOEXEC, emit, launch, launch_download, launch_event, sandbox,
     valid_runtime_libraries,
 )
-from .executable import MAX_EXECUTABLE_SIZE, file_version, read_catalog
+from .download_intake import clear_ambient, intake_snapshot, open_beneath, relative_intake_path
+from .executable import MAX_EXECUTABLE_SIZE, POLICY_TARGET, file_version, read_catalog
 from .ima_policy import select_filesystem
 from .ima_probe import check_ima
+from .nested_display import connect_host_display, validate_host_display
 from .sandbox_audit import start_audit_session
 
 
 SOCKET_PATH = "/run/all-os-openedr-launch.sock"
+INTAKE_SOCKET_PATH = "/run/all-os-openedr-intake.sock"
 POLICY_PATH = Path("/etc/all-os-openedr-launch.json")
 EXPORT_DIRECTORY = "/run/all-os-openedr-export"
 APPLICATION = re.compile(r"[a-z][a-z0-9-]{0,63}")
@@ -43,9 +48,13 @@ OUTPUT_LIMIT = 256 * 1024
 DOCUMENT_LIMIT = 8 * 1024 * 1024
 DOCUMENT_LENGTH = struct.Struct("!I")
 DOWNLOAD_TIMEOUT = 15
+INTAKE_NOT_ENROLLED = 3
+ORDINARY_GRAPHICAL_DOWNLOAD = 4
+ORDINARY_DESKTOP_SCRIPT = 5
 PEER = struct.Struct("=iII")
 IO_READY = {"ready_for_io": True}
-IO_OPTIONS = ("interactive", "document", "export")
+IO_OPTIONS = ("interactive", "document", "export", "graphical")
+DOWNLOAD_FILE_OPTIONS = ("document", "export")
 HEALTH_CANARY = br"""#!/bin/sh
 [ ! -e /etc/passwd ] || exit 2
 printf 'probe\n' > /tmp/openedr-health || exit 3
@@ -159,17 +168,26 @@ def save_export(connection, path, size):
 
 
 @contextmanager
-def receive_pipes(connection):
+def receive_descriptors(connection, tag, count):
     descriptors = array.array("i")
-    space = socket.CMSG_SPACE(2 * descriptors.itemsize)
+    space = socket.CMSG_SPACE(count * descriptors.itemsize)
     connection.settimeout(3)
     data, ancillary, flags, _ = connection.recvmsg(1, space, socket.MSG_CMSG_CLOEXEC)
     try:
         for level, kind, value in ancillary:
             if (level, kind) == (socket.SOL_SOCKET, socket.SCM_RIGHTS):
                 descriptors.frombytes(value[:len(value) - len(value) % descriptors.itemsize])
-        if data != b"I" or flags & socket.MSG_CTRUNC or len(ancillary) != 1 or len(descriptors) != 2:
-            raise ValueError("Expected a pair of anonymous pipes")
+        if data != tag or flags & socket.MSG_CTRUNC or len(ancillary) != 1 or len(descriptors) != count:
+            raise ValueError("Invalid launch descriptors")
+        yield tuple(descriptors)
+    finally:
+        for fd in descriptors:
+            os.close(fd)
+
+
+@contextmanager
+def receive_pipes(connection):
+    with receive_descriptors(connection, b"I", 2) as descriptors:
         identities = []
         for fd, mode in zip(descriptors, (os.O_RDONLY, os.O_WRONLY), strict=True):
             info = os.fstat(fd)
@@ -180,10 +198,7 @@ def receive_pipes(connection):
             identities.append((info.st_dev, info.st_ino))
         if identities[0] == identities[1]:
             raise ValueError("Expected separate input and output pipes")
-        yield tuple(descriptors)
-    finally:
-        for fd in descriptors:
-            os.close(fd)
+        yield descriptors
 
 
 def valid_uids(uids):
@@ -193,8 +208,11 @@ def valid_uids(uids):
 def parse_policy(value):
     base = {"schema", "catalog"}
     staged = {"filesystem", "uuid", "applications"}
-    download_settings = {"download_uids", "download_libraries", "download_python"}
-    if (not isinstance(value, dict) or not base <= value.keys() <= base | staged | download_settings
+    download_settings = {"download_uids", "download_libraries", "download_python", "download_python_uids",
+                         "download_intakes", "download_pending_uids", "download_withdrawing_uid",
+                         "download_graphical", "download_graphical_folders",
+                         *(f"download_{key}_uids" for key in DOWNLOAD_FILE_OPTIONS)}
+    if (not isinstance(value, dict) or not base <= value.keys() <= base | staged | download_settings | {"catalog_target"}
             or type(value["schema"]) is not int or value["schema"] != 1):
         raise ValueError("Invalid launch policy schema")
     catalog = value["catalog"]
@@ -213,6 +231,61 @@ def parse_policy(value):
         "uids": download_uids, "interactive": True, "arguments": (),
         "libraries": download_libraries, "python": download_python,
     }
+    if "catalog_target" in value:
+        target = value["catalog_target"]
+        if not isinstance(target, str) or not POLICY_TARGET.fullmatch(target):
+            raise ValueError("Invalid executable catalog target")
+        download_app["catalog_target"] = target
+    if "download_python_uids" in value:
+        python_uids = value["download_python_uids"]
+        if ("download_python" in value or not valid_uids(python_uids)
+                or len(set(python_uids)) != len(python_uids) or not set(python_uids) <= set(download_uids)):
+            raise ValueError("Python requires a list of enrolled download UIDs or the legacy global permission")
+        download_app["python_uids"] = python_uids
+    for key in DOWNLOAD_FILE_OPTIONS:
+        if f"download_{key}_uids" in value:
+            file_uids = value[f"download_{key}_uids"]
+            if (not valid_uids(file_uids) or len(set(file_uids)) != len(file_uids)
+                    or not set(file_uids) <= set(download_uids)):
+                raise ValueError(f"Download {key} requires a list of enrolled download UIDs")
+            download_app[f"{key}_uids"] = file_uids
+    if "download_graphical" in value:
+        if type(value["download_graphical"]) is not bool:
+            raise ValueError("Invalid download graphical permission")
+        download_app["graphical"] = value["download_graphical"]
+    intakes = value.get("download_intakes", {})
+    if not isinstance(intakes, dict) or len(intakes) > 256:
+        raise ValueError("Invalid download intake mapping")
+    for account, directory in intakes.items():
+        if (not isinstance(account, str) or not re.fullmatch(r"[1-9][0-9]{0,9}", account)
+                or int(account) not in download_uids
+                or not isinstance(directory, str) or "\0" in directory
+                or any(part in ("", ".", "..") for part in directory.split("/"))):
+            raise ValueError("Each download intake needs an enrolled UID and a relative directory")
+    if intakes:
+        if not staged <= value.keys():
+            raise ValueError("Download intakes require a managed execution volume")
+        download_app["intakes"] = intakes
+    if "download_pending_uids" in value:
+        pending = value["download_pending_uids"]
+        if (not valid_uids(pending) or len(set(pending)) != len(pending)
+                or any(str(uid) not in intakes for uid in pending)):
+            raise ValueError("Pending accounts require an enrolled intake")
+        download_app["pending_uids"] = pending
+    if "download_withdrawing_uid" in value:
+        withdrawing = value["download_withdrawing_uid"]
+        if type(withdrawing) is not int or withdrawing not in download_app.get("pending_uids", ()):
+            raise ValueError("A withdrawing account must be blocked in the launch policy")
+    folders = value.get("download_graphical_folders", {})
+    if not isinstance(folders, dict) or len(folders) > 256:
+        raise ValueError("Invalid graphical download folder mapping")
+    for account, folder in folders.items():
+        if (account not in intakes or not download_app.get("graphical") or not isinstance(folder, str)
+                or "\0" in folder or not folder.startswith("/")
+                or any(part in ("", ".", "..") for part in folder.split("/")[1:])):
+            raise ValueError("A graphical download folder needs an enrolled intake UID and an absolute directory")
+    if folders:
+        download_app["folders"] = folders
     if not staged.intersection(value):
         return None, None, catalog, {}, download_app
     if not staged <= value.keys():
@@ -229,10 +302,11 @@ def parse_policy(value):
     if not isinstance(applications, dict):
         raise ValueError("Invalid launch policy applications")
     required = {"program", "uids", "arguments"}
+    boolean_options = (*IO_OPTIONS, "python", "contain_only")
     for name, app in applications.items():
         if (not APPLICATION.fullmatch(name) or not isinstance(app, dict)
-                or not required <= app.keys() <= required.union(IO_OPTIONS, {"libraries", "python"})
-                or any(type(app.get(key, False)) is not bool for key in (*IO_OPTIONS, "python"))):
+                or not required <= app.keys() <= required.union(boolean_options, {"libraries"})
+                or any(type(app.get(key, False)) is not bool for key in boolean_options)):
             raise ValueError("Invalid application policy")
         if not valid_runtime_libraries(app.get("libraries", [])):
             raise ValueError("Invalid application runtime libraries")
@@ -263,7 +337,7 @@ def read_policy():
 
 def probe_broker():
     try:
-        filesystem, volume, catalog, _, _ = read_policy()
+        filesystem, volume, catalog, _, downloads = read_policy()
     except (OSError, ValueError, RuntimeError):
         return {"broker": "policy_invalid", "ima": "unknown"}
     ima = "execution_volume_unconfigured"
@@ -275,7 +349,7 @@ def probe_broker():
         if str(identity) != volume:
             return {"broker": "execution_volume_mismatch", "ima": "execution_volume_unavailable"}
         ima = check_ima(root, device)
-    if read_catalog(catalog)[0] is None:
+    if read_catalog(catalog, target=downloads.get("catalog_target"))[0] is None:
         return {"broker": "catalog_invalid", "ima": ima}
     try:
         descriptor = os.memfd_create("openedr-health", os.MFD_CLOEXEC | os.MFD_ALLOW_SEALING | MEMFD_NOEXEC)
@@ -291,7 +365,135 @@ def probe_broker():
     return {"broker": broker, "ima": ima}
 
 
-def service(connection):
+def graphical_intake_directory(uid, policy=None):
+    filesystem, _, _, _, download = read_policy() if policy is None else policy
+    intake = download.get("intakes", {}).get(str(uid))
+    if (filesystem is not None and intake is not None and download.get("graphical")
+            and uid not in download.get("pending_uids", ())):
+        return str(Path(filesystem) / intake)
+    return None
+
+
+def query_graphical_intake():
+    with socket.socket(socket.AF_UNIX, socket.SOCK_STREAM) as connection:
+        connection.settimeout(1)
+        connection.connect(SOCKET_PATH)
+        connection.sendall(b'{"graphical_intake":true}\n')
+        reply = receive_message(connection, 1)
+    if not isinstance(reply, dict) or reply.keys() != {"directory"}:
+        raise ValueError("Invalid graphical intake reply")
+    directory = reply["directory"]
+    if directory is None:
+        return None
+    if not isinstance(directory, str) or not Path(directory).is_absolute():
+        raise ValueError("Invalid graphical intake path")
+    return Path(directory)
+
+
+@contextmanager
+def open_graphical_download(folder, relative):
+    libc = ctypes.CDLL(None, use_errno=True)
+    root = os.open("/", os.O_PATH | os.O_DIRECTORY | os.O_CLOEXEC)
+    try:
+        directory = open_beneath(libc, root, os.fsencode(folder[1:]), same_mount=False)
+    finally:
+        os.close(root)
+    try:
+        fd = open_beneath(libc, directory, relative)
+        try:
+            if not stat.S_ISREG(os.fstat(fd).st_mode):
+                raise ValueError("The selected download must be a regular file")
+            flags = os.O_RDONLY | os.O_CLOEXEC | os.O_NONBLOCK
+            with os.fdopen(os.open(f"/proc/self/fd/{fd}", flags), "rb") as stream:
+                yield stream
+        finally:
+            os.close(fd)
+    finally:
+        os.close(directory)
+
+
+def graphical_elf(header):
+    if len(header) < 28 or header[:4] != b"\x7fELF" or header[4] not in (1, 2) or header[5] not in (1, 2):
+        return False
+    order = "little" if header[5] == 1 else "big"
+    kind = int.from_bytes(header[16:18], order)
+    entry_end = 28 if header[4] == 1 else 32
+    # A position-independent executable uses ET_DYN and has an entry point.
+    return len(header) >= entry_end and kind in (2, 3) and int.from_bytes(header[24:entry_end], order) != 0
+
+
+def desktop_download_route(header, fd):
+    if header.startswith(b"#!") and os.access(f"/proc/self/fd/{fd}", os.X_OK, effective_ids=True):
+        return ORDINARY_DESKTOP_SCRIPT
+    if graphical_elf(header):
+        return ORDINARY_GRAPHICAL_DOWNLOAD
+    return INTAKE_NOT_ENROLLED
+
+
+def match_graphical_intake(path, *, ordinary=False, scripts=False):
+    try:
+        launch_group = grp.getgrnam("openedr-launch").gr_gid
+    except KeyError:
+        return INTAKE_NOT_ENROLLED
+    except OSError:
+        return LAUNCH_FAILED
+    if launch_group not in {os.getegid(), *os.getgroups()}:
+        return INTAKE_NOT_ENROLLED
+    try:
+        uid = os.getuid()
+        if ordinary:
+            policy = read_policy()
+            if uid in policy[-1].get("pending_uids", ()):
+                return INTAKE_NOT_ENROLLED
+            directory = graphical_intake_directory(uid, policy)
+            folder = policy[-1].get("folders", {}).get(str(uid))
+        else:
+            directory = graphical_intake_directory(uid)
+            folder = None
+    except (OSError, ValueError, RuntimeError):
+        return LAUNCH_FAILED
+    if directory is not None:
+        try:
+            relative_intake_path(directory, ".", path)
+        except ValueError:
+            pass
+        else:
+            return 0
+    if folder is None:
+        return INTAKE_NOT_ENROLLED
+    try:
+        relative = relative_intake_path(folder, ".", path)
+    except ValueError:
+        return INTAKE_NOT_ENROLLED
+    try:
+        with open_graphical_download(folder, relative) as stream:
+            route = desktop_download_route(stream.read(32), stream.fileno())
+            if route == ORDINARY_DESKTOP_SCRIPT and not scripts:
+                return INTAKE_NOT_ENROLLED
+            return route
+    except (OSError, ValueError, RuntimeError):
+        return LAUNCH_FAILED
+
+
+def read_graphical_download(path, *, route=ORDINARY_GRAPHICAL_DOWNLOAD):
+    _, _, _, _, downloads = read_policy()
+    uid = os.getuid()
+    folder = downloads.get("folders", {}).get(str(uid))
+    if folder is None or uid in downloads.get("pending_uids", ()):
+        raise ValueError("The account has no graphical downloads folder")
+    relative = relative_intake_path(folder, ".", path)
+    with open_graphical_download(folder, relative) as stream:
+        before = os.fstat(stream.fileno())
+        if not 0 < before.st_size <= MAX_EXECUTABLE_SIZE:
+            raise ValueError("Expected an executable file within the size limit")
+        data = stream.read(before.st_size + 1)
+        if (len(data) != before.st_size or desktop_download_route(data[:32], stream.fileno()) != route
+                or file_version(before) != file_version(os.fstat(stream.fileno()))):
+            raise ValueError("The selected file must remain the same executable type while it is read")
+        return data
+
+
+def service(connection, *, intake_only=False):
     _, uid, _ = PEER.unpack(connection.getsockopt(socket.SOL_SOCKET, socket.SO_PEERCRED, PEER.size))
     event = launch_event()
     event["openedr_requester_uid"] = uid
@@ -313,20 +515,34 @@ def service(connection):
     if not isinstance(request, dict):
         block("invalid_request")
         return
-    if request.keys() == {"health"} and request["health"] is True:
+    if not intake_only and request.keys() == {"health"} and request["health"] is True:
         if uid != 0:
             block("request_not_authorized")
         else:
             send_message(connection, probe_broker())
         return
+    if not intake_only and request.keys() == {"graphical_intake"} and request["graphical_intake"] is True:
+        directory = None
+        if uid != os.getuid():
+            try:
+                directory = graphical_intake_directory(uid)
+            except (OSError, ValueError, RuntimeError):
+                pass
+        send_message(connection, {"directory": directory})
+        return
     download = "download" in request
+    intake_path = request.get("intake_path")
     name = request.get("application")
-    if download:
-        valid = request.keys() <= {"download", "interactive"} and request["download"] is True
+    if intake_only:
+        valid = (request.keys() <= {"download", "intake_path", *IO_OPTIONS}
+                 and request.get("download") is True and isinstance(intake_path, str))
+    elif download:
+        valid = request.keys() <= {"download", *IO_OPTIONS} and request["download"] is True
     else:
         valid = (request.keys() <= {"application", *IO_OPTIONS} and isinstance(name, str)
                  and APPLICATION.fullmatch(name))
-    if not valid or any(request.get(key, True) is not True for key in IO_OPTIONS):
+    if (not valid or any(request.get(key, True) is not True for key in IO_OPTIONS)
+            or {"interactive", "graphical"} <= request.keys()):
         block("invalid_request")
         return
     try:
@@ -335,37 +551,51 @@ def service(connection):
         block("launch_policy_unavailable")
         return
     app = download_app if download else applications.get(name)
-    if app is None or uid == os.getuid() or uid not in app["uids"]:
+    if app is None or uid == os.getuid() or uid not in app["uids"] or uid in app.get("pending_uids", ()):
+        block("request_not_authorized")
+        return
+    intake = app.get("intakes", {}).get(str(uid)) if intake_only else None
+    if intake_only and (intake is None or filesystem is None):
         block("request_not_authorized")
         return
     event["openedr_containment_application"] = "downloaded file" if download else name
-    requested = request.keys() - {"application", "download"}
+    requested = request.keys() - {"application", "download", "intake_path"}
     for key in IO_OPTIONS:
-        if key in requested and not app.get(key, False):
+        if key in requested and not (app.get(key, False) or uid in app.get(f"{key}_uids", ())):
             block(f"{key}_not_allowed")
             return
-    if os.environ.get("OPENEDR_CONTAINMENT_AUDIT") == "1":
-        session_id = start_audit_session(os.getuid())
-        if session_id is not None:
-            event["openedr_containment_audit_session"] = session_id
     options = SimpleNamespace(
-        catalog=catalog, arguments=app["arguments"], timeout=LAUNCH_TIMEOUT, allow_python=app.get("python", False),
+        catalog=catalog, arguments=app["arguments"], timeout=LAUNCH_TIMEOUT,
+        catalog_target=download_app.get("catalog_target"),
+        allow_python=app.get("python", False) or uid in app.get("python_uids", ()),
     )
     if not download:
         options.execution_volume = filesystem, volume
+        options.contain_only = app.get("contain_only", False)
         options.program = Path(filesystem) / app["program"]
     exported = None
     with ExitStack() as stack:
         launch_io = {"libraries": app.get("libraries", ())}
+        if intake_only:
+            try:
+                snapshot = stack.enter_context(intake_snapshot(filesystem, volume, intake, intake_path, uid))
+            except (OSError, ValueError, RuntimeError, subprocess.SubprocessError):
+                block("invalid_download_intake")
+                return
+        if os.environ.get("OPENEDR_CONTAINMENT_AUDIT") == "1":
+            session_id = start_audit_session(os.getuid())
+            if session_id is not None:
+                event["openedr_containment_audit_session"] = session_id
         if download or requested:
-            send_message(connection, IO_READY)
+            if requested or not intake_only:
+                send_message(connection, IO_READY)
 
             # EOF or additional control data ends the session. Input EOF arrives on the pipe.
             def cancelled():
                 return bool(select.select([connection], [], [], 0)[0])
 
             launch_io["cancelled"] = cancelled
-        if download:
+        if download and not intake_only:
             try:
                 snapshot = stack.enter_context(receive_snapshot(
                     connection, limit=MAX_EXECUTABLE_SIZE, name="openedr-download", timeout=DOWNLOAD_TIMEOUT,
@@ -387,6 +617,14 @@ def service(connection):
                 launch_io["streams"] = stack.enter_context(receive_pipes(connection))
             except (OSError, ValueError):
                 block("invalid_interactive_streams")
+                return
+        if "graphical" in requested:
+            try:
+                fd, = stack.enter_context(receive_descriptors(connection, b"W", 1))
+                validate_host_display(fd, uid)
+                launch_io["display"] = fd
+            except (OSError, ValueError):
+                block("invalid_graphical_display")
                 return
         target = None
         if "export" in requested:
@@ -417,15 +655,17 @@ def service(connection):
         connection.sendall(exported)
 
 
-def service_main():
+def service_main(*, intake_only=False):
     if os.getuid() == 0 or os.getuid() != os.geteuid() or os.getgid() != os.getegid():
         print("Launch service requires a dedicated unprivileged account", file=sys.stderr)
         return 1
     try:
+        if intake_only:
+            clear_ambient()
         with socket.socket(fileno=0) as connection:
             if connection.family != socket.AF_UNIX or connection.type != socket.SOCK_STREAM:
                 return 1
-            service(connection)
+            service(connection, intake_only=intake_only)
     except OSError:
         return 1
     return 0
@@ -443,7 +683,7 @@ def print_output(text):
     sys.stdout.flush()
 
 
-def exchange_pipes(connection):
+def exchange_pipes(connection, *, input_enabled=True):
     with ExitStack() as stack:
         input_read, input_write = os.pipe2(os.O_CLOEXEC)
         stack.callback(os.close, input_write)
@@ -458,9 +698,12 @@ def exchange_pipes(connection):
                 os.close(output_write)
         finally:
             os.close(input_read)
-        # The input thread owns the write end so it can signal EOF while output is still active.
-        worker = threading.Thread(target=forward_input, args=(input_write,), daemon=True)
-        worker.start()
+        if input_enabled:
+            # The input thread owns the write end and can signal EOF while output is still active.
+            worker = threading.Thread(target=forward_input, args=(input_write,), daemon=True)
+            worker.start()
+        else:
+            os.close(input_write)
         stack.pop_all()
         try:
             decoder = codecs.getincrementaldecoder("utf-8")(errors="replace")
@@ -492,29 +735,70 @@ def validate_reply(reply, export_requested):
         raise ValueError("Invalid export size")
 
 
-def client_main():
+def client_main(args=None, *, input_enabled=True):
+    if args is None:
+        args = sys.argv[1:]
+    if len(args) == 2 and args[0] == "--match-graphical-intake":
+        return match_graphical_intake(args[1])
+    if len(args) == 2 and args[0] == "--match-graphical-open":
+        return match_graphical_intake(args[1], ordinary=True)
+    if len(args) == 2 and args[0] == "--match-desktop-open":
+        return match_graphical_intake(args[1], ordinary=True, scripts=True)
+    if args == ["--query-graphical-intake"]:
+        try:
+            directory = query_graphical_intake()
+        except (OSError, ValueError, RecursionError):
+            return LAUNCH_FAILED
+        print(json.dumps(None if directory is None else str(directory)))
+        return 0
+
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument("application", nargs="?", help="application name from the administrator's launch policy")
     parser.add_argument("--download", type=Path, help="run a selected local executable in containment")
-    parser.add_argument("--interactive", action="store_true", help="connect standard input and plain-text output")
+    download_source = parser.add_mutually_exclusive_group()
+    download_source.add_argument("--intake-only", action="store_true", help="use the protected intake for a selected download")
+    download_source.add_argument("--ordinary-download", action="store_true",
+                                 help="require a native executable from the account's graphical downloads folder")
+    download_source.add_argument("--ordinary-script", action="store_true",
+                                 help="require an executable script from the account's graphical downloads folder")
+    display_mode = parser.add_mutually_exclusive_group()
+    display_mode.add_argument("--interactive", action="store_true", help="connect standard input and plain-text output")
+    display_mode.add_argument("--graphical", action="store_true", help="open a nested window in a local Wayland session")
     parser.add_argument("--document", type=Path, help="provide a read-only copy of a selected local file")
     parser.add_argument("--export", type=Path, help="save a successful export as a new local file")
-    options = parser.parse_args()
+    options = parser.parse_args(args)
     if (options.application is None) == (options.download is None):
         parser.error("Choose an enrolled application or use --download FILE")
-    if options.download is not None and (options.document is not None or options.export is not None):
-        parser.error("Document and export options require an enrolled application")
+    if options.intake_only and options.download is None:
+        parser.error("--intake-only requires --download FILE")
+    if options.ordinary_download and (options.download is None or not options.graphical):
+        parser.error("--ordinary-download requires --graphical --download FILE")
+    if options.ordinary_script and (options.download is None or not options.interactive):
+        parser.error("--ordinary-script requires --interactive --download FILE")
     if options.application is not None and not APPLICATION.fullmatch(options.application):
         parser.error("Use a lowercase application name with letters, digits, and hyphens")
     try:
         document = None
         download = None
+        intake_path = None
         if options.download is not None:
-            try:
-                download = read_local_file(options.download, MAX_EXECUTABLE_SIZE)
-            except (OSError, ValueError):
-                print("Could not read a regular program up to 32 MiB", file=sys.stderr)
-                return LAUNCH_FAILED
+            if options.intake_only:
+                intake_path = str(options.download.absolute())
+            elif options.ordinary_download or options.ordinary_script:
+                route = ORDINARY_DESKTOP_SCRIPT if options.ordinary_script else ORDINARY_GRAPHICAL_DOWNLOAD
+                try:
+                    download = read_graphical_download(str(options.download.absolute()), route=route)
+                except (OSError, ValueError, RuntimeError):
+                    print("Could not read the selected executable in the configured graphical downloads folder", file=sys.stderr)
+                    return LAUNCH_FAILED
+            else:
+                try:
+                    download = read_local_file(options.download, MAX_EXECUTABLE_SIZE)
+                except PermissionError:
+                    intake_path = str(options.download.absolute())
+                except (OSError, ValueError):
+                    print("Could not read a regular program up to 32 MiB", file=sys.stderr)
+                    return LAUNCH_FAILED
         if options.document is not None:
             try:
                 document = read_local_file(options.document, DOCUMENT_LIMIT)
@@ -523,22 +807,36 @@ def client_main():
                 return LAUNCH_FAILED
         with socket.socket(socket.AF_UNIX, socket.SOCK_STREAM) as connection:
             connection.settimeout(3)
-            connection.connect(SOCKET_PATH)
-            request = {"download": True} if download is not None else {"application": options.application}
+            connection.connect(INTAKE_SOCKET_PATH if intake_path is not None else SOCKET_PATH)
+            request = {"download": True} if options.download is not None else {"application": options.application}
+            if intake_path is not None:
+                request["intake_path"] = intake_path
             if options.interactive:
                 request["interactive"] = True
+            if options.graphical:
+                request["graphical"] = True
             if document is not None:
                 request["document"] = True
             if options.export is not None:
                 request["export"] = True
             send_message(connection, request)
             reply = receive_message(connection, LAUNCH_TIMEOUT + 10)
-            if (download is not None or len(request) > 1) and reply == IO_READY:
+            if (options.download is not None or len(request) > 1) and reply == IO_READY:
                 if download is not None:
                     send_snapshot(connection, download, DOWNLOAD_TIMEOUT)
                 if document is not None:
                     send_snapshot(connection, document, 3)
-                if options.interactive and not exchange_pipes(connection):
+                if options.graphical:
+                    try:
+                        connection.settimeout(3)
+                        with connect_host_display() as fd:
+                            descriptors = array.array("i", (fd,))
+                            if connection.sendmsg([b"W"], [(socket.SOL_SOCKET, socket.SCM_RIGHTS, descriptors)]) != 1:
+                                raise OSError("Could not send host display connection")
+                    except (OSError, ValueError):
+                        print("Could not connect to the local Wayland session display", file=sys.stderr)
+                        return LAUNCH_FAILED
+                if options.interactive and not exchange_pipes(connection, input_enabled=input_enabled):
                     print("Contained application exceeded the 256 KiB output limit", file=sys.stderr)
                     return LAUNCH_FAILED
                 reply = receive_message(connection, LAUNCH_TIMEOUT + 10)

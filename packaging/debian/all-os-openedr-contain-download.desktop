@@ -1,7 +1,7 @@
 [Desktop Entry]
 Type=Application
 Name=Open in All OS OpenEDR Containment
-Exec=/usr/bin/all-os-openedr-run --interactive --download %f
+Exec=/usr/lib/all-os-openedr/all-os-openedr-desktop-download %f
 Terminal=true
 NoDisplay=true
 MimeType=application/x-executable;application/x-pie-executable;application/x-shellscript;text/x-python;

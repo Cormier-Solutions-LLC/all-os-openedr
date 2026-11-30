@@ -14,3 +14,9 @@ those terms under /usr/share/doc/all-os-openedr/.
 
 For production interoperability, review the limits on use with third-party
 products in section 1.1(b) and the MSSP/SOC service provision in section 1.4.
+
+The separate [Nautilus source patch](packaging/debian/nautilus-intake/openedr-intake.patch)
+uses [LGPL-2.0-or-later](packaging/debian/nautilus-intake/COPYING.LIB) for the patch
+itself. The build recipe preserves Debian's Nautilus copyright notices, the
+package's GPL-3-or-later terms, and the upstream file-level notices. It produces
+corresponding source alongside the locally built Nautilus packages.

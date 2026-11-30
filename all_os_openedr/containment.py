@@ -14,7 +14,7 @@ import sys
 import threading
 import time
 import uuid
-from contextlib import suppress
+from contextlib import ExitStack, suppress
 from datetime import datetime, timezone
 from pathlib import Path
 
@@ -22,6 +22,7 @@ from .apparmor_policy import trusted_file
 from .executable import file_version, inspect_descriptor, read_catalog
 from .file_provenance import visible_text
 from .ima_policy import IMA_ATTRIBUTE, IMA_SHA256_PREFIX, select_filesystem
+from .nested_display import connect_display
 
 
 BUBBLEWRAP = "/usr/bin/bwrap"
@@ -249,7 +250,7 @@ def python_runtime_bindings():
 
 
 def sandbox(snapshot, arguments, timeout, script, on_created, *, streams=None, document=None, export=None, cancelled=None,
-            libraries=()):
+            libraries=(), display=None):
     bindings = []
     python = script is not None and script[0] == "python3.13"
     if python:
@@ -269,7 +270,7 @@ def sandbox(snapshot, arguments, timeout, script, on_created, *, streams=None, d
     if fcntl.fcntl(fd, fcntl.F_GET_SEALS) & IMMUTABLE_SEALS != IMMUTABLE_SEALS:
         fcntl.fcntl(fd, fcntl.F_ADD_SEALS, IMMUTABLE_SEALS)
     status_fd = os.memfd_create("openedr-sandbox-status", os.MFD_CLOEXEC | MEMFD_NOEXEC)
-    with os.fdopen(status_fd, "rb") as status, os.fdopen(
+    with ExitStack() as session, os.fdopen(status_fd, "rb") as status, os.fdopen(
         os.memfd_create("openedr-sandbox-filter", os.MFD_CLOEXEC | MEMFD_NOEXEC), "w+b",
     ) as filter_file:
         try:
@@ -308,6 +309,16 @@ def sandbox(snapshot, arguments, timeout, script, on_created, *, streams=None, d
         if export is not None:
             bindings.extend(("--bind", export, EXPORT))
             arguments = (*arguments, EXPORT)
+        if display is not None:
+            # Bubblewrap preserves standard input across exec. The application gets
+            # only this connected Wayland stream, with no display or session mounts.
+            try:
+                descriptor, cancelled = session.enter_context(connect_display(display, cancelled))
+            except (OSError, ValueError):
+                return LAUNCH_FAILED, "graphical_display_unavailable", None
+            streams = (descriptor, subprocess.DEVNULL)
+            bindings.extend(("--setenv", "WAYLAND_SOCKET", "0", "--perms", "0700", "--dir", "/tmp/runtime",
+                             "--setenv", "XDG_RUNTIME_DIR", "/tmp/runtime"))
         command = [
             BUBBLEWRAP, "--unshare-user", "--disable-userns", "--unshare-pid", "--unshare-net",
             "--unshare-ipc", "--unshare-uts", "--unshare-cgroup", "--new-session", "--die-with-parent",
@@ -369,11 +380,13 @@ def emit(event, decision, reason, **details):
     })
 
 
-def load_launch_catalog(path, event, report):
+def load_launch_catalog(path, event, report, *, target=None):
     try:
-        catalog = Path(path).resolve(strict=True)
+        catalog = Path(path)
+        if target is None:
+            catalog = catalog.resolve(strict=True)
         trusted_file(catalog)
-        catalog_id, verdicts = read_catalog(catalog)
+        catalog_id, verdicts = read_catalog(catalog, target=target)
     except (OSError, RuntimeError, ValueError):
         catalog_id, verdicts = None, {}
     if catalog_id is None:
@@ -401,7 +414,7 @@ def check_verdict(event, verdicts, report, *, path=None):
 
 
 def contain_snapshot(snapshot, options, event, report, *, delegated, streams=None, document=None, export=None,
-                     cancelled=None, libraries=()):
+                     cancelled=None, libraries=(), display=None):
     script = None
     if event["openedr_executable_format"] == "script":
         script = script_runtime(snapshot) if platform.machine() == "x86_64" else None
@@ -424,12 +437,14 @@ def contain_snapshot(snapshot, options, event, report, *, delegated, streams=Non
 
     exit_code, outcome, pid = sandbox(snapshot, options.arguments, options.timeout, script, on_created,
                                       streams=streams, document=document, export=export, cancelled=cancelled,
-                                      libraries=libraries)
+                                      libraries=libraries, display=display)
     details = {**creation, "openedr_containment_exit_code": exit_code}
     if pid is not None:
         details["openedr_containment_pid"] = pid
         if event["openedr_executable_verdict"] == "unknown":
             reason = "catalog_unknown"
+        elif getattr(options, "contain_only", False):
+            reason = "containment_required"
         elif delegated:
             reason = "delegated_launch"
         else:
@@ -440,12 +455,13 @@ def contain_snapshot(snapshot, options, event, report, *, delegated, streams=Non
     return exit_code
 
 
-def launch_download(snapshot, options, event, *, reporter, streams=None, cancelled=None, libraries=()):
+def launch_download(snapshot, options, event, *, reporter, streams=None, document=None, export=None, cancelled=None,
+                    libraries=(), display=None):
     fd = snapshot.fileno()
     if fcntl.fcntl(fd, fcntl.F_GET_SEALS) & IMMUTABLE_SEALS != IMMUTABLE_SEALS:
         reporter(event, "blocked", "invalid_download")
         return LAUNCH_FAILED
-    verdicts = load_launch_catalog(options.catalog, event, reporter)
+    verdicts = load_launch_catalog(options.catalog, event, reporter, target=getattr(options, "catalog_target", None))
     if verdicts is None:
         return LAUNCH_FAILED
     evidence = inspect_descriptor(fd)
@@ -454,22 +470,24 @@ def launch_download(snapshot, options, event, *, reporter, streams=None, cancell
     event.update(evidence)
     if not check_verdict(event, verdicts, reporter):
         return LAUNCH_FAILED
-    return contain_snapshot(snapshot, options, event, reporter, delegated=True, streams=streams, cancelled=cancelled,
-                            libraries=libraries)
+    return contain_snapshot(snapshot, options, event, reporter, delegated=True, streams=streams, document=document,
+                            export=export, cancelled=cancelled, libraries=libraries, display=display)
 
 
 def launch(options, event, *, delegated=False, reporter=None, streams=None, document=None, export=None, cancelled=None,
-           libraries=()):
+           libraries=(), display=None):
     report = reporter or emit
     volume_device = None
-    if delegated and options.execution_volume is None:
+    contain_only = getattr(options, "contain_only", False)
+    staged = delegated or contain_only
+    if staged and options.execution_volume is None:
         report(event, "blocked", "execution_volume_unavailable")
         return LAUNCH_FAILED
     if options.execution_volume is not None:
         mount, expected = options.execution_volume
         event["openedr_executable_volume_uuid"] = expected
         try:
-            root, device, identity = select_filesystem(mount)
+            root, device, identity = select_filesystem(mount, require_filesystem_root=contain_only)
         except (OSError, RuntimeError, ValueError, subprocess.SubprocessError):
             report(event, "blocked", "execution_volume_unavailable")
             return LAUNCH_FAILED
@@ -477,14 +495,14 @@ def launch(options, event, *, delegated=False, reporter=None, streams=None, docu
             report(event, "blocked", "execution_volume_mismatch")
             return LAUNCH_FAILED
         volume_device = device
-    verdicts = load_launch_catalog(options.catalog, event, report)
+    verdicts = load_launch_catalog(options.catalog, event, report, target=getattr(options, "catalog_target", None))
     if verdicts is None:
         return LAUNCH_FAILED
     path = Path(options.program).resolve(strict=True)
     if volume_device is not None and not path.is_relative_to(root):
         report(event, "blocked", "execution_volume_mismatch")
         return LAUNCH_FAILED
-    if delegated and (path != options.program or not path.is_file() or not trusted_location(path, path.stat())):
+    if staged and (path != options.program or not path.is_file() or not trusted_location(path, path.stat())):
         report(event, "blocked", "unmanaged_location")
         return LAUNCH_FAILED
     flags = os.O_RDONLY | os.O_CLOEXEC | os.O_NOFOLLOW | os.O_NONBLOCK
@@ -494,19 +512,23 @@ def launch(options, event, *, delegated=False, reporter=None, streams=None, docu
         if volume_device is not None and metadata.st_dev != volume_device:
             report(event, "blocked", "execution_volume_mismatch")
             return LAUNCH_FAILED
-        if delegated and not trusted_location(path, metadata):
+        if staged and not trusted_location(path, metadata):
             report(event, "blocked", "unmanaged_location")
             return LAUNCH_FAILED
+        noexec = bool(os.fstatvfs(fd).f_flag & os.ST_NOEXEC)
+        # access(X_OK) also tests the mount. On a noexec volume the root
+        # owner's execute bit identifies a staged file eligible for copying.
         if (not stat.S_ISREG(metadata.st_mode) or metadata.st_mode & (stat.S_ISUID | stat.S_ISGID)
-                or os.fstatvfs(fd).f_flag & os.ST_NOEXEC):
+                or (noexec and not (contain_only and metadata.st_mode & stat.S_IXUSR))):
             report(event, "blocked", "file_not_executable")
             return LAUNCH_FAILED
         copy_fd = os.memfd_create("openedr-program", os.MFD_CLOEXEC | os.MFD_ALLOW_SEALING | MEMFD_NOEXEC)
         with os.fdopen(copy_fd, "w+b") as snapshot:
             event.update(inspect_descriptor(fd, snapshot=snapshot))
-            if not check_verdict(event, verdicts, report, path=path):
+            if not check_verdict(event, verdicts, report, path=None if noexec else path):
                 return LAUNCH_FAILED
-            if (not delegated and document is None and export is None and event["openedr_executable_format"] == "elf"
+            if (not staged and document is None and export is None and display is None
+                    and event["openedr_executable_format"] == "elf"
                     and event["openedr_executable_verdict"] == "trusted"
                     and trusted_location(path, metadata)
                     and file_version(metadata) == file_version(os.fstat(fd))):
@@ -520,7 +542,8 @@ def launch(options, event, *, delegated=False, reporter=None, streams=None, docu
                     report({**event, "openedr_event_id": uuid.uuid4().hex}, "blocked", "native_exec_failed")
                     return LAUNCH_FAILED
             return contain_snapshot(snapshot, options, event, report, delegated=delegated, streams=streams,
-                                    document=document, export=export, cancelled=cancelled, libraries=libraries)
+                                    document=document, export=export, cancelled=cancelled, libraries=libraries,
+                                    display=display)
 
 
 def launch_event(program=None):
@@ -547,6 +570,8 @@ def main():
     parser.add_argument("--catalog", required=True, help="administrator-owned SHA-256 verdict catalog")
     parser.add_argument("--execution-volume", nargs=2, metavar=("MOUNT", "UUID"),
                         help="bind launches to a dedicated ext4 execution volume and require IMA approval for native execution")
+    parser.add_argument("--contain-only", action="store_true",
+                        help="require containment for a staged program, including on a noexec execution volume")
     parser.add_argument("--timeout", type=int, metavar="SECONDS", default=30)
     parser.add_argument("--allow-python", action="store_true", help="allow contained Debian Python 3.13 scripts")
     parser.add_argument("program", type=Path)
@@ -556,6 +581,8 @@ def main():
         parser.error("Run under a dedicated unprivileged account")
     if not options.program.is_absolute() or not Path(options.catalog).is_absolute():
         parser.error("Use absolute paths for the program and catalog")
+    if options.contain_only and options.execution_volume is None:
+        parser.error("--contain-only requires --execution-volume")
     if options.execution_volume is not None:
         mount, identity = options.execution_volume
         if not Path(mount).is_absolute():

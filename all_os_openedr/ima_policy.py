@@ -25,14 +25,17 @@ def device_number(dev):
     return f"{os.major(dev)}:{os.minor(dev)}"
 
 
-def select_filesystem(path):
+def select_filesystem(path, *, require_filesystem_root=False):
     root = Path(path).resolve(strict=True)
     metadata = root.stat()
     if not stat.S_ISDIR(metadata.st_mode) or not root.is_mount() or metadata.st_dev == Path("/").stat().st_dev:
         raise ValueError("Select a dedicated mounted filesystem separate from the system root")
     trusted_file(root)
+    columns = "TARGET,FSTYPE,UUID,MAJ:MIN"
+    if require_filesystem_root:
+        columns += ",FSROOT"
     result = subprocess.run(
-        ["/usr/bin/findmnt", "--list", "--json", "--output", "TARGET,FSTYPE,UUID,MAJ:MIN"],
+        ["/usr/bin/findmnt", "--list", "--json", "--output", columns],
         check=True, capture_output=True, text=True, timeout=10,
     )
     mounts = json.loads(result.stdout)["filesystems"]
@@ -40,6 +43,8 @@ def select_filesystem(path):
     match = next((mount for mount in mounts if mount["target"] == str(root) and mount["maj:min"] == device), None)
     if match is None or match["fstype"] != "ext4" or not match["uuid"]:
         raise ValueError("Select the mount root of an ext4 filesystem with a visible UUID")
+    if require_filesystem_root and match.get("fsroot") != "/":
+        raise ValueError("The intake needs the filesystem root rather than a mounted subtree")
     identity = uuid.UUID(match["uuid"])
     if not identity.int or any(mount["uuid"] == str(identity) and mount["maj:min"] != device for mount in mounts):
         raise ValueError("The execution volume must have a unique nonzero UUID")

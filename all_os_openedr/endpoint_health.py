@@ -11,8 +11,10 @@ import time
 import uuid
 from datetime import datetime, timezone
 
-from .ima_probe import IMA_RESULTS, prepare_probes
-from .launch_broker import HEALTH_RESULTS, PEER, SOCKET_PATH, receive_message, send_message
+from .download_intake import intake_mount_flags
+from .ima_policy import select_filesystem
+from .ima_probe import IMA_RESULTS, check_native, observe_read, prepare_probes, verify_probes
+from .launch_broker import HEALTH_RESULTS, PEER, SOCKET_PATH, read_policy, receive_message, send_message
 
 
 WAZUH_STATE = "/var/ossec/var/run/wazuh-agentd.state"
@@ -83,10 +85,64 @@ def sample():
     }
 
 
+def intake_health(username):
+    account = pwd.getpwnam(username)
+    filesystem, volume, _, _, downloads = read_policy()
+    intake = downloads.get("intakes", {}).get(str(account.pw_uid))
+    if not filesystem or not account.pw_uid or intake is None:
+        raise ValueError("Select an ordinary account enrolled in the protected intake")
+    report = {
+        "status": "degraded",
+        "noexec": None,
+        "probe_status": "volume_unavailable",
+        "account_approved_read": "not_checked",
+        "account_unsigned_read": "not_checked",
+        "broker_unsigned_read": "not_checked",
+    }
+    try:
+        root, device, identity = select_filesystem(filesystem, require_filesystem_root=True)
+    except (OSError, ValueError, RuntimeError, subprocess.SubprocessError):
+        return report
+    if str(root) != filesystem or str(identity) != volume:
+        report["probe_status"] = "volume_mismatch"
+        return report
+
+    try:
+        noexec = bool(intake_mount_flags(root, device, intake) & os.ST_NOEXEC)
+    except (OSError, ValueError, RuntimeError):
+        report["probe_status"] = "intake_unavailable"
+        return report
+    report["noexec"] = noexec
+    try:
+        broker = pwd.getpwnam("openedr-broker")
+    except KeyError:
+        report["probe_status"] = "broker_unavailable"
+        return report
+    if not broker.pw_uid or broker.pw_uid == account.pw_uid:
+        report["probe_status"] = "broker_invalid"
+        return report
+    try:
+        directory = verify_probes(root, device, plain_permissions=True)
+    except (OSError, ValueError, RuntimeError):
+        report["probe_status"] = "probes_unavailable"
+        return report
+    approved = observe_read(directory / "approved", account)
+    unsigned = observe_read(directory / "unsigned", account)
+    broker_unsigned = observe_read(directory / "unsigned", broker)
+    ready = noexec and (approved, unsigned, broker_unsigned) == ("allowed", "denied", "allowed")
+    report.update(
+        status="ready" if ready else "degraded", probe_status="checked",
+        account_approved_read=approved, account_unsigned_read=unsigned, broker_unsigned_read=broker_unsigned,
+    )
+    return report
+
+
 def main():
     parser = argparse.ArgumentParser(description=__doc__)
     action = parser.add_mutually_exclusive_group()
     action.add_argument("--prepare-ima", metavar="MOUNT", help="Install the fixed IMA canaries on this execution volume")
+    action.add_argument("--check-intake", metavar="USER", help="Test noexec and the kernel read policy for an enrolled user")
+    action.add_argument("--check-native", metavar="USER", help="Test kernel native execution and executable mapping protection")
     action.add_argument("--record", action="store_true", help="Append the sample to the systemd-managed health log")
     args = parser.parse_args()
     if os.geteuid() != 0:
@@ -97,6 +153,20 @@ def main():
         except (OSError, ValueError, RuntimeError, subprocess.SubprocessError) as error:
             parser.error(str(error))
         return 0
+    if args.check_intake is not None:
+        try:
+            report = intake_health(args.check_intake)
+        except (KeyError, OSError, ValueError, RuntimeError, subprocess.SubprocessError) as error:
+            parser.error(str(error))
+        print(json.dumps(report, separators=(",", ":")))
+        return int(report["status"] != "ready")
+    if args.check_native is not None:
+        try:
+            report = check_native(pwd.getpwnam(args.check_native), pwd.getpwnam("openedr-broker"))
+        except (KeyError, OSError, ValueError, RuntimeError, subprocess.SubprocessError) as error:
+            parser.error(str(error))
+        print(json.dumps(report, separators=(",", ":")))
+        return int(report["status"] != "ready")
     report = sample()
     line = json.dumps(report, separators=(",", ":"))
     if args.record:
