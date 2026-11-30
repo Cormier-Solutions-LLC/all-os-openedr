@@ -783,7 +783,8 @@ def ssh_sftp_policy(account, bind, port, *, prepare=False, config=None):
     if set(jail.iterdir()) != {transfer}:
         raise ValueError("Keep only the approved transfer directory inside the SFTP jail")
     keys = SFTP_KEYS / identity
-    trusted_file(keys.resolve(strict=True))
+    if keys != keys.resolve(strict=True):
+        raise ValueError("Use the dedicated SFTP key path without symbolic links")
     published_file(keys, 0o644)
     contents = (
         f"Port {port}\nListenAddress {address}\nPidFile /run/all-os-openedr-sftp-{identity}.pid\n"
@@ -796,7 +797,9 @@ def ssh_sftp_policy(account, bind, port, *, prepare=False, config=None):
     if config is None:
         print(contents, end="")
     else:
-        trusted_file(config.resolve(strict=True))
+        if config != config.resolve(strict=True):
+            raise ValueError("Use the canonical absolute path to the installed SFTP configuration")
+        trusted_file(config)
         require_contents(config, contents.encode("ascii"))
         trusted_file(SSHD)
         run(SSHD, "-t", "-f", config)
