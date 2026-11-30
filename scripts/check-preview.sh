@@ -1373,7 +1373,7 @@ with peer, worker:
 for request in ({"download": "path"}, {"download": True, "application": "fixture"},
                 {"download": True, "interactive": True, "graphical": True},
                 {"application": "fixture", "graphical": False}, {"application": "fixture", "graphical": "bad:1"},
-                {"download": True, "export": True}, {"download": True, "path": "/host/file"},
+                {"download": True, "export": "host-file"}, {"download": True, "path": "/host/file"},
                 {"download": True, "intake_path": "/srv/execution/downloads/alex/test"},
                 {"download": True, "libraries": [library]}, {"application": "fixture", "libraries": [library]},
                 {"download": True, "python": True}, {"application": "fixture", "python": True}):
@@ -1406,6 +1406,27 @@ with patch("all_os_openedr.launch_broker.PEER", SimpleNamespace(size=struct.calc
         assert receive_message(peer, 1)["exit_code"] == 0
         snapshot.assert_called_once_with(policy["filesystem"], policy["uuid"], "downloads/alex", intake_path, 1000)
         assert run_download.call_args.args[0] == "sealed"
+    for key in ("document", "export"):
+        for protected in (False, True):
+            peer, worker = socket.socketpair()
+            with peer, worker:
+                snapshot.reset_mock()
+                run_download.reset_mock()
+                request = intake_request if protected else {"download": True}
+                send_message(peer, {**request, key: True})
+                service(worker, intake_only=protected)
+                assert receive_message(peer, 1)["reason"] == f"{key}_not_allowed"
+                snapshot.assert_not_called()
+                run_download.assert_not_called()
+for key in ("document", "export"):
+    assert parse_policy({**download_policy, f"download_{key}_uids": [1000]})[-1][f"{key}_uids"] == [1000]
+    for invalid in (True, [True], [1001], [1000, 1000]):
+        try:
+            parse_policy({**download_policy, f"download_{key}_uids": invalid})
+        except ValueError:
+            pass
+        else:
+            raise AssertionError("Accepted invalid download file grant")
 peer, worker = socket.socketpair()
 with peer, worker:
     peer.sendall(b" " * MAX_MESSAGE + b"\n")
@@ -1700,6 +1721,8 @@ cmp packaging/debian/all-os-openedr-launch.socket \
     "$work/package/usr/lib/systemd/system/all-os-openedr-launch.socket"
 cmp packaging/debian/all-os-openedr-intake.socket \
     "$work/package/usr/lib/systemd/system/all-os-openedr-intake.socket"
+cmp packaging/debian/all-os-openedr-intake@.service \
+    "$work/package/usr/lib/systemd/system/all-os-openedr-intake@.service"
 grep -Fxq 'CapabilityBoundingSet=CAP_SETUID' \
     "$work/package/usr/lib/systemd/system/all-os-openedr-intake@.service"
 if grep -q '^AmbientCapabilities=' "$work/package/usr/lib/systemd/system/all-os-openedr-launch@.service"; then
@@ -1721,6 +1744,8 @@ sed "s|/usr/lib/all-os-openedr|$work/package/usr/lib/all-os-openedr|g" \
     "$work/package/usr/bin/all-os-openedr-enroll-intake" | sh -s -- stage --help >/dev/null
 sed "s|/usr/lib/all-os-openedr|$work/package/usr/lib/all-os-openedr|g" \
     "$work/package/usr/bin/all-os-openedr-enroll-intake" | sh -s -- withdraw --help >/dev/null
+sed "s|/usr/lib/all-os-openedr|$work/package/usr/lib/all-os-openedr|g" \
+    "$work/package/usr/bin/all-os-openedr-enroll-intake" | sh -s -- download-files --help >/dev/null
 sed "s|/usr/lib/all-os-openedr|$work/package/usr/lib/all-os-openedr|g" \
     "$work/package/usr/bin/all-os-openedr-enroll-intake" | sh -s -- use-signed-catalog --help >/dev/null
 python3 - <<'PY'
@@ -1773,6 +1798,11 @@ assert b"euid=1001 fowner>0 appraise_type=imasig" in native
 policy = {"schema": 1, "filesystem": "/srv/intake", "uuid": volume, "catalog": str(enrollment.CATALOG),
           "applications": {}, "download_uids": [1000, 1001],
           "download_intakes": {"1000": "intake-1000", "1001": "intake-1001"}, "download_pending_uids": [1001]}
+file_grants = {"download_document_uids": [1001]}
+enrollment.set_file_grants(file_grants, 1000, document=True, export=True)
+assert file_grants == {"download_document_uids": [1000, 1001], "download_export_uids": [1000]}
+enrollment.set_file_grants(file_grants, 1000, document=False, export=False)
+assert file_grants == {"download_document_uids": [1001]}
 with (patch.object(enrollment, "broker_ids", return_value=(broker, 901)),
       patch.object(enrollment, "accounts_for_uids", return_value=[account, second]),
       patch.object(enrollment, "published_file"),

@@ -21,7 +21,7 @@ from .endpoint_health import broker_health, intake_health
 from .executable import read_catalog, unique_fields
 from .ima_policy import policy_rules, select_filesystem
 from .ima_probe import PROBE_DIR, check_native, prepare_probes, verify_probes
-from .launch_broker import MAX_POLICY, POLICY_PATH, parse_policy
+from .launch_broker import DOWNLOAD_FILE_OPTIONS, MAX_POLICY, POLICY_PATH, parse_policy
 
 
 BOOT_POLICY = Path("/etc/ima/ima-policy")
@@ -167,6 +167,19 @@ def managed_intakes(uids):
 def managed_catalog(catalog, downloads):
     expected = executable_policy.CATALOG if "catalog_target" in downloads else CATALOG
     return catalog == str(expected)
+
+
+def set_file_grants(policy, uid, *, document, export):
+    for key, granted in (("document", document), ("export", export)):
+        setting = f"download_{key}_uids"
+        uids = set(policy.get(setting, ()))
+        uids.discard(uid)
+        if granted:
+            uids.add(uid)
+        if uids:
+            policy[setting] = sorted(uids)
+        else:
+            policy.pop(setting, None)
 
 
 def write_launch_policy(policy, broker, group, *, previous):
@@ -402,6 +415,7 @@ def withdraw(account):
     policy.pop("download_python_uids", None)
     if grants:
         policy["download_python_uids"] = grants
+    set_file_grants(policy, uid, document=False, export=False)
     write_launch_policy(policy, broker, group, previous=contents)
     print(json.dumps({"status": "withdrawn", "user": account.pw_name,
                       "retained_intake": str(Path(filesystem) / intake), "boot_policy": str(BOOT_POLICY)}))
@@ -477,6 +491,24 @@ def use_signed_catalog():
                       "revision": signed["revision"], "sha256": digest}))
 
 
+def download_files(account, *, document, export):
+    contents, policy = stored_policy()
+    filesystem, _, catalog, applications, downloads = parse_policy(policy)
+    uids = sorted(set(downloads["uids"]))
+    uid = account.pw_uid
+    if (filesystem is None or applications or len(uids) != len(downloads["uids"])
+            or not managed_catalog(catalog, downloads) or policy.get("download_intakes") != managed_intakes(uids)
+            or uid not in uids or uid in downloads.get("pending_uids", ())):
+        raise ValueError("Activate the selected account in a managed intake enrollment before setting file grants")
+    broker, group = broker_ids(accounts_for_uids(uids))
+    published_file(POLICY_PATH, 0o640, gid=broker.pw_gid, read_group=group)
+    previous = policy.copy()
+    set_file_grants(policy, uid, document=document, export=export)
+    if previous != policy:
+        write_launch_policy(policy, broker, group, previous=contents)
+    print(json.dumps({"status": "ready", "user": account.pw_name, "document": document, "export": export}))
+
+
 def activate_sockets():
     disabled = []
     for unit in SOCKETS:
@@ -523,6 +555,10 @@ def main():
     commands.add_parser("activate", help="Verify the booted kernel policy and start the launch sockets").add_argument("user")
     commands.add_parser("withdraw", help="Revoke new launches for one account and retain its intake").add_argument("user")
     commands.add_parser("use-signed-catalog", help="Use the applied signed executable policy for managed containment")
+    files = commands.add_parser("download-files", help="Set or clear the selected account's download file grants")
+    files.add_argument("user")
+    for option in DOWNLOAD_FILE_OPTIONS:
+        files.add_argument(f"--{option}", action="store_true", help=f"grant selected file {option} for contained downloads")
     desktop = commands.add_parser("desktop-downloads", help="Enable automatic desktop containment in one folder")
     desktop.add_argument("user")
     desktop.add_argument("folder")
@@ -553,6 +589,8 @@ def main():
                 activate(account)
             elif args.command == "withdraw":
                 withdraw(account)
+            elif args.command == "download-files":
+                download_files(account, document=args.document, export=args.export)
             else:
                 desktop_downloads(account, args.folder, allow_python=args.allow_python)
     except (KeyError, OSError, ValueError, RuntimeError, subprocess.SubprocessError) as error:
