@@ -1898,13 +1898,16 @@ with patch("all_os_openedr.launch_broker.PEER", SimpleNamespace(size=struct.calc
         assert run_download.call_args.args[0] == "sealed"
     for source in (b"printf hello\0\n", b"printf '\xe9'\n"):
         peer, worker = socket.socketpair()
-        with peer, worker:
+        def upload_shell_source(connection, **options):
+            assert receive_message(peer, 1) == {"ready_for_io": True}
+            peer.sendall(DOCUMENT_LENGTH.pack(len(source)) + source)
+            return receive_snapshot(connection, **options)
+
+        with peer, worker, patch("all_os_openedr.launch_broker.receive_snapshot", side_effect=upload_shell_source):
             run_download.reset_mock()
             send_message(peer, {"download": True, "interactive": True, "split_output": True,
                                 "shell_stdin": "dash", "shell_name": "sh"})
-            peer.sendall(DOCUMENT_LENGTH.pack(len(source)) + source)
             service(worker)
-            assert receive_message(peer, 1) == {"ready_for_io": True}
             assert receive_message(peer, 1)["reason"] == "invalid_download"
             run_download.assert_not_called()
     arguments = ["--mode=batch", "words with spaces", "", "café", "$(literal)"]
