@@ -669,7 +669,7 @@ def change_login_shell(account, *, remove):
             raise ValueError("Install and configure the matching OpenEDR Bash package first")
         LOGIN_SHELL_STATE.mkdir(mode=0o700, exist_ok=True)
     backup = LOGIN_SHELL_STATE / f"{account.pw_uid}.json"
-    identity = {"user": username, "uid": account.pw_uid, "gid": account.pw_gid, "home": account.pw_dir}
+    identity = {"uid": account.pw_uid}
     try:
         executable_policy.protected_directory(LOGIN_SHELL_STATE)
         published_file(backup, 0o600)

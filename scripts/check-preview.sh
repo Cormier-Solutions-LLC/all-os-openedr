@@ -2585,6 +2585,22 @@ from unittest.mock import call, patch
 
 from all_os_openedr import enroll_intake as enrollment
 
+with tempfile.TemporaryDirectory() as directory:
+    backup = Path(directory) / "1000.json"
+    backup.write_text('{"uid":1000,"shell":"/bin/bash"}', encoding="utf-8")
+    account = SimpleNamespace(pw_name="renamed", pw_uid=1000, pw_gid=1002, pw_dir="/home/renamed",
+                              pw_shell=enrollment.MANAGED_BASH)
+    local = ["renamed", "x", "1000", "1002", "", "/home/renamed", enrollment.MANAGED_BASH]
+    with patch.object(enrollment, "LOGIN_SHELL_STATE", Path(directory)), \
+            patch.object(enrollment.executable_policy, "protected_directory"), \
+            patch.object(enrollment, "published_file"), \
+            patch.object(enrollment, "trusted_file"), \
+            patch.object(enrollment, "local_record", side_effect=[local, [*local[:-1], "/bin/bash"]]), \
+            patch.object(enrollment, "run") as usermod, patch("builtins.print"):
+        enrollment.change_login_shell(account, remove=True)
+        usermod.assert_called_once_with("/usr/sbin/usermod", "--shell", "/bin/bash", "--", "renamed")
+    assert not backup.exists()
+
 profile = enrollment.render_workspace_interpreters(("/home/alex/Project ws", "/home/alex/Apps", "/home/alex/Apps"))
 assert profile.splitlines().count('  deny "/home/alex/Apps/**" r,') == 1
 assert '  deny "/home/alex/Project ws/**" r,' in profile.splitlines()

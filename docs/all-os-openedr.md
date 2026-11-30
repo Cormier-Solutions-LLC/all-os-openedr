@@ -705,7 +705,7 @@ getent passwd alex
 
 Start a new login session to use the assigned shell. Its administrator-controlled startup and sourced files can still run. User-controlled startup and sourced files are refused while the managed shell is assigned. Existing sessions keep their running shell. SSH hooks that run before the shell, sessions configured to launch a different shell, and direct launches outside this shell have separate coverage. [Debian shell registration](https://sources.debian.org/src/debianutils/5.23.2/debian/README.shells) · [OpenSSH login process](https://manpages.debian.org/trixie/openssh-server/sshd.8.en.html#LOGIN_PROCESS)
 
-Restore the saved shell before withdrawing the account or removing the Bash package. The command works with the local broker down. The package refuses removal while a local account still uses its registered executable.
+Restore the saved shell before withdrawing the account or removing the Bash package. The restore record follows the local UID across username, home, and group changes, and restoration works with the local broker down. The package refuses removal while a local account still uses its registered executable.
 
 ```sh
 sudo all-os-openedr-enroll-intake login-shell alex --remove
