@@ -293,6 +293,10 @@ def sandbox(snapshot, arguments, timeout, script, on_created, *, streams=None, d
             elif script[1][:1] == ("console",):
                 bootstrap = f"exec(compile(open({PROGRAM!r}, 'rb').read(), '<openedr-console>', 'exec'))"
                 entrypoint.extend(("-q", "-i", "-c", bootstrap, script[1][1]))
+            elif script[1][:1] == ("module",):
+                bootstrap = (f"import runpy, sys; sys.path.insert(0, {PROGRAM!r}); "
+                             "runpy.run_module(sys.argv.pop(1), run_name='__main__', alter_sys=True)")
+                entrypoint.extend(("-c", bootstrap, script[1][1]))
             elif python_stdin:
                 if script[1][1]:
                     entrypoint.append(script[1][1])
@@ -496,7 +500,9 @@ def launch_download(snapshot, options, event, *, reporter, streams=None, documen
         evidence.pop(field, None)
     event.update(evidence)
     if getattr(options, "script_operand", None):
-        if evidence.get("openedr_executable_format") == "elf" or b"\0" in os.pread(fd, 80, 0):
+        # The broker has already checked the sealed module archive and its entry point.
+        module_archive = getattr(options, "python_input", ())[:1] == ("module",)
+        if not module_archive and (evidence.get("openedr_executable_format") == "elf" or b"\0" in os.pread(fd, 80, 0)):
             reporter(event, "blocked", "unsupported_program")
             return LAUNCH_FAILED
         event["openedr_executable_format"] = "script"

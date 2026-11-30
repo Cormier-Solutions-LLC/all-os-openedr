@@ -30,7 +30,7 @@ from types import SimpleNamespace
 
 from .apparmor_policy import trusted_file
 from .containment import (
-    IMMUTABLE_SEALS, LAUNCH_FAILED, MEMFD_NOEXEC, emit, launch, launch_download, launch_event, sandbox,
+    IMMUTABLE_SEALS, LAUNCH_FAILED, MEMFD_NOEXEC, PYTHON_EXECUTABLE, emit, launch, launch_download, launch_event, sandbox,
     valid_runtime_libraries,
 )
 from .download_intake import (
@@ -41,6 +41,7 @@ from .file_provenance import fd_field, visible_text
 from .ima_policy import select_filesystem
 from .ima_probe import check_ima
 from .nested_display import connect_host_display, validate_host_display
+from .python_module import MODULE_LIMIT, valid_module_name, verify_workspace_module, workspace_module_archive
 from .sandbox_audit import start_audit_session
 
 
@@ -825,26 +826,30 @@ def read_python_stdin():
     return data
 
 
-def run_python_source(command, arguments, *, stdin_operand=None, console=False):
+def run_python_source(command, arguments, *, stdin_operand=None, console=False, module_archive=None):
     if console and (sys.stdin is None or not sys.stdin.isatty()):
         print("Contained Python console requires a terminal", file=sys.stderr)
         return LAUNCH_FAILED
     try:
         if not valid_arguments(arguments) or (stdin_operand == "" and arguments):
             raise ValueError("Invalid Python command selection")
-        if stdin_operand is None:
+        if module_archive is not None:
+            source = module_archive
+        elif stdin_operand is None:
             source = os.fsencode(command)
             source.decode("utf-8")
             if len(source) > PYTHON_COMMAND_LIMIT:
                 raise ValueError("Python command exceeds the source limit")
     except ValueError:
         message = "Use bounded arguments for contained Python"
-        if stdin_operand is None:
+        if stdin_operand is None and module_archive is None:
             message = f"Use a UTF-8 Python command up to {PYTHON_COMMAND_LIMIT} bytes with bounded arguments"
         print(message, file=sys.stderr)
         return LAUNCH_FAILED
     request = {"download": True, "interactive": True, "split_output": True, "arguments": arguments}
-    if stdin_operand is None:
+    if module_archive is not None:
+        request["python_module"] = command
+    elif stdin_operand is None:
         request["python_command"] = True
     else:
         request["python_repl" if console else "python_stdin"] = stdin_operand
@@ -877,6 +882,36 @@ def run_python_source(command, arguments, *, stdin_operand=None, console=False):
         return LAUNCH_FAILED
     print(f"{reply['decision']} {reply['reason']} {reply['event_id']}", file=sys.stderr)
     return reply["exit_code"]
+
+
+def run_workspace_python_module(module, arguments, *, digest_only=False):
+    try:
+        if not valid_module_name(module):
+            raise ValueError("Use a dotted Python module name")
+        downloads = read_policy()[-1]
+        uid = os.getuid()
+        if uid not in downloads["uids"] or uid in downloads.get("pending_uids", ()):
+            raise ValueError("Python module launch requires an active enrolled account")
+        archive = workspace_module_archive(module, downloads.get("folders", {}).get(str(uid), ()))
+        if digest_only:
+            if archive is None:
+                raise ValueError("Select a Python module in the current managed workspace")
+            print(hashlib.sha256(archive).hexdigest())
+            return 0
+        if archive is None:
+            # Keep administrator-installed modules available without using user import paths.
+            trusted_file(PYTHON_EXECUTABLE)
+            library = Path("/usr/lib/all-os-openedr")
+            trusted_file(library)
+            bootstrap = (f"import sys; sys.path.insert(0, {str(library)!r}); "
+                         "from all_os_openedr.python_module import run_administrator_module; "
+                         "sys.path.pop(0); run_administrator_module(sys.argv.pop(1))")
+            argv = [str(PYTHON_EXECUTABLE), "-I", "-S", "-B", "-u", "-c", bootstrap, module]
+            os.execve(PYTHON_EXECUTABLE, [*argv, *arguments], {"PATH": "/usr/bin:/bin", "LANG": "C.UTF-8"})
+        return run_python_source(module, arguments, module_archive=archive)
+    except (OSError, ValueError, RuntimeError) as error:
+        print(f"Python module launch refused: {error}", file=sys.stderr)
+        return LAUNCH_FAILED
 
 
 def run_terminal_native(identity, path):
@@ -1035,19 +1070,27 @@ def service(connection, *, intake_only=False):
     split_output = request.get("split_output", False)
     python_stdin = "python_stdin" in request
     python_console = "python_repl" in request
-    python_source = python_console or python_stdin or "python_command" in request
+    python_module = "python_module" in request
+    python_source = python_module or python_console or python_stdin or "python_command" in request
     operand_fields = request.keys() & SCRIPT_OPERANDS.keys()
     operand_field = next(iter(operand_fields), None)
     ordinary_kind = request.get("ordinary_kind")
     if python_source:
         required = ("download", "interactive", "split_output")
         source_field = "python_command"
-        if python_console or python_stdin:
+        if python_module:
+            source_field = "python_module"
+        elif python_console or python_stdin:
             source_field = "python_repl" if python_console else "python_stdin"
         uses_operand = python_console or python_stdin
+        valid_source = request[source_field] is True
+        if python_module:
+            valid_source = valid_module_name(request[source_field])
+        elif uses_operand:
+            valid_source = request[source_field] in ("", "-")
         valid = (not intake_only and request.keys() <= {*required, "arguments", source_field}
                  and all(request.get(field) is True for field in required)
-                 and (request[source_field] in ("", "-") if uses_operand else request[source_field] is True)
+                 and valid_source
                  and (not uses_operand or request[source_field] == "-" or not request.get("arguments")))
     elif intake_viewer:
         valid = (request.keys() <= {"application", "intake_document", "document_selection", "document", "interactive",
@@ -1100,7 +1143,11 @@ def service(connection, *, intake_only=False):
         return
     event["openedr_containment_application"] = "downloaded file" if download else name
     python_input = ()
-    if python_console:
+    if python_module:
+        event["openedr_containment_application"] = "Python module"
+        event["openedr_python_module"] = request["python_module"]
+        python_input = ("module", request["python_module"])
+    elif python_console:
         event["openedr_containment_application"] = "Python console"
         python_input = ("console", request["python_repl"])
     elif python_source:
@@ -1180,11 +1227,15 @@ def service(connection, *, intake_only=False):
                     ))
                 else:
                     limit = MAX_EXECUTABLE_SIZE
-                    if python_source:
+                    if python_module:
+                        limit = MODULE_LIMIT
+                    elif python_source:
                         limit = PYTHON_STDIN_LIMIT if python_stdin else PYTHON_COMMAND_LIMIT
                     snapshot = stack.enter_context(receive_snapshot(
                         connection, limit=limit, name="openedr-download", timeout=DOWNLOAD_TIMEOUT,
                     ))
+                    if python_module:
+                        verify_workspace_module(snapshot, request["python_module"])
             except (OSError, ValueError):
                 block("invalid_download")
                 return
@@ -1452,6 +1503,10 @@ def client_main(args=None, *, input_enabled=True, expected_document=None, report
     if args == ["--python-console-digest"]:
         print(hashlib.sha256(PYTHON_CONSOLE_SOURCE).hexdigest())
         return 0
+    if len(args) >= 4 and args[0] == "--run-python-module" and args[1] == "" and args[3] == "--":
+        return run_workspace_python_module(args[2], args[4:])
+    if len(args) == 2 and args[0] == "--python-module-digest":
+        return run_workspace_python_module(args[1], [], digest_only=True)
     shell_checks = {"--match-shell-open": "shell", "--match-bash-operand": "operand", "--match-python-operand": "python-operand",
                     "--match-bash-source": "source", "--match-bash-startup": "startup"}
     if len(args) == 3 and args[0] in shell_checks:
