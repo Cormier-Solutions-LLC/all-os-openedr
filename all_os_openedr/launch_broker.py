@@ -74,6 +74,7 @@ PEER = struct.Struct("=iII")
 IO_READY = {"ready_for_io": True}
 IO_OPTIONS = ("interactive", "document", "export", "graphical")
 DOWNLOAD_FILE_OPTIONS = ("document", "export")
+INTAKE_DOCUMENT_FORMATS = ("text", "pdf")
 HEALTH_CANARY = br"""#!/bin/sh
 [ ! -e /etc/passwd ] || exit 2
 printf 'probe\n' > /tmp/openedr-health || exit 3
@@ -347,10 +348,10 @@ def parse_policy(value):
     boolean_options = (*IO_OPTIONS, "python", "contain_only")
     for name, app in applications.items():
         if (not APPLICATION.fullmatch(name) or not isinstance(app, dict)
-                or not required <= app.keys() <= required.union(boolean_options, {"libraries"})
+                or not required <= app.keys() <= required.union(boolean_options, {"libraries", "intake_document"})
                 or any(type(app.get(key, False)) is not bool for key in boolean_options)):
             raise ValueError("Invalid application policy")
-        if not valid_runtime_libraries(app.get("libraries", [])):
+        if not valid_runtime_libraries(app.get("libraries", []), limit=24 if "intake_document" in app else 16):
             raise ValueError("Invalid application runtime libraries")
         program, uids, arguments = app["program"], app["uids"], app["arguments"]
         if (not isinstance(program, str) or "\0" in program or not Path(program).parts
@@ -358,6 +359,9 @@ def parse_policy(value):
             raise ValueError("Application paths must be relative to the execution volume")
         if not valid_uids(uids):
             raise ValueError("Invalid application caller UIDs")
+        if "intake_document" in app and (app["intake_document"] not in INTAKE_DOCUMENT_FORMATS or not app.get("document")
+                                         or not app.get("contain_only") or any(str(uid) not in intakes for uid in uids)):
+            raise ValueError("An intake viewer needs containment, a supported document format, and enrolled callers")
         if not valid_arguments(arguments):
             raise ValueError("Invalid application arguments")
     return filesystem, str(volume), catalog, applications, download_app
@@ -780,6 +784,19 @@ def receive_script_operand(connection, *, folder, uid, identity):
 SCRIPT_OPERANDS = {"bash_operand": "bash", "python_operand": "python3.13"}
 
 
+def matches_document_format(snapshot, name, document_format):
+    suffix = Path(name).suffix.lower()
+    if document_format == "pdf":
+        return suffix == ".pdf" and os.pread(snapshot.fileno(), 5, 0) == b"%PDF-"
+    if suffix != ".txt":
+        return False
+    try:
+        content = os.pread(snapshot.fileno(), DOCUMENT_LIMIT, 0).decode("utf-8")
+    except UnicodeDecodeError:
+        return False
+    return "\0" not in content
+
+
 def service(connection, *, intake_only=False):
     _, uid, _ = PEER.unpack(connection.getsockopt(socket.SOL_SOCKET, socket.SO_PEERCRED, PEER.size))
     event = launch_event()
@@ -819,12 +836,20 @@ def service(connection, *, intake_only=False):
         return
     download = "download" in request
     intake_path = request.get("intake_path")
+    intake_viewer = intake_only and "intake_document" in request
+    intake_document = request.get("intake_document")
+    document_selection = request.get("document_selection")
     identity = request.get("terminal_selection")
     name = request.get("application")
     split_output = request.get("split_output", False)
     operand_fields = request.keys() & SCRIPT_OPERANDS.keys()
     operand_field = next(iter(operand_fields), None)
-    if intake_only:
+    if intake_viewer:
+        valid = (request.keys() <= {"application", "intake_document", "document_selection", "document", "interactive", "graphical"}
+                 and isinstance(name, str) and APPLICATION.fullmatch(name) and request.get("document") is True
+                 and isinstance(intake_document, str) and isinstance(document_selection, str)
+                 and FILE_IDENTITY.fullmatch(document_selection))
+    elif intake_only:
         valid = (request.keys() <= {"download", "intake_path", "arguments", "terminal_selection", "split_output",
                                     *SCRIPT_OPERANDS, *IO_OPTIONS}
                  and request.get("download") is True and isinstance(intake_path, str)
@@ -854,9 +879,12 @@ def service(connection, *, intake_only=False):
     if app is None or uid == os.getuid() or uid not in app["uids"] or uid in app.get("pending_uids", ()):
         block("request_not_authorized")
         return
-    intake = app.get("intakes", {}).get(str(uid)) if intake_only else None
-    if intake_only and (intake is None or filesystem is None):
+    intake = download_app.get("intakes", {}).get(str(uid)) if intake_only else None
+    if intake_only and (intake is None or filesystem is None or uid in download_app.get("pending_uids", ())):
         block("request_not_authorized")
+        return
+    if intake_viewer != ("intake_document" in app):
+        block("intake_document_not_allowed")
         return
     event["openedr_containment_application"] = "downloaded file" if download else name
     requested = request.keys() & set(IO_OPTIONS)
@@ -874,10 +902,21 @@ def service(connection, *, intake_only=False):
         options.execution_volume = filesystem, volume
         options.contain_only = app.get("contain_only", False)
         options.program = Path(filesystem) / app["program"]
+        options.require_trusted = intake_viewer
     exported = None
     with ExitStack() as stack:
         launch_io = {"libraries": app.get("libraries", ())}
-        if intake_only:
+        if intake_viewer:
+            try:
+                selected = stack.enter_context(intake_snapshot(filesystem, volume, intake, intake_document, uid,
+                                                               identity=document_selection, limit=DOCUMENT_LIMIT))
+                if not matches_document_format(selected, intake_document, app["intake_document"]):
+                    raise ValueError("Unsupported intake document")
+            except (OSError, ValueError, RuntimeError, subprocess.SubprocessError):
+                block("invalid_document")
+                return
+            launch_io["document"] = selected.fileno()
+        elif intake_only:
             try:
                 snapshot = stack.enter_context(intake_snapshot(filesystem, volume, intake, intake_path, uid, identity=identity))
             except (OSError, ValueError, RuntimeError, subprocess.SubprocessError):
@@ -888,7 +927,8 @@ def service(connection, *, intake_only=False):
             if session_id is not None:
                 event["openedr_containment_audit_session"] = session_id
         if download or requested:
-            if requested or not intake_only:
+            client_io = requested - {"document"} if intake_viewer else requested
+            if client_io or not intake_only:
                 send_message(connection, IO_READY)
 
             # EOF or additional control data ends the session. Input EOF arrives on the pipe.
@@ -909,7 +949,7 @@ def service(connection, *, intake_only=False):
             except (OSError, ValueError):
                 block("invalid_download")
                 return
-        if "document" in requested:
+        if "document" in requested and not intake_viewer:
             try:
                 document = stack.enter_context(receive_snapshot(
                     connection, limit=DOCUMENT_LIMIT, name="openedr-document", timeout=3,
@@ -1194,13 +1234,17 @@ def client_main(args=None, *, input_enabled=True):
     display_mode = parser.add_mutually_exclusive_group()
     display_mode.add_argument("--interactive", action="store_true", help="connect standard input and plain-text output")
     display_mode.add_argument("--graphical", action="store_true", help="open a nested window in a local Wayland session")
-    parser.add_argument("--document", type=Path, help="provide a read-only copy of a selected local file")
+    document_source = parser.add_mutually_exclusive_group()
+    document_source.add_argument("--document", type=Path, help="provide a read-only copy of a selected local file")
+    document_source.add_argument("--intake-document", type=Path, help="open a protected intake document with an approved viewer")
     parser.add_argument("--export", type=Path, help="save a successful export as a new local file")
     options = parser.parse_args(args)
     if (options.application is None) == (options.download is None):
         parser.error("Choose an enrolled application or use --download FILE")
     if options.intake_only and options.download is None:
         parser.error("--intake-only requires --download FILE")
+    if options.intake_document is not None and (options.application is None or options.export is not None):
+        parser.error("--intake-document requires a named viewer and does not support export")
     if options.ordinary_download and (options.download is None or not (options.graphical or options.interactive)):
         parser.error("--ordinary-download requires --download FILE with --graphical or --interactive")
     if options.ordinary_script and (options.download is None or not options.interactive):
@@ -1225,6 +1269,8 @@ def client_main(args=None, *, input_enabled=True):
         document = None
         download = None
         intake_path = None
+        intake_document = None
+        document_selection = None
         if options.download is not None:
             if options.intake_only:
                 intake_path = str(options.download.absolute())
@@ -1250,6 +1296,12 @@ def client_main(args=None, *, input_enabled=True):
             except (OSError, ValueError):
                 print("Could not read a regular document up to 8 MiB", file=sys.stderr)
                 return LAUNCH_FAILED
+        elif options.intake_document is not None:
+            intake_document = options.intake_document.absolute()
+            with open_terminal_selection(intake_document) as (resolved, _, _, metadata):
+                if resolved != intake_document or metadata.st_size > DOCUMENT_LIMIT:
+                    raise ValueError("Invalid protected intake document selection")
+                document_selection = file_identity(metadata)
         with ExitStack() as stack:
             operand = None
             if options.operand_field and intake_path is None:
@@ -1259,10 +1311,13 @@ def client_main(args=None, *, input_enabled=True):
                     raise ValueError("The selected script operand changed before it could be sent")
             connection = stack.enter_context(socket.socket(socket.AF_UNIX, socket.SOCK_STREAM))
             connection.settimeout(3)
-            connection.connect(INTAKE_SOCKET_PATH if intake_path is not None else SOCKET_PATH)
+            connection.connect(INTAKE_SOCKET_PATH if intake_path is not None or intake_document is not None else SOCKET_PATH)
             request = {"download": True} if options.download is not None else {"application": options.application}
             if intake_path is not None:
                 request["intake_path"] = intake_path
+            if intake_document is not None:
+                request["intake_document"] = str(intake_document)
+                request["document_selection"] = document_selection
             if (intake_path is not None or options.operand_field) and options.terminal_selection is not None:
                 request["terminal_selection"] = options.terminal_selection
             if options.interactive:
@@ -1273,7 +1328,7 @@ def client_main(args=None, *, input_enabled=True):
                 request[options.operand_field] = True
             if options.graphical:
                 request["graphical"] = True
-            if document is not None:
+            if document is not None or intake_document is not None:
                 request["document"] = True
             if options.export is not None:
                 request["export"] = True
@@ -1314,7 +1369,7 @@ def client_main(args=None, *, input_enabled=True):
         return 130
     except OutputPipeClosed:
         return 128 + signal.SIGPIPE
-    except (OSError, ValueError, RecursionError):
+    except (OSError, ValueError, RuntimeError):
         print("Launch service unavailable or request refused", file=sys.stderr)
         return LAUNCH_FAILED
     print(f"{reply['decision']} {reply['reason']} {reply['event_id']}",

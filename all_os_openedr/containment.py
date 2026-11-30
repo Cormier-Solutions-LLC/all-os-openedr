@@ -211,8 +211,8 @@ def script_runtime(snapshot):
     return runtime, tuple(option.decode("ascii") for option in options)
 
 
-def valid_runtime_libraries(values):
-    return (isinstance(values, list) and len(values) <= 16
+def valid_runtime_libraries(values, *, limit=16):
+    return (isinstance(values, list) and len(values) <= limit
             and all(isinstance(value, str) and len(value) <= 255
                     and value == str(DEBIAN_AMD64_LIBRARIES / Path(value).name)
                     and LIBRARY_NAME.fullmatch(Path(value).name)
@@ -537,6 +537,9 @@ def launch(options, event, *, delegated=False, reporter=None, streams=None, docu
         with os.fdopen(copy_fd, "w+b") as snapshot:
             event.update(inspect_descriptor(fd, snapshot=snapshot))
             if not check_verdict(event, verdicts, report, path=None if noexec else path):
+                return LAUNCH_FAILED
+            if getattr(options, "require_trusted", False) and event["openedr_executable_verdict"] != "trusted":
+                report(event, "blocked", "viewer_not_approved")
                 return LAUNCH_FAILED
             if (not staged and document is None and export is None and display is None
                     and event["openedr_executable_format"] == "elf"
