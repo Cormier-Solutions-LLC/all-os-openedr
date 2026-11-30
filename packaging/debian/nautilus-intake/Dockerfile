@@ -3,7 +3,8 @@ WORKDIR /source
 COPY packaging/debian/nautilus-intake/build-local.sh \
     packaging/debian/nautilus-intake/openedr-intake.patch \
     packaging/debian/nautilus-intake/COPYING.LIB ./
-RUN sed -i 's/^Types: deb$/Types: deb deb-src/' /etc/apt/sources.list.d/debian.sources && \
+RUN printf 'Preparing authenticated Debian Nautilus dependencies\n' && \
+    sed -i 's/^Types: deb$/Types: deb deb-src/' /etc/apt/sources.list.d/debian.sources && \
     apt-get update && \
     source_version=$(sh build-local.sh --source-version) && \
     candidate=$(apt-cache policy nautilus | sed -n 's/^ *Candidate: //p') && \
@@ -15,7 +16,8 @@ RUN sed -i 's/^Types: deb$/Types: deb deb-src/' /etc/apt/sources.list.d/debian.s
     useradd -m openedr-builder && \
     install -d -o openedr-builder /build /output
 USER openedr-builder
-RUN DEB_BUILD_OPTIONS=parallel=2 sh build-local.sh /build
+RUN printf 'Building and testing Debian Nautilus packages\n' && \
+    DEB_BUILD_OPTIONS=parallel=2 sh build-local.sh /build
 COPY packaging/debian/nautilus-intake/bundle.sh ./
 ARG RELEASE_VERSION
 RUN sh bundle.sh "$RELEASE_VERSION" /build/nautilus-* /output

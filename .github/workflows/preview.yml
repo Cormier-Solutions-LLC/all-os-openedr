@@ -35,7 +35,8 @@ jobs:
        ((github.event_name == 'schedule' || inputs.channel == 'nightly') && github.ref == 'refs/heads/main') ||
        (github.event_name == 'workflow_dispatch' && inputs.channel == 'stable' && startsWith(github.ref, 'refs/heads/release/')))
     runs-on: cormier-runners
-    timeout-minutes: 30
+    # Publication allows the two optional builds to finish or time out before upload.
+    timeout-minutes: ${{ (github.event_name == 'schedule' || github.event_name == 'workflow_dispatch') && 45 || 30 }}
     permissions:
       actions: read
       contents: read
@@ -89,17 +90,22 @@ jobs:
       - name: Verify Debian Bash bundle
         if: steps.version.outputs.version == ''
         run: sh scripts/build-bash-container.sh --target artifacts --output type=cacheonly
-      - name: Build release assets
+      - id: release_assets
+        name: Build release assets
         if: steps.version.outputs.version != ''
         env:
           RELEASE_VERSION: ${{ steps.version.outputs.version }}
-        run: sh scripts/release-assets.sh "$RELEASE_VERSION" "$RUNNER_TEMP/preview-dist"
+        shell: bash
+        run: |
+          output=$(mktemp -d "$RUNNER_TEMP/openedr-build.XXXXXX")
+          sh scripts/release-assets.sh "$RELEASE_VERSION" "$output"
+          printf 'path=%s\n' "$output" >> "$GITHUB_OUTPUT"
       - name: Transfer assets to release job
         if: steps.version.outputs.version != ''
         uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02
         with:
           name: all-os-openedr-${{ steps.version.outputs.version }}
-          path: ${{ runner.temp }}/preview-dist/*
+          path: ${{ steps.release_assets.outputs.path }}/*
           if-no-files-found: error
           overwrite: true
           retention-days: 7
@@ -143,6 +149,8 @@ jobs:
           notes="This software is subject to the terms of the Comodo Available Source License Agreement. Preview assets include Debian and Arch Linux packages, the read-only management API image and Helm chart, and the RPM and Alpine APK build recipes."
           if [[ -f "all-os-openedr-nautilus-debian13-amd64-$VERSION.tar.gz" ]]; then
             notes+=" The optional Debian 13 amd64 Nautilus containment bundle includes installable packages, corresponding source, and license notices."
+          else
+            notes+=" The Debian 13 amd64 Nautilus bundle is unavailable in this release. For desktop containment, use a previous release with both the core package and matching Nautilus bundle."
           fi
           if [[ -f "all-os-openedr-bash-debian13-amd64-$VERSION.tar.gz" ]]; then
             notes+=" The optional Debian 13 amd64 Bash containment bundle includes an installable package, corresponding GNU Bash source, and GPL notices."
