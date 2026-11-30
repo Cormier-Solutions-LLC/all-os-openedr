@@ -19,6 +19,7 @@ bash_operand_version=$(sh "$root/packaging/debian/bash-containment/build-local.s
 bash_source_policy_version=$(sh "$root/packaging/debian/bash-containment/build-local.sh" --source-policy-version)
 bash_startup_policy_version=$(sh "$root/packaging/debian/bash-containment/build-local.sh" --startup-policy-version)
 bash_python_operand_version=$(sh "$root/packaging/debian/bash-containment/build-local.sh" --python-operand-version)
+bash_python_command_version=$(sh "$root/packaging/debian/bash-containment/build-local.sh" --python-command-version)
 stage=$(mktemp -d)
 trap 'rm -rf -- "$stage"' EXIT
 install -d "$stage/DEBIAN" "$stage/usr/lib/all-os-openedr/all_os_openedr" \
@@ -34,7 +35,7 @@ Priority: optional
 Architecture: all
 Maintainer: All OS OpenEDR maintainers <all-os-openedr@users.noreply.github.com>
 Depends: python3 (>= 3.10), init-system-helpers
-Provides: all-os-openedr-graphical-intake-selector (= $selector_version), all-os-openedr-shell-selector (= $bash_selector_version), all-os-openedr-shell-operands (= $bash_operand_version), all-os-openedr-shell-source-policy (= $bash_source_policy_version), all-os-openedr-shell-startup-policy (= $bash_startup_policy_version), all-os-openedr-shell-python-operand (= $bash_python_operand_version)
+Provides: all-os-openedr-graphical-intake-selector (= $selector_version), all-os-openedr-shell-selector (= $bash_selector_version), all-os-openedr-shell-operands (= $bash_operand_version), all-os-openedr-shell-source-policy (= $bash_source_policy_version), all-os-openedr-shell-startup-policy (= $bash_startup_policy_version), all-os-openedr-shell-python-operand (= $bash_python_operand_version), all-os-openedr-shell-python-command (= $bash_python_command_version)
 Suggests: acl, apparmor, auditd, bpftrace, bubblewrap, clang-19, libbpf-dev, libc6-dev, linux-libc-dev, nftables, openssh-client, python3-nautilus, python3-pyudev, python3-seccomp, rsyslog, samba, samba-vfs-modules, wazuh-agent, weston, zenity
 Description: OpenEDR endpoint detection and protection preview for Linux
  The unprivileged collector writes local JSON process observations for Wazuh.

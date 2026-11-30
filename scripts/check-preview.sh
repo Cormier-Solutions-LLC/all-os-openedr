@@ -1439,8 +1439,27 @@ with TemporaryDirectory() as temporary:
         with patch("all_os_openedr.launch_broker.match_graphical_intake", return_value=TERMINAL_UNENROLLED) as scope:
             command = ["--match-python-operand", str(outside.with_name("missing.py")), "-1"]
             assert client_main(command) == TERMINAL_UNENROLLED
+            assert client_main(["--match-python-command", "", "-1"]) == TERMINAL_UNENROLLED
+            scope.assert_called_with(None, ordinary=True, terminal=True, bash_operand=True)
             scope.return_value = INTAKE_NOT_ENROLLED
             assert client_main(command) == LAUNCH_FAILED
+        with patch("all_os_openedr.launch_broker.socket.socket") as client_socket, \
+                patch("all_os_openedr.launch_broker.send_message") as send, \
+                patch("all_os_openedr.launch_broker.send_snapshot") as snapshot, \
+                patch("all_os_openedr.launch_broker.exchange_pipes", return_value=True) as streams, \
+                patch("all_os_openedr.launch_broker.receive_message", side_effect=[{"ready_for_io": True}, {
+                    "decision": "isolated", "reason": "catalog_unknown", "event_id": "a" * 32, "exit_code": 17,
+                }]), redirect_stderr(StringIO()):
+            source = "print('café')\nprint('line two')"
+            assert client_main(["--run-python-command", "", source, "--", "a b", ""]) == 17
+            connection = client_socket.return_value.__enter__.return_value
+            send.assert_called_once_with(connection, {"download": True, "interactive": True, "split_output": True,
+                                                      "python_command": True, "arguments": ["a b", ""]})
+            assert snapshot.call_args.args[:2] == (connection, source.encode("utf-8"))
+            streams.assert_called_once_with(connection, split_output=True)
+            client_socket.reset_mock()
+            assert client_main(["--run-python-command", "", " " * (128 * 1024), "--"]) == LAUNCH_FAILED
+            client_socket.assert_not_called()
         for mode in ("source", "startup"):
             check = f"--match-bash-{mode}"
             with document.open("rb") as selected, outside.open("rb") as native, \
@@ -1729,6 +1748,9 @@ for request in ({"download": "path"}, {"download": True, "application": "fixture
                 {"download": True, "interactive": True, "split_output": True, "python_operand": True},
                 {"download": True, "interactive": True, "split_output": True, "python_operand": True,
                  "bash_operand": True, "terminal_selection": "a" * 64},
+                {"download": True, "interactive": True, "python_command": True},
+                {"download": True, "interactive": True, "split_output": True, "python_command": 1},
+                {"download": True, "interactive": True, "split_output": True, "python_command": True, "export": True},
                 {"download": True, "interactive": True, "split_output": True, "terminal_selection": "a" * 64},
                 {"application": "fixture", "graphical": False}, {"application": "fixture", "graphical": "bad:1"},
                 {"download": True, "export": "host-file"}, {"download": True, "path": "/host/file"},
@@ -2177,8 +2199,9 @@ bash_operand_version=$(sh packaging/debian/bash-containment/build-local.sh --ope
 bash_source_policy_version=$(sh packaging/debian/bash-containment/build-local.sh --source-policy-version)
 bash_startup_policy_version=$(sh packaging/debian/bash-containment/build-local.sh --startup-policy-version)
 bash_python_operand_version=$(sh packaging/debian/bash-containment/build-local.sh --python-operand-version)
+bash_python_command_version=$(sh packaging/debian/bash-containment/build-local.sh --python-command-version)
 test "$(dpkg-deb --field "$package" Provides)" = \
-    "all-os-openedr-graphical-intake-selector (= $selector_version), all-os-openedr-shell-selector (= $bash_selector_version), all-os-openedr-shell-operands (= $bash_operand_version), all-os-openedr-shell-source-policy (= $bash_source_policy_version), all-os-openedr-shell-startup-policy (= $bash_startup_policy_version), all-os-openedr-shell-python-operand (= $bash_python_operand_version)"
+    "all-os-openedr-graphical-intake-selector (= $selector_version), all-os-openedr-shell-selector (= $bash_selector_version), all-os-openedr-shell-operands (= $bash_operand_version), all-os-openedr-shell-source-policy (= $bash_source_policy_version), all-os-openedr-shell-startup-policy (= $bash_startup_policy_version), all-os-openedr-shell-python-operand (= $bash_python_operand_version), all-os-openedr-shell-python-command (= $bash_python_command_version)"
 previous=
 for version in 0.1.0-nightly.20260101.gffffffffffff 0.1.0-nightly.20260101.r.9.gffffffffffff \
     0.1.0-nightly.20260101.r.10.g000000000000 0.1.0; do
