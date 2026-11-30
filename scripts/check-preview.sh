@@ -2577,6 +2577,8 @@ sed "s|/usr/lib/all-os-openedr|$work/package/usr/lib/all-os-openedr|g" \
     "$work/package/usr/bin/all-os-openedr-enroll-intake" | sh -s -- login-shell --help >/dev/null
 sed "s|/usr/lib/all-os-openedr|$work/package/usr/lib/all-os-openedr|g" \
     "$work/package/usr/bin/all-os-openedr-enroll-intake" | sh -s -- ssh-login-policy --help >/dev/null
+sed "s|/usr/lib/all-os-openedr|$work/package/usr/lib/all-os-openedr|g" \
+    "$work/package/usr/bin/all-os-openedr-enroll-intake" | sh -s -- ssh-sftp-policy --help >/dev/null
 python3 - <<'PY'
 import os
 import stat
@@ -2611,6 +2613,16 @@ with patch.object(enrollment, "local_record", return_value=[group, "x", "400", "
                 pass
             else:
                 raise AssertionError("Accepted ineffective OpenSSH startup protection")
+        sshd.return_value = effective
+        enrollment.ssh_login_policy(ssh_account, connection, enrollment.SSHD_CONFIG, separate_sftp=True)
+        for unsafe in ("subsystem sftp /usr/lib/openssh/sftp-server\n", "forcecommand internal-sftp -d /\n"):
+            sshd.return_value = effective + unsafe
+            try:
+                enrollment.ssh_login_policy(ssh_account, connection, enrollment.SSHD_CONFIG, separate_sftp=True)
+            except ValueError:
+                pass
+            else:
+                raise AssertionError("Accepted a subsystem on the managed shell listener")
         sshd.return_value = effective
         for account, spec in ((ssh_account, f"user=root,{connection}"), (ssh_account, "addr=127.0.0.1"),
                               (SimpleNamespace(pw_name="alex*", pw_shell=ssh_account.pw_shell), None),

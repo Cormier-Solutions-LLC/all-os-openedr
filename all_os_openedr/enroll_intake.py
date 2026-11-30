@@ -4,6 +4,7 @@ import argparse
 import ctypes
 import fcntl
 import grp
+import ipaddress
 import json
 import os
 import platform
@@ -20,7 +21,7 @@ from .containment import python_runtime_bindings, runtime_library_bindings
 from .download_intake import file_identity, intake_mount_flags
 from .endpoint_health import broker_health, intake_health
 from .executable import read_catalog, unique_fields
-from .ima_policy import policy_rules, select_filesystem
+from .ima_policy import device_number, policy_rules, select_filesystem
 from .ima_probe import PROBE_DIR, check_native, prepare_probes, verify_probes
 from .launch_broker import (
     DOWNLOAD_FILE_OPTIONS, INTAKE_CATALOG_PATH, MANAGED_BASH, MANAGED_BASH_PATHS, MAX_POLICY, POLICY_PATH,
@@ -45,6 +46,8 @@ SSHD = Path("/usr/sbin/sshd")
 SSHD_CONFIG = Path("/etc/ssh/sshd_config")
 SSH_LOGIN_GROUP = "openedr-ssh-login"
 SSH_CLIENT_ENV = {"LANG", "LC_*", "COLORTERM", "NO_COLOR", "TERM"}
+SFTP_ROOT = Path("/var/lib/all-os-openedr-sftp")
+SFTP_KEYS = Path("/etc/ssh/all-os-openedr-sftp.keys")
 
 
 def run(*args, capture=False):
@@ -707,12 +710,16 @@ def change_login_shell(account, *, remove):
     print(json.dumps({"status": "login_restored" if remove else "login_configured", "user": username, "shell": desired}))
 
 
-def ssh_login_policy(account, connection, config):
-    username = account.pw_name
+def require_ssh_account(account):
     if account.pw_shell not in MANAGED_BASH_PATHS:
         raise ValueError("Assign the account's OpenEDR login shell before preparing its SSH policy")
-    if not re.fullmatch(r"[A-Za-z0-9_][A-Za-z0-9_.-]*", username):
-        raise ValueError("The account name cannot be used as an OpenSSH connection user")
+    if not re.fullmatch(r"[A-Za-z0-9_][A-Za-z0-9_.-]*", account.pw_name):
+        raise ValueError("The account name cannot be used as a literal OpenSSH user")
+
+
+def ssh_login_policy(account, connection, config, *, separate_sftp=False):
+    require_ssh_account(account)
+    username = account.pw_name
     group = local_record("group", SSH_LOGIN_GROUP)
     group_id = int(group[2]) if group is not None else 0
     if (not group_id or grp.getgrnam(SSH_LOGIN_GROUP).gr_gid != group_id
@@ -739,7 +746,58 @@ def ssh_login_policy(account, connection, config):
     accepted = {name for line in effective if line.startswith("acceptenv ") for name in line.split()[1:]}
     if accepted - SSH_CLIENT_ENV:
         raise ValueError("Limit OpenSSH AcceptEnv to Debian's default entries and TERM")
-    print(json.dumps({"status": "ssh_user_rc_disabled", "user": username}))
+    if separate_sftp and (any(line.startswith("subsystem ") for line in effective)
+                          or any(line.split()[:2] == ["forcecommand", "internal-sftp"] for line in effective)):
+        raise ValueError("Remove subsystems and internal-sftp forced commands from the managed shell listener")
+    status = "ssh_shell_listener_checked" if separate_sftp else "ssh_user_rc_disabled"
+    print(json.dumps({"status": status, "user": username}))
+
+
+def verify_sftp_volume():
+    root, device, _ = select_filesystem(SFTP_ROOT, require_filesystem_root=True)
+    if root != SFTP_ROOT:
+        raise ValueError("Mount the dedicated transfer volume at its canonical path")
+    mounts = json.loads(run("/usr/bin/findmnt", "--list", "--json", "--output", "TARGET,MAJ:MIN", capture=True))
+    if any(Path(mount["target"]) != root and (mount["maj:min"] == device_number(device)
+                                            or Path(mount["target"]).is_relative_to(root))
+           for mount in mounts["filesystems"]):
+        raise ValueError("Use the transfer volume exclusively and remove mounts inside it")
+    return root
+
+
+def ssh_sftp_policy(account, bind, port, *, prepare=False, config=None):
+    require_ssh_account(account)
+    address = ipaddress.ip_address(bind)
+    if "%" in bind or not 1 <= port <= 65535:
+        raise ValueError("Use a literal listener address and TCP port between 1 and 65535")
+    root = verify_sftp_volume()
+    jail = root / str(account.pw_uid)
+    transfer = jail / "transfer"
+    if not prepare and not transfer.is_dir():
+        raise ValueError("Prepare the account's transfer directory before rendering or checking its configuration")
+    directory(jail, 0, 0, 0o755)
+    directory(transfer, account.pw_uid, account.pw_gid, 0o700)
+    if set(jail.iterdir()) != {transfer}:
+        raise ValueError("Keep only the approved transfer directory inside the SFTP jail")
+    keys = SFTP_KEYS / str(account.pw_uid)
+    trusted_file(keys.resolve(strict=True))
+    published_file(keys, 0o644)
+    contents = (
+        f"Port {port}\nListenAddress {address}\nPidFile /run/all-os-openedr-sftp-{account.pw_uid}.pid\n"
+        f"AllowUsers {account.pw_name}\nAuthorizedKeysFile {SFTP_KEYS}/%U\nAuthenticationMethods publickey\n"
+        "PasswordAuthentication no\nKbdInteractiveAuthentication no\nPermitRootLogin no\nUsePAM yes\n"
+        "PermitUserEnvironment no\nPermitUserRC no\nPermitTTY no\nDisableForwarding yes\nLogLevel VERBOSE\n"
+        f"ChrootDirectory {root}/%U\nSubsystem sftp internal-sftp\n"
+        "ForceCommand internal-sftp -d /transfer -u 0077\n"
+    )
+    if config is None:
+        print(contents, end="")
+    else:
+        trusted_file(config.resolve(strict=True))
+        require_contents(config, contents.encode("ascii"))
+        trusted_file(SSHD)
+        run(SSHD, "-t", "-f", config)
+        print(json.dumps({"status": "ssh_sftp_listener_checked", "user": account.pw_name, "port": port}))
 
 
 def main():
@@ -761,6 +819,14 @@ def main():
     ssh_login.add_argument("user")
     ssh_login.add_argument("--check", metavar="CONNECTION", help="verify effective policy with sshd -T for host, addr, laddr and lport")
     ssh_login.add_argument("--config", type=Path, help="OpenSSH daemon configuration to verify (default: /etc/ssh/sshd_config)")
+    ssh_login.add_argument("--separate-sftp", action="store_true", help="require the managed shell listener to run without subsystems")
+    sftp = commands.add_parser("ssh-sftp-policy", help="Render or verify a dedicated SFTP listener for a managed local account")
+    sftp.add_argument("user")
+    sftp.add_argument("--bind", required=True, help="listener IP address")
+    sftp.add_argument("--port", required=True, type=int, help="listener TCP port")
+    sftp_action = sftp.add_mutually_exclusive_group()
+    sftp_action.add_argument("--prepare", action="store_true", help="create the account's transfer directory on the mounted SFTP volume")
+    sftp_action.add_argument("--config", type=Path, help="verify an installed listener configuration")
     commands.add_parser("use-signed-catalog", help="Use the applied signed executable policy for managed containment")
     commands.add_parser("workspace-apparmor-profile", help="Render stock interpreter protection for enrolled workspaces")
     files = commands.add_parser("download-files", help="Set or clear the selected account's download file grants")
@@ -780,6 +846,8 @@ def main():
     args = parser.parse_args()
     if args.command == "ssh-login-policy" and args.config is not None and args.check is None:
         parser.error("--config requires --check")
+    if args.command == "ssh-login-policy" and args.separate_sftp and args.check is None:
+        parser.error("--separate-sftp requires --check")
     try:
         if os.geteuid() != 0 or platform.machine() != "x86_64":
             raise ValueError("Run this command as root on Debian 13 amd64")
@@ -811,7 +879,9 @@ def main():
             elif args.command == "login-shell":
                 set_login_shell(account, remove=args.remove)
             elif args.command == "ssh-login-policy":
-                ssh_login_policy(account, args.check, args.config or SSHD_CONFIG)
+                ssh_login_policy(account, args.check, args.config or SSHD_CONFIG, separate_sftp=args.separate_sftp)
+            elif args.command == "ssh-sftp-policy":
+                ssh_sftp_policy(account, args.bind, args.port, prepare=args.prepare, config=args.config)
             elif args.command == "download-files":
                 download_files(account, document=args.document, export=args.export)
             elif args.command == "desktop-downloads":
