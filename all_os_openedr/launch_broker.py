@@ -18,6 +18,7 @@ import stat
 import struct
 import subprocess
 import sys
+import syslog
 import tempfile
 import threading
 import time
@@ -35,7 +36,7 @@ from .download_intake import (
     clear_ambient, file_identity, intake_snapshot, open_beneath, open_terminal_selection, relative_intake_path,
 )
 from .executable import MAX_EXECUTABLE_SIZE, POLICY_TARGET, file_version, read_catalog
-from .file_provenance import fd_field
+from .file_provenance import fd_field, visible_text
 from .ima_policy import select_filesystem
 from .ima_probe import check_ima
 from .nested_display import connect_host_display, validate_host_display
@@ -626,14 +627,36 @@ def select_terminal(path, *, descriptor=False, activation_path=None):
     return INTAKE_NOT_ENROLLED if route == TERMINAL_UNENROLLED else route
 
 
-def select_shell(path, descriptor, *, bash_operand=False):
-    route, identity = identify_terminal_selection(path, shell=True, bash_operand=bash_operand)
+def select_shell(path, descriptor, *, bash_operand=False, bash_source=False):
     try:
-        if identity is None or file_identity(os.fstat(int(descriptor))) != identity:
-            return LAUNCH_FAILED
+        fd = int(descriptor)
+        activation_path = None
+        if bash_source:
+            # The caller's /dev/fd aliases can refer to different fd numbers in this process.
+            activation_path = os.readlink(f"/proc/self/fd/{fd}")
+            if not activation_path.startswith("/") or activation_path.endswith(" (deleted)"):
+                raise ValueError("Sourced input must have a verifiable file path")
+        route, identity = identify_terminal_selection(path, shell=True, bash_operand=bash_operand or bash_source,
+                                                       activation_path=activation_path)
+        if identity is None or file_identity(os.fstat(fd)) != identity:
+            route, identity = LAUNCH_FAILED, None
     except (OSError, ValueError, OverflowError):
+        route, identity = LAUNCH_FAILED, None
+    if bash_source and route not in TERMINAL_NATIVE_ROUTES:
+        verified = route in TERMINAL_DOWNLOAD_ROUTES
+        record = {
+            "openedr_event": "bash.source_decision",
+            "openedr_containment_decision": "blocked",
+            "openedr_containment_reason": "managed_source_requires_isolation" if verified else "source_selection_refused",
+            "openedr_executable_path": visible_text(os.fsencode(path)),
+        }
+        if verified:
+            record["openedr_selection_identity"] = identity
+        with suppress(OSError):
+            syslog.openlog("all-os-openedr-bash", facility=syslog.LOG_AUTHPRIV)
+            syslog.syslog(syslog.LOG_NOTICE, json.dumps(record, separators=(",", ":")))
         return LAUNCH_FAILED
-    if route == TERMINAL_UNENROLLED and not bash_operand:
+    if identity is None or route == TERMINAL_UNENROLLED and not (bash_operand or bash_source):
         return route
     print(identity)
     return 0 if route in TERMINAL_DOWNLOAD_ROUTES else route
@@ -1111,8 +1134,9 @@ def client_main(args=None, *, input_enabled=True):
         return select_terminal(args[1], descriptor=True, activation_path=args[2] if len(args) == 3 else None)
     if len(args) == 3 and args[0] == "--run-terminal-native":
         return run_terminal_native(args[1], args[2])
-    if len(args) == 3 and args[0] in {"--match-shell-open", "--match-bash-operand"}:
-        return select_shell(args[1], args[2], bash_operand=args[0] == "--match-bash-operand")
+    if len(args) == 3 and args[0] in {"--match-shell-open", "--match-bash-operand", "--match-bash-source"}:
+        return select_shell(args[1], args[2], bash_operand=args[0] == "--match-bash-operand",
+                            bash_source=args[0] == "--match-bash-source")
     if len(args) >= 4 and args[0] in {"--run-shell-selection", "--run-bash-operand"} and args[3] == "--":
         return run_shell_selection(args[2], args[1], args[4:], bash_operand=args[0] == "--run-bash-operand")
     if len(args) in (2, 3) and args[0] == "--match-desktop-descriptor":

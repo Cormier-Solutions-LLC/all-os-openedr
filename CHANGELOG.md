@@ -2,6 +2,7 @@
 
 ## 0.6.0 preview
 
+- Refuse to source managed Downloads and protected intake files into the caller's shell in the optional Debian Bash package.
 - Contain regular script-file operands passed to the optional Debian Bash shell from enrolled Downloads or protected intake, including non-executable scripts.
 - Keep stdout and stderr separate for contained commands in the optional Debian Bash shell, including pipelines and redirections.
 - Ship an optional, versioned Debian 13 Bash package with corresponding source for offline containment of direct launches from enrolled directories.
