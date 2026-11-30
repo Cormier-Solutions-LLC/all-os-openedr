@@ -51,6 +51,7 @@ DOWNLOAD_TIMEOUT = 15
 INTAKE_NOT_ENROLLED = 3
 ORDINARY_GRAPHICAL_DOWNLOAD = 4
 ORDINARY_DESKTOP_SCRIPT = 5
+DESKTOP_DESCRIPTOR_REFUSED = 6
 PEER = struct.Struct("=iII")
 IO_READY = {"ready_for_io": True}
 IO_OPTIONS = ("interactive", "document", "export", "graphical")
@@ -430,7 +431,7 @@ def desktop_download_route(header, fd):
     return INTAKE_NOT_ENROLLED
 
 
-def match_graphical_intake(path, *, ordinary=False, scripts=False):
+def match_graphical_intake(path, *, ordinary=False, scripts=False, descriptor=False, activation_path=None):
     try:
         launch_group = grp.getgrnam("openedr-launch").gr_gid
     except KeyError:
@@ -452,27 +453,32 @@ def match_graphical_intake(path, *, ordinary=False, scripts=False):
             folder = None
     except (OSError, ValueError, RuntimeError):
         return LAUNCH_FAILED
-    if directory is not None:
+    for selected in (path, activation_path) if activation_path is not None else (path,):
+        refuse = descriptor or Path(selected).suffix.lower() == ".desktop"
+        if directory is not None:
+            try:
+                relative_intake_path(directory, ".", selected)
+            except ValueError:
+                pass
+            else:
+                return DESKTOP_DESCRIPTOR_REFUSED if refuse else 0
+        if folder is None:
+            continue
         try:
-            relative_intake_path(directory, ".", path)
+            relative = relative_intake_path(folder, ".", selected)
         except ValueError:
-            pass
-        else:
-            return 0
-    if folder is None:
-        return INTAKE_NOT_ENROLLED
-    try:
-        relative = relative_intake_path(folder, ".", path)
-    except ValueError:
-        return INTAKE_NOT_ENROLLED
-    try:
-        with open_graphical_download(folder, relative) as stream:
-            route = desktop_download_route(stream.read(32), stream.fileno())
-            if route == ORDINARY_DESKTOP_SCRIPT and not scripts:
-                return INTAKE_NOT_ENROLLED
-            return route
-    except (OSError, ValueError, RuntimeError):
-        return LAUNCH_FAILED
+            continue
+        if refuse:
+            return DESKTOP_DESCRIPTOR_REFUSED
+        try:
+            with open_graphical_download(folder, relative) as stream:
+                route = desktop_download_route(stream.read(32), stream.fileno())
+                if route == ORDINARY_DESKTOP_SCRIPT and not scripts:
+                    return INTAKE_NOT_ENROLLED
+                return route
+        except (OSError, ValueError, RuntimeError):
+            return LAUNCH_FAILED
+    return INTAKE_NOT_ENROLLED
 
 
 def read_graphical_download(path, *, route=ORDINARY_GRAPHICAL_DOWNLOAD):
@@ -744,6 +750,9 @@ def client_main(args=None, *, input_enabled=True):
         return match_graphical_intake(args[1], ordinary=True)
     if len(args) == 2 and args[0] == "--match-desktop-open":
         return match_graphical_intake(args[1], ordinary=True, scripts=True)
+    if len(args) in (2, 3) and args[0] == "--match-desktop-descriptor":
+        activation_path = args[2] if len(args) == 3 else None
+        return match_graphical_intake(args[1], ordinary=True, descriptor=True, activation_path=activation_path)
     if args == ["--query-graphical-intake"]:
         try:
             directory = query_graphical_intake()

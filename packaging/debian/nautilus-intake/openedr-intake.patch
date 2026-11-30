@@ -13,7 +13,7 @@ License: LGPL-2.0-or-later
  #include <glib.h>
  #include <glib/gi18n.h>
  #include <glib/gstdio.h>
-@@ -50,10 +52,19 @@
+@@ -50,10 +52,20 @@
      ACTIVATION_ACTION_DO_NOTHING,
  } ActivationAction;
 
@@ -29,11 +29,12 @@ License: LGPL-2.0-or-later
  {
      NautilusFile *file;
      char *uri;
++    char *openedr_selection_uri;
 +    OpenedrLaunchMode openedr_mode;
  } LaunchLocation;
 
  typedef struct
-@@ -64,11 +75,13 @@
+@@ -64,11 +76,13 @@
 
  typedef struct
  {
@@ -47,7 +48,15 @@ License: LGPL-2.0-or-later
      GList *mountables;
      GList *start_mountables;
      GList *not_mounted;
-@@ -433,7 +446,7 @@
+@@ -401,6 +415,7 @@
+ {
+     nautilus_file_unref (location->file);
+     g_free (location->uri);
++    g_free (location->openedr_selection_uri);
+     g_free (location);
+ }
+
+@@ -433,9 +448,10 @@
  launch_location_from_file (NautilusFile *file)
  {
      LaunchLocation *location;
@@ -55,8 +64,11 @@ License: LGPL-2.0-or-later
 +    location = g_new0 (LaunchLocation, 1);
      location->file = nautilus_file_ref (file);
      location->uri = nautilus_file_get_uri (file);
++    location->openedr_selection_uri = g_strdup (location->uri);
 
-@@ -987,8 +1000,13 @@
+     return location;
+ }
+@@ -987,8 +1003,13 @@
  }
 
  static void
@@ -72,7 +84,7 @@ License: LGPL-2.0-or-later
      if (parameters->timed_wait_active)
      {
          eel_timed_wait_stop (cancel_activate_callback, parameters);
-@@ -1032,7 +1050,7 @@
+@@ -1032,7 +1053,7 @@
      {
          nautilus_file_list_cancel_call_when_ready (parameters->files_handle);
          parameters->files_handle = NULL;
@@ -81,7 +93,7 @@ License: LGPL-2.0-or-later
      }
  }
 
-@@ -1099,7 +1117,7 @@
+@@ -1099,7 +1120,7 @@
      }
      else
      {
@@ -90,7 +102,7 @@ License: LGPL-2.0-or-later
      }
  }
 
-@@ -1557,7 +1575,115 @@
+@@ -1557,7 +1578,115 @@
      }
      else
      {
@@ -207,7 +219,7 @@ License: LGPL-2.0-or-later
      }
  }
 
-@@ -1588,6 +1714,12 @@
+@@ -1588,6 +1717,12 @@
              continue;
          }
 
@@ -220,7 +232,7 @@ License: LGPL-2.0-or-later
          action = get_activation_action (file);
 
          switch (action)
-@@ -1690,6 +1822,15 @@
+@@ -1690,6 +1825,15 @@
      {
          old_working_dir = g_get_current_dir ();
          g_chdir (parameters->activation_directory);
@@ -236,7 +248,7 @@ License: LGPL-2.0-or-later
      }
 
      display = gtk_widget_get_display (GTK_WIDGET (parameters->parent_window));
-@@ -1823,7 +1964,7 @@
+@@ -1823,7 +1967,7 @@
          }
      }
 
@@ -245,7 +257,7 @@ License: LGPL-2.0-or-later
  }
 
  static void
-@@ -1904,7 +2045,7 @@
+@@ -1904,7 +2048,7 @@
 
      if (parameters->locations == NULL)
      {
@@ -254,7 +266,7 @@ License: LGPL-2.0-or-later
          return;
      }
 
-@@ -1927,6 +2068,126 @@
+@@ -1927,6 +2071,145 @@
      nautilus_file_list_free (files);
  }
 
@@ -330,6 +342,13 @@ License: LGPL-2.0-or-later
 +    {
 +        item->openedr_mode = OPENEDR_SCRIPT;
 +    }
++    else if (g_error_matches (error, G_SPAWN_EXIT_ERROR, 6))
++    {
++        show_openedr_intake_error (parameters->parent_window,
++                                   _("Open the application file directly. OpenEDR blocks desktop launchers and indirect links in managed folders."));
++        activation_parameters_unref (parameters);
++        return;
++    }
 +    else if (!g_error_matches (error, G_SPAWN_EXIT_ERROR, 3))
 +    {
 +        /* Only a definite non-match may proceed to normal activation. */
@@ -348,23 +367,35 @@ License: LGPL-2.0-or-later
 +    for (; parameters->openedr_check != NULL; parameters->openedr_check = parameters->openedr_check->next)
 +    {
 +        LaunchLocation *item = parameters->openedr_check->data;
-+        if (nautilus_file_get_file_type (item->file) != G_FILE_TYPE_REGULAR ||
-+            nautilus_file_is_symbolic_link (item->file))
-+        {
-+            continue;
-+        }
-+
 +        g_autoptr (GFile) location = g_file_new_for_uri (item->uri);
-+        g_autofree char *path = g_file_get_path (location);
-+        if (!g_file_is_native (location) || path == NULL)
++        g_autoptr (GFile) selection = g_file_new_for_uri (item->openedr_selection_uri);
++        gboolean redirected = !g_file_equal (location, selection);
++        gboolean descriptor = redirected || nautilus_file_is_symbolic_link (item->file) ||
++                              nautilus_file_is_mime_type (item->file, "application/x-desktop");
++        if (!descriptor && nautilus_file_get_file_type (item->file) != G_FILE_TYPE_REGULAR)
 +        {
 +            continue;
 +        }
 +
++        g_autofree char *path = g_file_is_native (location) ? g_file_get_path (location) : NULL;
++        g_autofree char *selected_path = g_file_is_native (selection) ? g_file_get_path (selection) : NULL;
++        if (selected_path == NULL && path == NULL)
++        {
++            continue;
++        }
++
++        const char *arguments[] = {
++            "/usr/bin/all-os-openedr-run",
++            descriptor ? "--match-desktop-descriptor" : "--match-desktop-open",
++            selected_path != NULL ? selected_path : path,
++            redirected && selected_path != NULL ? path : NULL,
++            NULL,
++        };
 +        g_autoptr (GError) error = NULL;
 +        g_autoptr (GSubprocess) check =
-+            g_subprocess_new (G_SUBPROCESS_FLAGS_STDOUT_SILENCE | G_SUBPROCESS_FLAGS_STDERR_SILENCE,
-+                              &error, "/usr/bin/all-os-openedr-run", "--match-desktop-open", path, NULL);
++            g_subprocess_newv (arguments,
++                               G_SUBPROCESS_FLAGS_STDOUT_SILENCE | G_SUBPROCESS_FLAGS_STDERR_SILENCE,
++                               &error);
 +        if (check == NULL)
 +        {
 +            show_openedr_intake_error (parameters->parent_window, error->message);
@@ -381,7 +412,7 @@ License: LGPL-2.0-or-later
 
  static void
  activate_callback (GList    *files,
-@@ -1973,6 +2234,11 @@
+@@ -1973,6 +2256,11 @@
      {
          activation_mount_not_mounted (parameters);
      }
@@ -393,7 +424,7 @@ License: LGPL-2.0-or-later
      else
      {
          activate_files (parameters);
-@@ -2026,7 +2292,7 @@
+@@ -2026,7 +2314,7 @@
 
      if (parameters->locations == NULL)
      {
@@ -402,7 +433,7 @@ License: LGPL-2.0-or-later
          return;
      }
 
-@@ -2081,7 +2347,7 @@
+@@ -2081,7 +2369,7 @@
 
      if (parameters->locations == NULL)
      {
@@ -411,7 +442,7 @@ License: LGPL-2.0-or-later
          return;
      }
 
-@@ -2153,7 +2419,7 @@
+@@ -2153,7 +2441,7 @@
 
          if (error->code == G_IO_ERROR_CANCELLED)
          {
@@ -420,7 +451,7 @@ License: LGPL-2.0-or-later
              return;
          }
      }
-@@ -2244,7 +2510,7 @@
+@@ -2244,7 +2532,7 @@
 
          if (error->code == G_IO_ERROR_CANCELLED)
          {
@@ -429,7 +460,7 @@ License: LGPL-2.0-or-later
              return;
          }
      }
-@@ -2312,6 +2578,7 @@
+@@ -2312,6 +2600,7 @@
      nautilus_file_list_debug (files);
 
      parameters = g_new0 (ActivateParameters, 1);
