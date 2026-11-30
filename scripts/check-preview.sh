@@ -799,10 +799,13 @@ packet.stamp += 121_000_000_000
 resumed, = protocol_feed(2 + len(last_segment), b"GET /after-idle HTTP/1.1\r\n\r\n")
 assert resumed["openedr_request_path"] == "/after-idle"
 assert resumed["openedr_network_socket_id"] == observed["openedr_network_socket_id"]
-assert list(protocol.receive_packet(CLOSED_SOCKET.pack(packet.cookie, packet.actor.connected))) == []
+closed = CLOSED_SOCKET.pack(packet.cookie, packet.actor.connected)
+assert list(protocol.receive_packet(closed)) == []
 assert not protocol.flows
 packet.actor.connected += 1
 assert protocol_feed(40, flags=SYN) == []
+assert list(protocol.receive_packet(closed)) == []
+assert (packet.cookie, packet.actor.connected) in protocol.flows
 discontinuity, = protocol_feed(44, b"GET /later HTTP/1.1\r\n\r\n")
 assert discontinuity["openedr_gap_reason"] == "application_stream_discontinuity"
 protocol_feed_xml = ElementTree.parse(integration / "protocol-localfile.xml")

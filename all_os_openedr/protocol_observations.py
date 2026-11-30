@@ -22,7 +22,7 @@ OUTPUT = Path("/var/log/all-os-openedr-protocol/events.jsonl")
 CAPTURE_LIMIT = 4096
 FLOW_LIMIT = 1024
 ACCOUNT_FLOW_LIMIT = 128
-SYN, FIN, RST = 1, 2, 4
+SYN = 1
 MASK = 0xffffffff
 
 
@@ -52,7 +52,7 @@ class Packet(c.Structure):
             header.cookie == 0 or header.stamp == 0 or header.ip_version not in {4, 6}
             or not 0 < header.actor.connected <= header.stamp
             or header.peer_port not in {21, 80} or header.local_port == 0
-            or header.incoming not in {0, 1} or header.flags & ~(SYN | FIN | RST)
+            or header.incoming not in {0, 1} or header.flags & ~SYN
             or header.captured != len(data) or header.length < len(data)
         ):
             raise ValueError("Invalid application packet record fields")
@@ -105,7 +105,6 @@ class Flow:
         self.parser = HTTPRequests() if packet.peer_port == 80 else FTPRequests()
         self.streams = (Stream(), Stream())
         self.emitted = 0
-        self.finished = [False, False]
 
 
 class ProtocolTrace(NetworkTrace):
@@ -157,10 +156,6 @@ class ProtocolTrace(NetworkTrace):
         except ValueError:
             self.flows.pop(socket_key, None)
             yield self.gap("stream_discontinuity")
-        if packet.flags & FIN:
-            flow.finished[packet.incoming] = True
-        if packet.flags & RST or all(flow.finished):
-            self.flows.pop(socket_key, None)
 
 
 def libbpf():

@@ -287,7 +287,8 @@ static __always_inline int observe_packet(struct __sk_buff *skb, int incoming)
     if (peer_port != FTP_PORT && peer_port != HTTP_PORT)
         return 1;
     offset += tcp.doff * 4;
-    if (skb->len < offset || (skb->len == offset && !tcp.syn && !tcp.fin && !tcp.rst))
+    /* Packet hooks observe traffic before TCP validates close transitions. */
+    if (skb->len < offset || (skb->len == offset && !tcp.syn))
         return 1;
     __u64 cookie = bpf_get_socket_cookie(skb);
     struct actor *actor = bpf_map_lookup_elem(&actors, &cookie);
@@ -319,7 +320,7 @@ static __always_inline int observe_packet(struct __sk_buff *skb, int incoming)
     packet->peer_port = peer_port;
     packet->ip_version = version;
     packet->incoming = incoming;
-    packet->flags = tcp.syn | (tcp.fin << 1) | (tcp.rst << 2);
+    packet->flags = tcp.syn;
     __builtin_memcpy(packet->local, incoming ? destination : source, 16);
     __builtin_memcpy(packet->peer, incoming ? source : destination, 16);
     __u32 capture = packet->length;
