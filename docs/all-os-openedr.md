@@ -611,7 +611,9 @@ sh packaging/debian/bash-containment/build-local.sh ./bash_5.2.37-2.dsc ./bash-b
 ./bash-build/all-os-openedr-bash --noprofile --norc
 ```
 
-In that shell, run a supported executable owned by the enrolled account with its owner execute bit set. A direct launch from either managed location checks the file identity before sending the exact program to the broker. The broker receives up to 16 literal arguments of up to 256 UTF-8 bytes each and connects standard input to the contained process. The client's stdout carries bounded plain text combining the contained program's stdout and stderr. The shell returns the contained program's exit status. Native system commands use the regular Bash execution path. Keep the booted IMA policy active for direct launches from other shells and programs. Explicit interpreter invocations such as `bash script.sh` are outside the direct launch hook.
+In that shell, run a supported executable owned by the enrolled account with its owner execute bit set. A direct launch from either managed location checks the file identity before sending the exact program to the broker. The broker receives up to 16 literal arguments of up to 256 UTF-8 bytes each and connects standard input to the contained process. The client's stdout carries bounded plain text combining the contained program's stdout and stderr. The shell returns the contained program's exit status.
+
+Native system binaries and scripts with a shebang keep Bash's normal launch path. For a user-owned executable outside the managed folders, the enrolled account launches the checked descriptor under the kernel policy. A native script on this path can see a `/dev/fd/` script name. Unprivileged users running the opt-in shell need a valid executable format or shebang. Keep the booted IMA policy active for direct launches from other shells and programs. Explicit interpreter invocations such as `bash script.sh` are outside the direct launch hook.
 
 #### Configure a protected Downloads directory manually
 

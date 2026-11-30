@@ -603,12 +603,17 @@ def select_terminal(path, *, descriptor=False, activation_path=None):
     return INTAKE_NOT_ENROLLED if route == TERMINAL_UNENROLLED else route
 
 
-def select_shell(path):
+def select_shell(path, descriptor):
     route, identity = identify_terminal_selection(path, shell=True)
-    if route in TERMINAL_DOWNLOAD_ROUTES:
-        print(identity)
-        return 0
-    return INTAKE_NOT_ENROLLED if route in TERMINAL_NATIVE_ROUTES else LAUNCH_FAILED
+    try:
+        if identity is None or file_identity(os.fstat(int(descriptor))) != identity:
+            return LAUNCH_FAILED
+    except (OSError, ValueError, OverflowError):
+        return LAUNCH_FAILED
+    if route == TERMINAL_UNENROLLED:
+        return route
+    print(identity)
+    return 0 if route in TERMINAL_DOWNLOAD_ROUTES else route
 
 
 def run_shell_selection(path, identity, arguments):
@@ -928,8 +933,8 @@ def client_main(args=None, *, input_enabled=True):
         return select_terminal(args[1], descriptor=True, activation_path=args[2] if len(args) == 3 else None)
     if len(args) == 3 and args[0] == "--run-terminal-native":
         return run_terminal_native(args[1], args[2])
-    if len(args) == 2 and args[0] == "--match-shell-open":
-        return select_shell(args[1])
+    if len(args) == 3 and args[0] == "--match-shell-open":
+        return select_shell(args[1], args[2])
     if len(args) >= 4 and args[0] == "--run-shell-selection" and args[3] == "--":
         return run_shell_selection(args[2], args[1], args[4:])
     if len(args) in (2, 3) and args[0] == "--match-desktop-descriptor":

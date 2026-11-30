@@ -1342,14 +1342,15 @@ with TemporaryDirectory() as temporary:
         assert read_graphical_download(str(script), route=ORDINARY_DESKTOP_SCRIPT) == script.read_bytes()
         assert read_graphical_download(str(script), route=ORDINARY_DESKTOP_SCRIPT,
                                        identity=file_identity(script.stat())) == script.read_bytes()
-        with patch("all_os_openedr.launch_broker.identify_terminal_selection",
+        with script.open("rb") as selected, patch("all_os_openedr.launch_broker.identify_terminal_selection",
                    return_value=(ORDINARY_DESKTOP_SCRIPT, file_identity(script.stat()))), \
                 patch("all_os_openedr.launch_broker.socket.socket") as client_socket, \
                 patch("all_os_openedr.launch_broker.send_message") as send, \
                 patch("all_os_openedr.launch_broker.receive_message", return_value={
                     "decision": "blocked", "reason": "catalog_denied", "event_id": "a" * 32, "exit_code": 126,
                 }), redirect_stdout(StringIO()) as shell_selection, redirect_stderr(StringIO()):
-            assert client_main(["--match-shell-open", str(script)]) == 0
+            assert client_main(["--match-shell-open", str(script), str(selected.fileno())]) == 0
+            assert client_main(["--match-shell-open", str(script), "-1"]) == LAUNCH_FAILED
             identity = shell_selection.getvalue().strip()
             assert identity == file_identity(script.stat())
             assert client_main(["--run-shell-selection", identity, str(script), "--", "--quiet", "", "[a b]"]) == 126
