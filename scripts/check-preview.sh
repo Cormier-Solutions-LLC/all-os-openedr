@@ -2396,6 +2396,8 @@ sed "s|/usr/lib/all-os-openedr|$work/package/usr/lib/all-os-openedr|g" \
     "$work/package/usr/bin/all-os-openedr-enroll-intake" | sh -s -- download-files --help >/dev/null
 sed "s|/usr/lib/all-os-openedr|$work/package/usr/lib/all-os-openedr|g" \
     "$work/package/usr/bin/all-os-openedr-enroll-intake" | sh -s -- use-signed-catalog --help >/dev/null
+sed "s|/usr/lib/all-os-openedr|$work/package/usr/lib/all-os-openedr|g" \
+    "$work/package/usr/bin/all-os-openedr-enroll-intake" | sh -s -- workspace-apparmor-profile --help >/dev/null
 python3 - <<'PY'
 import os
 import stat
@@ -2406,6 +2408,21 @@ from types import SimpleNamespace
 from unittest.mock import call, patch
 
 from all_os_openedr import enroll_intake as enrollment
+
+profile = enrollment.render_workspace_interpreters(("/home/alex/Project ws", "/home/alex/Apps", "/home/alex/Apps"))
+assert profile.splitlines().count('  deny "/home/alex/Apps/**" r,') == 1
+assert '  deny "/home/alex/Project ws/**" r,' in profile.splitlines()
+assert "/{usr/,}bin/{bash,dash,python3.13} flags=(enforce)" in profile
+assert "  /** pux," in profile.splitlines()
+assert "  priority=10 /usr/bin/all-os-openedr-run Px -> all-os-openedr-workspace-client," in profile.splitlines()
+assert "/usr/lib/all-os-openedr/all-os-openedr-launch-broker flags=(enforce,attach_disconnected)" in profile
+for path in ('/home/alex/{scope}', '/home/alex/bad"name', '/home/alex/\nname', '/home/alex/*'):
+    try:
+        enrollment.render_workspace_interpreters((path,))
+    except ValueError:
+        pass
+    else:
+        raise AssertionError("Accepted an AppArmor expression in a workspace path")
 
 with tempfile.TemporaryDirectory() as work, patch.object(enrollment, "trusted_file"):
     target = Path(work) / "intake"

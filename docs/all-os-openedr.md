@@ -637,7 +637,49 @@ sudo all-os-openedr-enroll-intake workspace alex /home/alex/Applications/unpacke
 
 Open a regular ELF or executable shebang script in Nautilus, or run it from the enrolled shell. The broker checks the enrolled account, the directory and file descriptors, and the selected file identity before sealing the bytes and applying the local verdict. Ordinary documents keep their registered handlers. Symlinks, indirect desktop launchers, and nested mounts are refused in these directories. Add `--allow-python` when enabling the account's isolated Python runtime.
 
-Run the same workspace command with `--remove` to remove that directory from routing. The directory contents, other grants, and native IMA protection stay in place. Stock interpreters can still read scripts from ordinary workspaces. Use the read-protected intake where that access must be denied. [Debian path resolution](https://manpages.debian.org/trixie/manpages-dev/openat2.2.en.html)
+Run the same workspace command with `--remove` to remove that directory from routing. The directory contents, other grants, and native IMA protection stay in place. Use the stock interpreter policy below to deny script reads by Debian's Bash, Dash, and Python in those workspaces. The read-protected intake applies kernel read protection to ordinary users. [Debian path resolution](https://manpages.debian.org/trixie/manpages-dev/openat2.2.en.html)
+
+#### Deny stock interpreter reads in enrolled workspaces
+
+On Debian 13 amd64 with AppArmor enabled, render a profile from the active workspace enrollment. Check for site profiles that already attach to Debian Bash, Dash, or Python 3.13 before installing it. The profile denies these interpreters all file reads under enrolled paths, including data or configuration opened by a script running from another directory. Other document readers retain their existing access. Run scripts in those folders through All OS OpenEDR Bash or Nautilus to use the local catalog and containment. AppArmor suppresses routine read denial messages to bound log traffic. Broker verdicts remain in the local event log.
+
+```sh
+(
+    set -eu
+    profile=$(mktemp)
+    staged=
+    trap 'if [ -n "$staged" ]; then sudo rm -- "$staged"; fi; rm -- "$profile"' EXIT
+    installed=/etc/apparmor.d/all-os-openedr-workspace
+    profiles=/sys/kernel/security/apparmor/profiles
+    test ! -e "$installed"
+    sudo test -r "$profiles"
+    if sudo grep -q '^all-os-openedr-workspace-' "$profiles"; then
+        printf '%s\n' 'Unload the existing workspace profiles before installing.' >&2
+        exit 1
+    fi
+    sudo all-os-openedr-enroll-intake workspace-apparmor-profile > "$profile"
+    staged=$(sudo mktemp /etc/.all-os-openedr-workspace.XXXXXXXX)
+    sudo install -o root -g root -m 0644 "$profile" "$staged"
+    sudo apparmor_parser -Q -K "$staged"
+    active='^all-os-openedr-workspace-(stock|client|desktop|broker) \(enforce\)$'
+    if ! { sudo apparmor_parser -a -K "$staged" &&
+           test "$(sudo grep -Ec "$active" "$profiles")" -eq 4 &&
+           sudo ln -T -- "$staged" "$installed"; }; then
+        sudo apparmor_parser -R -K "$staged"
+        exit 1
+    fi
+    sudo cmp "$profile" "$installed"
+)
+```
+
+After loading, start new interpreter processes and check the denials with harmless files. When workspace enrollment changes, use the rollback commands, then render and install the profile again. The profile covers new processes started from the named stock binaries when they open files in the selected paths. Different binaries, existing unconfined processes, command strings, and input read from elsewhere fall outside this policy. [Debian AppArmor policy syntax](https://manpages.debian.org/trixie/apparmor/apparmor.d.5.en.html) · [Debian profile loader](https://manpages.debian.org/trixie/apparmor/apparmor_parser.8.en.html)
+
+```sh
+installed=/etc/apparmor.d/all-os-openedr-workspace
+sudo apparmor_parser -R -K "$installed" && sudo rm -- "$installed"
+```
+
+Verify that `sudo aa-status` no longer lists profiles named `all-os-openedr-workspace-*` before removing the workspace enrollment.
 
 #### Contain direct Bash launches
 
