@@ -43,6 +43,7 @@ SOCKETS = ("all-os-openedr-launch.socket", "all-os-openedr-intake.socket")
 SYSTEMCTL = "/usr/bin/systemctl"
 SSHD = Path("/usr/sbin/sshd")
 SSHD_CONFIG = Path("/etc/ssh/sshd_config")
+SSH_LOGIN_GROUP = "openedr-ssh-login"
 
 
 def run(*args, capture=False):
@@ -710,9 +711,14 @@ def ssh_login_policy(account, connection, config):
     if account.pw_shell not in MANAGED_BASH_PATHS:
         raise ValueError("Assign the account's OpenEDR login shell before preparing its SSH policy")
     if not re.fullmatch(r"[A-Za-z0-9_][A-Za-z0-9_.-]*", username):
-        raise ValueError("The account name cannot be used as a literal OpenSSH match pattern")
+        raise ValueError("The account name cannot be used as an OpenSSH connection user")
+    group = local_record("group", SSH_LOGIN_GROUP)
+    group_id = int(group[2]) if group is not None else 0
+    if (not group_id or grp.getgrnam(SSH_LOGIN_GROUP).gr_gid != group_id
+            or group_id not in os.getgrouplist(username, account.pw_gid)):
+        raise ValueError(f"Add the assigned local account to the dedicated {SSH_LOGIN_GROUP} group")
     if connection is None:
-        print(f"Match User {username}\n    PermitUserRC no")
+        print(f"Match Group {SSH_LOGIN_GROUP}\n    PermitUserRC no")
         return
 
     fields = {}

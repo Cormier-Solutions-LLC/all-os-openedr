@@ -2588,26 +2588,36 @@ from unittest.mock import call, patch
 
 from all_os_openedr import enroll_intake as enrollment
 
-ssh_account = SimpleNamespace(pw_name="alex-1", pw_shell="/bin/all-os-openedr-bash")
+ssh_account = SimpleNamespace(pw_name="alex-1", pw_shell="/bin/all-os-openedr-bash", pw_gid=1000)
 connection = "host=localhost,addr=127.0.0.1,laddr=127.0.0.1,lport=22"
-with patch("builtins.print") as output:
+group = enrollment.SSH_LOGIN_GROUP
+with patch.object(enrollment, "local_record", return_value=[group, "x", "400", "alex-1"]), \
+        patch.object(enrollment.grp, "getgrnam", return_value=SimpleNamespace(gr_gid=400)), \
+        patch.object(enrollment.os, "getgrouplist", return_value=[1000, 400]), patch("builtins.print") as output:
     enrollment.ssh_login_policy(ssh_account, None, enrollment.SSHD_CONFIG)
-    output.assert_called_once_with("Match User alex-1\n    PermitUserRC no")
-with patch.object(enrollment, "trusted_file"), patch.object(enrollment, "run", return_value="permituserrc no\n") as sshd:
-    enrollment.ssh_login_policy(ssh_account, connection, enrollment.SSHD_CONFIG)
-    sshd.assert_called_once_with(enrollment.SSHD, "-T", "-f", enrollment.SSHD_CONFIG, "-C",
-                                 f"user=alex-1,{connection}", capture=True)
-with patch.object(enrollment, "trusted_file"), patch.object(enrollment, "run", return_value="permituserrc yes\n"):
-    for account, spec in ((ssh_account, connection), (ssh_account, f"user=root,{connection}"),
-                          (ssh_account, "addr=127.0.0.1"),
-                          (SimpleNamespace(pw_name="alex*", pw_shell=ssh_account.pw_shell), None),
-                          (SimpleNamespace(pw_name="alex-1", pw_shell="/bin/bash"), None)):
+    output.assert_called_once_with(f"Match Group {group}\n    PermitUserRC no")
+    with patch.object(enrollment, "trusted_file"), patch.object(enrollment, "run", return_value="permituserrc no\n") as sshd:
+        enrollment.ssh_login_policy(ssh_account, connection, enrollment.SSHD_CONFIG)
+        sshd.assert_called_once_with(enrollment.SSHD, "-T", "-f", enrollment.SSHD_CONFIG, "-C",
+                                     f"user=alex-1,{connection}", capture=True)
+        sshd.return_value = "permituserrc yes\n"
+        for account, spec in ((ssh_account, connection), (ssh_account, f"user=root,{connection}"),
+                              (ssh_account, "addr=127.0.0.1"),
+                              (SimpleNamespace(pw_name="alex*", pw_shell=ssh_account.pw_shell), None),
+                              (SimpleNamespace(pw_name="alex-1", pw_shell="/bin/bash"), None)):
+            try:
+                enrollment.ssh_login_policy(account, spec, enrollment.SSHD_CONFIG)
+            except ValueError:
+                pass
+            else:
+                raise AssertionError("Accepted an unsafe target or ineffective OpenSSH policy")
+    with patch.object(enrollment.os, "getgrouplist", return_value=[1000]):
         try:
-            enrollment.ssh_login_policy(account, spec, enrollment.SSHD_CONFIG)
+            enrollment.ssh_login_policy(ssh_account, None, enrollment.SSHD_CONFIG)
         except ValueError:
             pass
         else:
-            raise AssertionError("Accepted an unsafe target or ineffective OpenSSH policy")
+            raise AssertionError("Accepted an account outside the managed SSH group")
 
 with tempfile.TemporaryDirectory() as directory:
     backup = Path(directory) / "1000.json"
