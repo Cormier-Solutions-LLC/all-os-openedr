@@ -419,7 +419,11 @@ def contain_snapshot(snapshot, options, event, report, *, delegated, streams=Non
     script = None
     if event["openedr_executable_format"] == "script":
         if platform.machine() == "x86_64":
-            script = ("bash", ()) if getattr(options, "bash_operand", False) else script_runtime(snapshot)
+            operand = getattr(options, "script_operand", None)
+            if operand is None:
+                script = script_runtime(snapshot)
+            else:
+                script = (operand, ())
         if script is None:
             report(event, "blocked", "unsupported_interpreter")
             return LAUNCH_FAILED
@@ -470,7 +474,7 @@ def launch_download(snapshot, options, event, *, reporter, streams=None, documen
     for field in ("openedr_executable_path", "openedr_executable_device", "openedr_executable_inode"):
         evidence.pop(field, None)
     event.update(evidence)
-    if getattr(options, "bash_operand", False):
+    if getattr(options, "script_operand", None):
         if evidence.get("openedr_executable_format") == "elf" or b"\0" in os.pread(fd, 80, 0):
             reporter(event, "blocked", "unsupported_program")
             return LAUNCH_FAILED

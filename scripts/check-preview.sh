@@ -1383,6 +1383,12 @@ with TemporaryDirectory() as temporary:
             send.assert_called_once_with(client_socket.return_value.__enter__.return_value,
                                          {"download": True, "interactive": True, "split_output": True,
                                           "bash_operand": True, "terminal_selection": identity, "arguments": ["arg"]})
+            send.reset_mock()
+            assert client_main(["--match-python-operand", str(document), str(selected.fileno())]) == 0
+            assert client_main(["--run-python-operand", identity, str(document), "--", "arg"]) == 126
+            send.assert_called_once_with(client_socket.return_value.__enter__.return_value,
+                                         {"download": True, "interactive": True, "split_output": True,
+                                          "python_operand": True, "terminal_selection": identity, "arguments": ["arg"]})
         for mode in ("source", "startup"):
             check = f"--match-bash-{mode}"
             with document.open("rb") as selected, outside.open("rb") as native, \
@@ -1668,6 +1674,9 @@ for request in ({"download": "path"}, {"download": True, "application": "fixture
                 {"download": True, "interactive": True, "bash_operand": True},
                 {"download": True, "interactive": True, "split_output": True, "bash_operand": "bash"},
                 {"download": True, "interactive": True, "split_output": True, "bash_operand": True},
+                {"download": True, "interactive": True, "split_output": True, "python_operand": True},
+                {"download": True, "interactive": True, "split_output": True, "python_operand": True,
+                 "bash_operand": True, "terminal_selection": "a" * 64},
                 {"download": True, "interactive": True, "split_output": True, "terminal_selection": "a" * 64},
                 {"application": "fixture", "graphical": False}, {"application": "fixture", "graphical": "bad:1"},
                 {"download": True, "export": "host-file"}, {"download": True, "path": "/host/file"},
@@ -2000,8 +2009,9 @@ bash_selector_version=$(sh packaging/debian/bash-containment/build-local.sh --se
 bash_operand_version=$(sh packaging/debian/bash-containment/build-local.sh --operand-version)
 bash_source_policy_version=$(sh packaging/debian/bash-containment/build-local.sh --source-policy-version)
 bash_startup_policy_version=$(sh packaging/debian/bash-containment/build-local.sh --startup-policy-version)
+bash_python_operand_version=$(sh packaging/debian/bash-containment/build-local.sh --python-operand-version)
 test "$(dpkg-deb --field "$package" Provides)" = \
-    "all-os-openedr-graphical-intake-selector (= $selector_version), all-os-openedr-shell-selector (= $bash_selector_version), all-os-openedr-shell-operands (= $bash_operand_version), all-os-openedr-shell-source-policy (= $bash_source_policy_version), all-os-openedr-shell-startup-policy (= $bash_startup_policy_version)"
+    "all-os-openedr-graphical-intake-selector (= $selector_version), all-os-openedr-shell-selector (= $bash_selector_version), all-os-openedr-shell-operands (= $bash_operand_version), all-os-openedr-shell-source-policy (= $bash_source_policy_version), all-os-openedr-shell-startup-policy (= $bash_startup_policy_version), all-os-openedr-shell-python-operand (= $bash_python_operand_version)"
 previous=
 for version in 0.1.0-nightly.20260101.gffffffffffff 0.1.0-nightly.20260101.r.9.gffffffffffff \
     0.1.0-nightly.20260101.r.10.g000000000000 0.1.0; do
@@ -2055,7 +2065,7 @@ from all_os_openedr import desktop_script
 from all_os_openedr.containment import IMMUTABLE_SEALS
 from all_os_openedr.download_intake import file_identity
 from all_os_openedr.launch_broker import (
-    OUTPUT_LIMIT, OutputPipeClosed, exchange_pipes, forward_input, open_graphical_download, receive_bash_operand,
+    OUTPUT_LIMIT, OutputPipeClosed, exchange_pipes, forward_input, open_graphical_download, receive_script_operand,
     receive_pipes, send_descriptors,
 )
 
@@ -2072,7 +2082,7 @@ with TemporaryDirectory() as directory:
         sender, receiver = socket.socketpair()
         with sender, receiver:
             send_descriptors(sender, b"B", folder_fd, operand.fileno())
-            with receive_bash_operand(receiver, folder=directory, uid=os.getuid(), identity=identity) as snapshot:
+            with receive_script_operand(receiver, folder=directory, uid=os.getuid(), identity=identity) as snapshot:
                 assert snapshot.read() == b"exit 0\n"
                 assert fcntl.fcntl(snapshot, fcntl.F_GET_SEALS) & IMMUTABLE_SEALS == IMMUTABLE_SEALS
         for folder, expected in ((directory, "0" * 64), (f"{directory}/elsewhere", identity)):
@@ -2080,7 +2090,7 @@ with TemporaryDirectory() as directory:
             with sender, receiver:
                 send_descriptors(sender, b"B", folder_fd, operand.fileno())
                 try:
-                    with receive_bash_operand(receiver, folder=folder, uid=os.getuid(), identity=expected):
+                    with receive_script_operand(receiver, folder=folder, uid=os.getuid(), identity=expected):
                         raise AssertionError("Accepted an out-of-scope Bash operand")
                 except ValueError:
                     pass
@@ -2088,7 +2098,7 @@ with TemporaryDirectory() as directory:
         with sender, receiver, patch("all_os_openedr.launch_broker.fd_field", side_effect=("3", "4")):
             send_descriptors(sender, b"B", folder_fd, operand.fileno())
             try:
-                with receive_bash_operand(receiver, folder=directory, uid=os.getuid(), identity=identity):
+                with receive_script_operand(receiver, folder=directory, uid=os.getuid(), identity=identity):
                     raise AssertionError("Accepted a Bash operand from a different mount")
             except ValueError as error:
                 assert "mount" in str(error)

@@ -10,7 +10,7 @@
 +#include <sys/wait.h>
 
  #if !defined (errno)
-@@ -5948,4 +5953,242 @@
+@@ -5948,4 +5953,328 @@
  /* Call execve (), handling interpreting shell scripts, and handling
     exec failures. */
 +static char *const openedr_environment[] = {"PATH=/usr/bin:/bin", "LANG=C.UTF-8", (char *) 0};
@@ -122,12 +122,91 @@
 +  return EX_NOEXEC;
 +}
 +
++/* Select the explicit file interface of Debian's CPython 3.13. */
++static int
++openedr_python_filename (char **args, int *supported)
++{
++  int i;
++  const char *option;
++
++  *supported = 1;
++  for (i = 1; args[i]; i++)
++    {
++      if (args[i][0] != '-')
++        break;
++      if (STREQ (args[i], "--"))
++        {
++          i++;
++          break;
++        }
++      if (STREQ (args[i], "-"))
++        return 0;
++      if (STREQ (args[i], "--check-hash-based-pycs"))
++        {
++          *supported = 0;
++          if (args[++i] == 0)
++            return 0;
++          continue;
++        }
++      if (STREQN (args[i], "--check-hash-based-pycs=", 24))
++        {
++          *supported = 0;
++          continue;
++        }
++      for (option = args[i] + 1; *option; option++)
++        {
++          if (strchr ("cmh?V", *option))
++            return 0;
++          if (*option == 'W' || *option == 'X')
++            {
++              *supported = 0;
++              if (option[1] == '\0' && args[++i] == 0)
++                return 0;
++              break;
++            }
++          if (strchr ("bBdEiIOPqRsStuvx", *option) == 0)
++            return 0;
++          if (*option != 'u')
++            *supported = 0;
++        }
++    }
++  return args[i] && !STREQ (args[i], "-") ? i : 0;
++}
++
++static int
++openedr_python_operand (char **args)
++{
++  char identity[66] = {0};
++  int index, supported, selected, duplicate, route;
++
++  index = openedr_python_filename (args, &supported);
++  if (index == 0)
++    return 0;
++
++  selected = open (args[index], O_PATH | O_CLOEXEC);
++  if (selected >= 0 && selected < 3)
++    {
++      duplicate = fcntl (selected, F_DUPFD_CLOEXEC, 3);
++      close (selected);
++      selected = duplicate;
++    }
++  if (selected < 0)
++    return EX_NOEXEC;
++  route = openedr_selection (args[index], selected, "--match-python-operand", identity);
++  close (selected);
++  if ((route == OPENEDR_NATIVE || route == OPENEDR_UNENROLLED) && identity[0])
++    return 0;
++  if (route != OPENEDR_CONTAINED || supported == 0)
++    return EX_NOEXEC;
++  return openedr_client_launch ("--run-python-operand", args[index], identity, args + index + 1);
++}
++
 +/* Return 0 when Bash should use its normal execution path. */
 +static int
 +openedr_exec (const char *command, char **args, char **env)
 +{
 +  char identity[66];
-+  struct stat metadata;
++  struct stat metadata, python;
 +  int selected, duplicate, route;
 +
 +  if (current_user.uid == 0 || current_user.uid != current_user.euid ||
@@ -141,6 +220,13 @@
 +    {
 +      close (selected);
 +      return EX_NOEXEC;
++    }
++  if (args[1] && S_ISREG (metadata.st_mode) && metadata.st_uid == 0 &&
++      (metadata.st_mode & (S_IWGRP | S_IWOTH)) == 0 && stat ("/usr/bin/python3.13", &python) == 0 &&
++      python.st_dev == metadata.st_dev && python.st_ino == metadata.st_ino)
++    {
++      close (selected);
++      return openedr_python_operand (args);
 +    }
 +  if (!S_ISREG (metadata.st_mode) || metadata.st_uid != current_user.uid || (metadata.st_mode & S_IXUSR) == 0)
 +    {
@@ -253,7 +339,7 @@
 +
  int
  shell_execve (command, args, env)
-@@ -5956,4 +6199,11 @@
+@@ -5956,4 +6285,11 @@
    char sample[HASH_BANG_BUFSIZ];
    int sample_len;
 +
@@ -265,7 +351,7 @@
 +    }
 
    SETOSTYPE (0);		/* Some systems use for USG/POSIX semantics */
-@@ -5962,4 +6212,11 @@
+@@ -5962,4 +6298,11 @@
    CHECK_TERMSIG;
    SETOSTYPE (1);
 +

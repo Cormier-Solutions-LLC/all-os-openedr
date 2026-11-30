@@ -663,15 +663,15 @@ def select_shell(path, descriptor, mode):
     return 0 if route in TERMINAL_DOWNLOAD_ROUTES else route
 
 
-def run_shell_selection(path, identity, arguments, *, bash_operand=False):
-    route, observed = identify_terminal_selection(path, shell=True, bash_operand=bash_operand)
+def run_shell_selection(path, identity, arguments, *, operand_option=None):
+    route, observed = identify_terminal_selection(path, shell=True, bash_operand=operand_option is not None)
     if route not in TERMINAL_DOWNLOAD_ROUTES or observed != identity:
         print("OpenEDR could not verify the selected shell executable", file=sys.stderr)
         return LAUNCH_FAILED
     options = ["--interactive", "--split-output", TERMINAL_DOWNLOAD_ROUTES[route], f"--terminal-selection={identity}",
                f"--download={path}", *(f"--argument={argument}" for argument in arguments)]
-    if bash_operand:
-        options.append("--bash-operand")
+    if operand_option is not None:
+        options.append(operand_option)
     return client_main(options)
 
 
@@ -728,42 +728,45 @@ def read_graphical_download(path, *, route=ORDINARY_GRAPHICAL_DOWNLOAD, identity
         return data
 
 
-def bash_operand_chunks(directory, fd, folder, uid, identity):
+def script_operand_chunks(directory, fd, folder, uid, identity):
     before = os.fstat(fd)
     access = fcntl.fcntl(fd, fcntl.F_GETFL) & (os.O_PATH | os.O_ACCMODE)
     descriptor = f"/proc/self/fd/{fd}"
     directory_descriptor = f"/proc/self/fd/{directory}"
     if (access != os.O_RDONLY or not stat.S_ISREG(before.st_mode) or before.st_uid != uid or before.st_nlink != 1
             or before.st_size > MAX_EXECUTABLE_SIZE or file_identity(before) != identity):
-        raise ValueError("Invalid Bash operand descriptor")
+        raise ValueError("Invalid script operand descriptor")
     # ProtectHome hides the caller's directory from the broker. Check the passed folder and mount directly.
     mount = fd_field(directory, "mnt_id")
     if (not stat.S_ISDIR(os.fstat(directory).st_mode) or os.readlink(directory_descriptor) != folder
             or not mount or fd_field(fd, "mnt_id") != mount):
-        raise ValueError("Invalid Bash operand directory or mount")
+        raise ValueError("Invalid script operand directory or mount")
     path = os.readlink(descriptor)
     if path.endswith(" (deleted)"):
-        raise ValueError("The Bash operand file was deleted")
+        raise ValueError("The script operand file was deleted")
     relative_intake_path(folder, ".", path)
     offset = 0
     while offset < before.st_size:
         chunk = os.pread(fd, min(before.st_size - offset, 65536), offset)
         if not chunk:
-            raise ValueError("The Bash operand changed while being copied")
+            raise ValueError("The script operand changed while being copied")
         yield chunk
         offset += len(chunk)
     if (file_identity(os.fstat(fd)) != identity or os.readlink(descriptor) != path
             or os.readlink(directory_descriptor) != folder):
-        raise ValueError("The Bash operand changed while being copied")
+        raise ValueError("The script operand changed while being copied")
 
 
 @contextmanager
-def receive_bash_operand(connection, *, folder, uid, identity):
+def receive_script_operand(connection, *, folder, uid, identity):
     if folder is None:
         raise ValueError("The account has no managed downloads folder")
     with receive_descriptors(connection, b"B", 2) as (directory, fd), \
-            sealed_snapshot("openedr-bash-operand", bash_operand_chunks(directory, fd, folder, uid, identity)) as snapshot:
+            sealed_snapshot("openedr-script-operand", script_operand_chunks(directory, fd, folder, uid, identity)) as snapshot:
         yield snapshot
+
+
+SCRIPT_OPERANDS = {"bash_operand": "bash", "python_operand": "python3.13"}
 
 
 def service(connection, *, intake_only=False):
@@ -808,24 +811,26 @@ def service(connection, *, intake_only=False):
     identity = request.get("terminal_selection")
     name = request.get("application")
     split_output = request.get("split_output", False)
-    bash_operand = request.get("bash_operand", False)
+    operand_fields = request.keys() & SCRIPT_OPERANDS.keys()
+    operand_field = next(iter(operand_fields), None)
     if intake_only:
         valid = (request.keys() <= {"download", "intake_path", "arguments", "terminal_selection", "split_output",
-                                    "bash_operand", *IO_OPTIONS}
+                                    *SCRIPT_OPERANDS, *IO_OPTIONS}
                  and request.get("download") is True and isinstance(intake_path, str)
                  and ("terminal_selection" not in request or request.get("interactive") is True
                       and isinstance(identity, str) and FILE_IDENTITY.fullmatch(identity)))
     elif download:
-        valid = (request.keys() <= {"download", "arguments", "split_output", "bash_operand", "terminal_selection", *IO_OPTIONS}
-                 and request["download"] is True and ("terminal_selection" not in request or bash_operand is True))
+        valid = (request.keys() <= {"download", "arguments", "split_output", "terminal_selection", *SCRIPT_OPERANDS, *IO_OPTIONS}
+                 and request["download"] is True and ("terminal_selection" not in request or operand_field is not None))
     else:
         valid = (request.keys() <= {"application", *IO_OPTIONS} and isinstance(name, str)
                  and APPLICATION.fullmatch(name))
     if (not valid or not valid_arguments(request.get("arguments", []))
             or any(request.get(key, True) is not True for key in IO_OPTIONS)
             or ("split_output" in request and (split_output is not True or request.get("interactive") is not True))
-            or ("bash_operand" in request and (bash_operand is not True or split_output is not True
-                                              or not isinstance(identity, str) or not FILE_IDENTITY.fullmatch(identity)))
+            or (operand_field is not None and (len(operand_fields) != 1 or request[operand_field] is not True
+                                               or split_output is not True or not isinstance(identity, str)
+                                               or not FILE_IDENTITY.fullmatch(identity)))
             or {"interactive", "graphical"} <= request.keys()):
         block("invalid_request")
         return
@@ -851,7 +856,7 @@ def service(connection, *, intake_only=False):
     options = SimpleNamespace(
         catalog=catalog, arguments=request.get("arguments", app["arguments"]), timeout=LAUNCH_TIMEOUT,
         catalog_target=download_app.get("catalog_target"),
-        bash_operand=bash_operand,
+        script_operand=SCRIPT_OPERANDS.get(operand_field),
         allow_python=app.get("python", False) or uid in app.get("python_uids", ()),
     )
     if not download:
@@ -882,8 +887,8 @@ def service(connection, *, intake_only=False):
             launch_io["cancelled"] = cancelled
         if download and not intake_only:
             try:
-                if bash_operand:
-                    snapshot = stack.enter_context(receive_bash_operand(
+                if operand_field is not None:
+                    snapshot = stack.enter_context(receive_script_operand(
                         connection, folder=app.get("folders", {}).get(str(uid)), uid=uid, identity=identity,
                     ))
                 else:
@@ -1135,12 +1140,14 @@ def client_main(args=None, *, input_enabled=True):
         return select_terminal(args[1], descriptor=True, activation_path=args[2] if len(args) == 3 else None)
     if len(args) == 3 and args[0] == "--run-terminal-native":
         return run_terminal_native(args[1], args[2])
-    shell_checks = {"--match-shell-open": "shell", "--match-bash-operand": "operand",
+    shell_checks = {"--match-shell-open": "shell", "--match-bash-operand": "operand", "--match-python-operand": "operand",
                     "--match-bash-source": "source", "--match-bash-startup": "startup"}
     if len(args) == 3 and args[0] in shell_checks:
         return select_shell(args[1], args[2], shell_checks[args[0]])
-    if len(args) >= 4 and args[0] in {"--run-shell-selection", "--run-bash-operand"} and args[3] == "--":
-        return run_shell_selection(args[2], args[1], args[4:], bash_operand=args[0] == "--run-bash-operand")
+    shell_runs = {"--run-shell-selection": None, "--run-bash-operand": "--bash-operand",
+                  "--run-python-operand": "--python-operand"}
+    if len(args) >= 4 and args[0] in shell_runs and args[3] == "--":
+        return run_shell_selection(args[2], args[1], args[4:], operand_option=shell_runs[args[0]])
     if len(args) in (2, 3) and args[0] == "--match-desktop-descriptor":
         activation_path = args[2] if len(args) == 3 else None
         return match_graphical_intake(args[1], ordinary=True, descriptor=True, activation_path=activation_path)
@@ -1165,7 +1172,10 @@ def client_main(args=None, *, input_enabled=True):
                                  help="require an executable script from the account's managed Downloads folder")
     parser.add_argument("--terminal-selection", help=argparse.SUPPRESS)
     parser.add_argument("--split-output", action="store_true", help=argparse.SUPPRESS)
-    parser.add_argument("--bash-operand", action="store_true", help=argparse.SUPPRESS)
+    operand_options = parser.add_mutually_exclusive_group()
+    for field in SCRIPT_OPERANDS:
+        operand_options.add_argument(f"--{field.replace('_', '-')}", dest="operand_field", action="store_const", const=field,
+                                     help=argparse.SUPPRESS)
     display_mode = parser.add_mutually_exclusive_group()
     display_mode.add_argument("--interactive", action="store_true", help="connect standard input and plain-text output")
     display_mode.add_argument("--graphical", action="store_true", help="open a nested window in a local Wayland session")
@@ -1182,9 +1192,9 @@ def client_main(args=None, *, input_enabled=True):
         parser.error("--ordinary-script requires --interactive --download FILE")
     if options.split_output and (options.download is None or not options.interactive):
         parser.error("--split-output requires --interactive --download FILE")
-    if options.bash_operand and (not options.split_output or options.terminal_selection is None
+    if options.operand_field and (not options.split_output or options.terminal_selection is None
                                  or not (options.ordinary_script or options.intake_only)):
-        parser.error("Invalid Bash operand selection")
+        parser.error("Invalid script operand selection")
     if options.terminal_selection is not None and (not FILE_IDENTITY.fullmatch(options.terminal_selection)
             or not options.interactive or not (options.intake_only or options.ordinary_download or options.ordinary_script)):
         parser.error("Invalid terminal selection")
@@ -1204,7 +1214,7 @@ def client_main(args=None, *, input_enabled=True):
             if options.intake_only:
                 intake_path = str(options.download.absolute())
             elif options.ordinary_download or options.ordinary_script:
-                if not options.bash_operand:
+                if not options.operand_field:
                     route = ORDINARY_DESKTOP_SCRIPT if options.ordinary_script else ORDINARY_GRAPHICAL_DOWNLOAD
                     try:
                         download = read_graphical_download(str(options.download.absolute()), route=route, identity=options.terminal_selection)
@@ -1227,25 +1237,25 @@ def client_main(args=None, *, input_enabled=True):
                 return LAUNCH_FAILED
         with ExitStack() as stack:
             operand = None
-            if options.bash_operand and intake_path is None:
+            if options.operand_field and intake_path is None:
                 directory, stream = stack.enter_context(open_account_download(str(options.download.absolute())))
                 operand = directory, stream.fileno()
                 if file_identity(os.fstat(stream.fileno())) != options.terminal_selection:
-                    raise ValueError("The selected Bash operand changed before it could be sent")
+                    raise ValueError("The selected script operand changed before it could be sent")
             connection = stack.enter_context(socket.socket(socket.AF_UNIX, socket.SOCK_STREAM))
             connection.settimeout(3)
             connection.connect(INTAKE_SOCKET_PATH if intake_path is not None else SOCKET_PATH)
             request = {"download": True} if options.download is not None else {"application": options.application}
             if intake_path is not None:
                 request["intake_path"] = intake_path
-            if (intake_path is not None or options.bash_operand) and options.terminal_selection is not None:
+            if (intake_path is not None or options.operand_field) and options.terminal_selection is not None:
                 request["terminal_selection"] = options.terminal_selection
             if options.interactive:
                 request["interactive"] = True
             if options.split_output:
                 request["split_output"] = True
-            if options.bash_operand:
-                request["bash_operand"] = True
+            if options.operand_field:
+                request[options.operand_field] = True
             if options.graphical:
                 request["graphical"] = True
             if document is not None:

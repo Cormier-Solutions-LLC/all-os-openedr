@@ -2,6 +2,7 @@
 
 ## 0.6.0 preview
 
+- Contain explicit managed Python script filenames passed to Debian Python 3.13 from an enrolled Bash terminal.
 - Check Bash startup files before loading them in the optional Debian shell and refuse executable expansion of startup filenames.
 - Refuse to source managed Downloads and protected intake files into the caller's shell in the optional Debian Bash package.
 - Contain regular script-file operands passed to the optional Debian Bash shell from enrolled Downloads or protected intake, including non-executable scripts.
