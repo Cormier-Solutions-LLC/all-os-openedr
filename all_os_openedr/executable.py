@@ -6,6 +6,7 @@ import os
 import re
 import stat
 from contextlib import suppress
+from pathlib import Path
 
 from .file_provenance import (
     FILE_DESCRIPTOR, OPEN_EXEC, OVERFLOW, PIDFD, FanotifyFilesystem, actor_snapshot, visible_text,
@@ -19,6 +20,8 @@ SHA256 = re.compile(r"[0-9a-f]{64}")
 POLICY_TARGET = re.compile(r"[0-9a-f]{32}")
 POLICY_SIGNER = re.compile(r"[a-zA-Z0-9][a-zA-Z0-9_.@-]{0,63}")
 MAX_POLICY_REVISION = (1 << 53) - 1
+SIGNED_CATALOG = Path("/etc/all-os-openedr-executable-verdicts.json")
+SIGNED_CATALOG_TARGET = SIGNED_CATALOG.with_suffix(".target")
 
 
 def file_version(metadata):
@@ -79,6 +82,22 @@ def read_catalog(path, *, target=None):
     except (OSError, ValueError, RecursionError):
         return None, {}
     return digest, catalog["verdicts"]
+
+
+def read_catalog_target(path):
+    flags = os.O_RDONLY | os.O_CLOEXEC | os.O_NOFOLLOW | os.O_NONBLOCK
+    try:
+        descriptor = os.open(path, flags)
+    except FileNotFoundError:
+        return None
+    with os.fdopen(descriptor, "rb") as stream:
+        info = os.fstat(stream.fileno())
+        if not stat.S_ISREG(info.st_mode) or info.st_uid != 0 or info.st_mode & 0o022:
+            raise ValueError("unsafe_catalog_target")
+        target = stream.read(34).decode("ascii")
+    if not target.endswith("\n") or not POLICY_TARGET.fullmatch(target[:-1]):
+        raise ValueError("invalid_catalog_target")
+    return target[:-1]
 
 
 def inspect_descriptor(fd, *, snapshot=None):
@@ -148,13 +167,14 @@ class ExecutableOpen(FanotifyFilesystem):
         if self.catalog is None:
             return
         try:
+            target = read_catalog_target(SIGNED_CATALOG_TARGET) if Path(self.catalog) == SIGNED_CATALOG else None
             metadata = os.stat(self.catalog, follow_symlinks=False)
-        except OSError:
+        except (OSError, ValueError):
             self.catalog_version, self.catalog_id, self.verdicts = None, None, {}
             return
-        version = (metadata.st_dev, metadata.st_ino, *file_version(metadata))
+        version = (target, metadata.st_dev, metadata.st_ino, *file_version(metadata))
         if version != self.catalog_version:
-            self.catalog_id, self.verdicts = read_catalog(self.catalog)
+            self.catalog_id, self.verdicts = read_catalog(self.catalog, target=target)
             self.catalog_version = version
 
     def materialize(self, mask, pid, records):

@@ -520,7 +520,7 @@ Apply a revision for this endpoint using the signed executable policy procedure 
 sudo all-os-openedr-enroll-intake use-signed-catalog
 ```
 
-The change applies to new launch decisions as soon as the command succeeds. The broker keeps the enrolled accounts, Downloads folders, and boot policy. The earlier local catalog stays on disk. A missing catalog, an unsigned catalog, or a catalog with a different endpoint target blocks new launches through either socket. The last applied revision is available across reboots and while Wazuh is offline. To restore earlier verdicts, sign and apply them as a higher revision for the same target.
+New broker requests use the signed catalog as soon as the command succeeds. The broker keeps the enrolled accounts, Downloads folders, and boot policy. The earlier local catalog stays on disk. A missing catalog, an unsigned catalog, or a catalog with a different endpoint target blocks new launches through either socket. The executable sensor reports unavailable verdicts in these cases. The last applied revision is available across reboots and while Wazuh is offline. To restore earlier verdicts, sign and apply them as a higher revision for the same target.
 
 #### Block unsigned native launches outside the intake
 

@@ -15,13 +15,13 @@ from datetime import datetime, timezone
 from pathlib import Path
 
 from .apparmor_policy import trusted_file
-from .executable import MAX_CATALOG_SIZE, POLICY_TARGET, file_version, parse_catalog, read_catalog_record, unique_fields
+from .executable import MAX_CATALOG_SIZE, POLICY_TARGET, SIGNED_CATALOG, file_version, parse_catalog, read_catalog_record, unique_fields
 from .response import restricted_file, verify_ssh_signature
 
 
 CONFIG = Path("/etc/all-os-openedr/executable-policy.json")
 SIGNERS = CONFIG.with_name("executable-policy-signers")
-CATALOG = Path("/etc/all-os-openedr-executable-verdicts.json")
+CATALOG = SIGNED_CATALOG
 LOG = Path("/var/log/all-os-openedr-policy/changes.jsonl")
 NAMESPACE = "all-os-openedr-executable-policy-v1"
 MAX_SIGNATURE = 16 * 1024
