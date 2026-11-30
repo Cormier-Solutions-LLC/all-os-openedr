@@ -15,13 +15,16 @@ from datetime import datetime, timezone
 from pathlib import Path
 
 from .apparmor_policy import trusted_file
-from .executable import MAX_CATALOG_SIZE, POLICY_TARGET, file_version, parse_catalog, read_catalog_record, unique_fields
+from .executable import (
+    MAX_CATALOG_SIZE, POLICY_TARGET, SIGNED_CATALOG, SIGNED_CATALOG_ENROLLMENT, SIGNED_CATALOG_TARGET,
+    file_version, parse_catalog, read_catalog_record, read_catalog_target, unique_fields,
+)
 from .response import restricted_file, verify_ssh_signature
 
 
-CONFIG = Path("/etc/all-os-openedr/executable-policy.json")
+CONFIG = SIGNED_CATALOG_ENROLLMENT
 SIGNERS = CONFIG.with_name("executable-policy-signers")
-CATALOG = Path("/etc/all-os-openedr-executable-verdicts.json")
+CATALOG = SIGNED_CATALOG
 LOG = Path("/var/log/all-os-openedr-policy/changes.jsonl")
 NAMESPACE = "all-os-openedr-executable-policy-v1"
 MAX_SIGNATURE = 16 * 1024
@@ -70,17 +73,31 @@ def current_catalog(target):
     return digest, catalog
 
 
-def update_catalog(payload):
-    with tempfile.NamedTemporaryFile(dir=CATALOG.parent, delete=False) as temporary:
+def update_catalog(payload, *, destination=None):
+    destination = CATALOG if destination is None else destination
+    with tempfile.NamedTemporaryFile(dir=destination.parent, delete=False) as temporary:
         path = Path(temporary.name)
         try:
             temporary.write(payload)
             temporary.flush()
             os.fchmod(temporary.fileno(), 0o644)
             os.fsync(temporary.fileno())
-            path.replace(CATALOG)
+            path.replace(destination)
         finally:
             path.unlink(missing_ok=True)
+
+
+def publish_sensor_target(target):
+    previous = read_catalog_target(SIGNED_CATALOG_TARGET)
+    if previous is not None and previous != target:
+        raise Rejected("sensor_catalog_target_mismatch")
+    if previous is None:
+        update_catalog((target + "\n").encode("ascii"), destination=SIGNED_CATALOG_TARGET)
+        descriptor = os.open(SIGNED_CATALOG_TARGET.parent, os.O_RDONLY | os.O_CLOEXEC | os.O_DIRECTORY)
+        try:
+            os.fsync(descriptor)
+        finally:
+            os.close(descriptor)
 
 
 def policy_event(result, target=None, catalog=None, digest=None, reason=None):
@@ -159,6 +176,7 @@ def apply(payload_path, signature_path, log):
             _, active = current_catalog(target)
             if catalog["revision"] <= active.get("revision", 0):
                 raise Rejected("stale_or_replayed_revision")
+            publish_sensor_target(target)
         except Rejected as error:
             emit(policy_event("rejected", target, verified, digest, str(error)), log)
             return 1
@@ -188,6 +206,7 @@ def main():
     install.add_argument("signature", type=Path)
     status = commands.add_parser("status", help="Report the active catalog revision and digest")
     status.add_argument("--record", action="store_true", help="Write the current state to the audit log")
+    commands.add_parser("prepare-sensor", help="Restore the public target for an already applied signed revision")
     args = parser.parse_args()
     if os.geteuid() != 0:
         parser.error("Executable policy administration requires root")
@@ -199,6 +218,10 @@ def main():
                 return apply(args.catalog, args.signature, log)
         target = local_target()
         digest, catalog = current_catalog(target)
+        if args.action == "prepare-sensor":
+            if catalog.get("schema") == 2:
+                publish_sensor_target(target)
+            return 0
         event = policy_event("current", target, catalog, digest)
         if args.record:
             with open_log() as log:

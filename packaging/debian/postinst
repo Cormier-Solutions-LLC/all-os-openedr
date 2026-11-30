@@ -1,7 +1,12 @@
 #!/bin/sh
 set -eu
 if [ "$1" = configure ]; then
-    deb-systemd-helper update-state all-os-openedr-launch.socket all-os-openedr-containment-audit.service \
+    if [ -n "${2:-}" ] && [ -f /etc/all-os-openedr/executable-policy.json ] &&
+        [ -f /etc/all-os-openedr-executable-verdicts.json ]; then
+        /usr/bin/all-os-openedr-executable-policy prepare-sensor ||
+            printf '%s\n' 'OpenEDR could not prepare the signed policy target. Review the local executable policy.' >&2
+    fi
+    deb-systemd-helper update-state all-os-openedr-launch.socket all-os-openedr-intake.socket all-os-openedr-containment-audit.service \
         all-os-openedr-health.timer all-os-openedr-removable-storage.service all-os-openedr-removable-copies.service \
         all-os-openedr-tcp.service all-os-openedr-dns.service all-os-openedr-protocol.service >/dev/null
 fi

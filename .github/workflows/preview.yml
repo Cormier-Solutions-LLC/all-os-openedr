@@ -138,6 +138,9 @@ jobs:
           if grep -Eq '(^|[ /])\.\.(/|$)|  /' "SHA256SUMS-$VERSION.txt"; then exit 1; fi
           sha256sum --check "SHA256SUMS-$VERSION.txt"
           notes="This software is subject to the terms of the Comodo Available Source License Agreement. Preview assets include Debian and Arch Linux packages, the read-only management API image and Helm chart, and the RPM and Alpine APK build recipes."
+          if [[ -f "all-os-openedr-nautilus-debian13-amd64-$VERSION.tar.gz" ]]; then
+            notes+=" The optional Debian 13 amd64 Nautilus containment bundle includes installable packages, corresponding source, and license notices."
+          fi
           if [[ "$CHANNEL" == stable ]]; then
             tag="v$VERSION"
             target_tree=$(gh api "repos/$GITHUB_REPOSITORY/git/commits/$GITHUB_SHA" --jq .tree.sha)
