@@ -2597,7 +2597,7 @@ with tempfile.TemporaryDirectory() as protected:
     assert '  "/usr/bin/tee" rix,' in profile
     assert f'  audit deny "{protected}/**" wkl,' in profile
     assert f'  audit deny "{protected}/**" a,' in profile
-    assert not any("pux" in line or "allow all" in line for line in profile)
+    assert not any("pux" in line or "allow all" in line or "attach_disconnected" in line for line in profile)
     anchor = enrollment.render_user_manager_dropin(1000)
     assert "AppArmorProfile=all-os-openedr-user-manager-1000" in anchor
     assert '"all-os-openedr-user-manager-1000 (enforce)"' in anchor

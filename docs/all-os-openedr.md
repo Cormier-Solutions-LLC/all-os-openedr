@@ -734,7 +734,7 @@ Use this mode for text-based jobs that can work with the sandbox's runtime and p
 
 On Debian 13 amd64, an administrator can attach an AppArmor execution allowlist to the system unit that starts a selected account's user manager. Ordinary user services and timer jobs inherit that profile. It permits the Debian manager and available session bus executables, plus the root-controlled ELF programs you select. Any other executable is denied before it starts. For the declared directory trees, the profile also denies writes, appends, and hard links from approved services and their descendants. Enforcement uses the kernel and keeps working when Wazuh and the local OpenEDR brokers are offline. [Debian user manager](https://manpages.debian.org/trixie/systemd/user@.service.5.en.html) · [AppArmor execution policy](https://manpages.debian.org/trixie/apparmor/apparmor.d.5.en.html)
 
-Select the programs required by the account's services and list each protected local or mounted directory. Use a privileged administrator session to install the two rendered files. Restarting the user manager stops its current services, so schedule that change with the user.
+Select the programs required by the account's services and list each protected local or mounted directory. The profile permits executable library mappings from Debian's amd64 runtime directory. For approved jobs that use a root-controlled library elsewhere, identify it explicitly with `--allow-library`. Use a privileged administrator session to install the two rendered files. Restarting the user manager stops its current services, so schedule that change with the user.
 
 ```sh
 uid=$(id -u alex)

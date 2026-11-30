@@ -122,7 +122,7 @@ def user_manager_profile_name(uid):
     return f"all-os-openedr-user-manager-{uid}"
 
 
-def render_user_manager_profile(uid, executables, protected_trees):
+def render_user_manager_profile(uid, executables, protected_trees, *, libraries=()):
     if not executables or not protected_trees:
         raise ValueError("Select approved executables and protected directory trees for the user manager")
     runtime = Path("/usr/lib/x86_64-linux-gnu")
@@ -138,16 +138,17 @@ def render_user_manager_profile(uid, executables, protected_trees):
     )
     programs = {policy_path(str(path)) for path in executables}
     programs.update(policy_path(path) for path in helpers if Path(path).is_file())
-    for path in programs:
+    libraries = {policy_path(str(path)) for path in libraries}
+    for path in programs | libraries:
         trusted_file(path)
         with path.open("rb") as binary:
-            if not os.access(path, os.X_OK) or binary.read(4) != b"\x7fELF":
-                raise ValueError(f"Approved user services require a root-controlled ELF executable: {path}")
+            if binary.read(4) != b"\x7fELF" or (path in programs and not os.access(path, os.X_OK)):
+                raise ValueError(f"Approved user service code must be a root-controlled ELF file: {path}")
     trees = {policy_path(str(path), directory=True) for path in protected_trees}
     lines = [
         "abi <abi/4.0>,",
         "",
-        f"profile {user_manager_profile_name(uid)} flags=(enforce,attach_disconnected) {{",
+        f"profile {user_manager_profile_name(uid)} flags=(enforce) {{",
         "  capability,",
         "  signal,",
         "  network,",
@@ -158,6 +159,7 @@ def render_user_manager_profile(uid, executables, protected_trees):
         f'  "{runtime}/**" mr,',
     ]
     lines.extend(f'  "{program}" rix,' for program in sorted(programs))
+    lines.extend(f'  "{library}" mr,' for library in sorted(libraries))
     for tree in sorted(trees):
         for suffix in ("/", "/**"):
             lines.append(f'  audit deny "{tree}{suffix}" wkl,')

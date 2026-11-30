@@ -841,6 +841,7 @@ def main():
     services = commands.add_parser("user-service-policy", help="Render per-account systemd user service execution policy")
     services.add_argument("user")
     services.add_argument("--allow-executable", action="append", default=[], help="allow an approved root-controlled ELF program")
+    services.add_argument("--allow-library", action="append", default=[], help="map an approved ELF library outside Debian's runtime directory")
     services.add_argument("--protect-tree", action="append", default=[], help="deny service writes under this directory")
     services.add_argument("--drop-in", action="store_true", help="render the corresponding systemd user manager drop-in")
     files = commands.add_parser("download-files", help="Set or clear the selected account's download file grants")
@@ -862,7 +863,7 @@ def main():
         parser.error("--config requires --check")
     if args.command == "ssh-login-policy" and args.separate_sftp and args.check is None:
         parser.error("--separate-sftp requires --check")
-    if args.command == "user-service-policy" and args.drop_in and (args.allow_executable or args.protect_tree):
+    if args.command == "user-service-policy" and args.drop_in and (args.allow_executable or args.allow_library or args.protect_tree):
         parser.error("Render the AppArmor profile separately from the systemd drop-in")
     try:
         if os.geteuid() != 0 or platform.machine() != "x86_64":
@@ -902,7 +903,8 @@ def main():
                 if args.drop_in:
                     print(render_user_manager_dropin(account.pw_uid))
                 else:
-                    print(render_user_manager_profile(account.pw_uid, args.allow_executable, args.protect_tree))
+                    print(render_user_manager_profile(account.pw_uid, args.allow_executable, args.protect_tree,
+                                                      libraries=args.allow_library))
             elif args.command == "download-files":
                 download_files(account, document=args.document, export=args.export)
             elif args.command == "desktop-downloads":
