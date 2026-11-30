@@ -59,7 +59,8 @@ MAX_ARGUMENTS = 16
 MAX_ARGUMENT_BYTES = 256
 MAX_WORKSPACES = 16
 LAUNCH_TIMEOUT = 30
-PYTHON_COMMAND_LIMIT = 128 * 1024 - 1  # One Linux argument also includes its terminating NUL.
+COMMAND_SOURCE_LIMIT = 128 * 1024 - 1  # One Linux argument also includes its terminating NUL.
+SHELL_COMMANDS = {"--run-bash-command": "bash", "--run-dash-command": "dash"}
 PYTHON_STDIN_LIMIT = 1024 * 1024
 PYTHON_STDIN_TIMEOUT = 10
 PYTHON_CONSOLE_TIMEOUT = 120
@@ -826,28 +827,31 @@ def read_python_stdin():
     return data
 
 
-def run_python_source(command, arguments, *, stdin_operand=None, console=False, module_archive=None):
+def run_interpreter_source(command, arguments, *, stdin_operand=None, console=False, module_archive=None, shell=None):
+    interpreter = "Shell" if shell is not None else "Python"
     if console and (sys.stdin is None or not sys.stdin.isatty()):
         print("Contained Python console requires a terminal", file=sys.stderr)
         return LAUNCH_FAILED
     try:
         if not valid_arguments(arguments) or (stdin_operand == "" and arguments):
-            raise ValueError("Invalid Python command selection")
+            raise ValueError("Invalid command selection")
         if module_archive is not None:
             source = module_archive
         elif stdin_operand is None:
             source = os.fsencode(command)
             source.decode("utf-8")
-            if len(source) > PYTHON_COMMAND_LIMIT:
-                raise ValueError("Python command exceeds the source limit")
+            if len(source) > COMMAND_SOURCE_LIMIT:
+                raise ValueError("Command exceeds the source limit")
     except ValueError:
-        message = "Use bounded arguments for contained Python"
+        message = f"Use bounded arguments for contained {interpreter.lower()}"
         if stdin_operand is None and module_archive is None:
-            message = f"Use a UTF-8 Python command up to {PYTHON_COMMAND_LIMIT} bytes with bounded arguments"
+            message = f"Use a UTF-8 {interpreter.lower()} command up to {COMMAND_SOURCE_LIMIT} bytes with bounded arguments"
         print(message, file=sys.stderr)
         return LAUNCH_FAILED
     request = {"download": True, "interactive": True, "split_output": True, "arguments": arguments}
-    if module_archive is not None:
+    if shell is not None:
+        request["shell_command"] = shell
+    elif module_archive is not None:
         request["python_module"] = command
     elif stdin_operand is None:
         request["python_command"] = True
@@ -878,7 +882,7 @@ def run_python_source(command, arguments, *, stdin_operand=None, console=False, 
     except OutputPipeClosed:
         return 128 + signal.SIGPIPE
     except (OSError, ValueError, RuntimeError):
-        print("Python containment service unavailable or request refused", file=sys.stderr)
+        print(f"{interpreter} containment service unavailable or request refused", file=sys.stderr)
         return LAUNCH_FAILED
     print(f"{reply['decision']} {reply['reason']} {reply['event_id']}", file=sys.stderr)
     return reply["exit_code"]
@@ -908,7 +912,7 @@ def run_workspace_python_module(module, arguments, *, digest_only=False):
                          "sys.path.pop(0); run_administrator_module(sys.argv.pop(1))")
             argv = [str(PYTHON_EXECUTABLE), "-I", "-S", "-B", "-u", "-c", bootstrap, module]
             os.execve(PYTHON_EXECUTABLE, [*argv, *arguments], {"PATH": "/usr/bin:/bin", "LANG": "C.UTF-8"})
-        return run_python_source(module, arguments, module_archive=archive)
+        return run_interpreter_source(module, arguments, module_archive=archive)
     except (OSError, ValueError, RuntimeError) as error:
         print(f"Python module launch refused: {error}", file=sys.stderr)
         return LAUNCH_FAILED
@@ -1072,6 +1076,8 @@ def service(connection, *, intake_only=False):
     python_console = "python_repl" in request
     python_module = "python_module" in request
     python_source = python_module or python_console or python_stdin or "python_command" in request
+    shell_source = "shell_command" in request
+    shell = request.get("shell_command")
     operand_fields = request.keys() & SCRIPT_OPERANDS.keys()
     operand_field = next(iter(operand_fields), None)
     ordinary_kind = request.get("ordinary_kind")
@@ -1092,6 +1098,11 @@ def service(connection, *, intake_only=False):
                  and all(request.get(field) is True for field in required)
                  and valid_source
                  and (not uses_operand or request[source_field] == "-" or not request.get("arguments")))
+    elif shell_source:
+        required = ("download", "interactive", "split_output")
+        valid = (not intake_only and request.keys() <= {*required, "arguments", "shell_command"}
+                 and all(request.get(field) is True for field in required)
+                 and shell in ("bash", "dash") and bool(request.get("arguments")))
     elif intake_viewer:
         valid = (request.keys() <= {"application", "intake_document", "document_selection", "document", "interactive",
                                     "graphical", "viewer_ready"}
@@ -1142,17 +1153,25 @@ def service(connection, *, intake_only=False):
         block("intake_document_not_allowed")
         return
     event["openedr_containment_application"] = "downloaded file" if download else name
-    python_input = ()
+    script_input = ()
+    script_operand = SCRIPT_OPERANDS.get(operand_field)
+    if python_source:
+        script_operand = "python3.13"
     if python_module:
         event["openedr_containment_application"] = "Python module"
         event["openedr_python_module"] = request["python_module"]
-        python_input = ("module", request["python_module"])
+        script_input = ("module", request["python_module"])
     elif python_console:
         event["openedr_containment_application"] = "Python console"
-        python_input = ("console", request["python_repl"])
+        script_input = ("console", request["python_repl"])
     elif python_source:
         event["openedr_containment_application"] = "Python standard input" if python_stdin else "Python command"
-        python_input = ("stdin", request["python_stdin"]) if python_stdin else ("command",)
+        script_input = ("stdin", request["python_stdin"]) if python_stdin else ("command",)
+    elif shell_source:
+        event["openedr_containment_application"] = "Shell command"
+        event["openedr_containment_interpreter"] = shell
+        script_operand = shell
+        script_input = ("command",)
     requested = request.keys() & set(IO_OPTIONS)
     for key in IO_OPTIONS:
         if key in requested and not (app.get(key, False) or uid in app.get(f"{key}_uids", ())):
@@ -1163,8 +1182,7 @@ def service(connection, *, intake_only=False):
         catalog=catalog, arguments=request.get("arguments", app["arguments"]),
         timeout=app.get("viewer_session_seconds", LAUNCH_TIMEOUT) if graphical_viewer else LAUNCH_TIMEOUT,
         catalog_target=download_app.get("catalog_target"),
-        script_operand="python3.13" if python_source else SCRIPT_OPERANDS.get(operand_field),
-        python_input=python_input,
+        script_operand=script_operand, script_input=script_input,
         allow_python=app.get("python", False) or uid in app.get("python_uids", ()),
     )
     if python_console:
@@ -1229,13 +1247,20 @@ def service(connection, *, intake_only=False):
                     limit = MAX_EXECUTABLE_SIZE
                     if python_module:
                         limit = MODULE_LIMIT
-                    elif python_source:
-                        limit = PYTHON_STDIN_LIMIT if python_stdin else PYTHON_COMMAND_LIMIT
+                    elif python_source or shell_source:
+                        limit = PYTHON_STDIN_LIMIT if python_stdin else COMMAND_SOURCE_LIMIT
                     snapshot = stack.enter_context(receive_snapshot(
                         connection, limit=limit, name="openedr-download", timeout=DOWNLOAD_TIMEOUT,
                     ))
                     if python_module:
                         verify_workspace_module(snapshot, request["python_module"])
+                    elif shell_source:
+                        fd = snapshot.fileno()
+                        size = os.fstat(fd).st_size
+                        source = os.pread(fd, size, 0)
+                        if len(source) != size or b"\0" in source:
+                            raise ValueError("Invalid sealed shell command source")
+                        source.decode("utf-8")
             except (OSError, ValueError):
                 block("invalid_download")
                 return
@@ -1492,14 +1517,16 @@ def client_main(args=None, *, input_enabled=True, expected_document=None, report
         return select_terminal(args[1], descriptor=True, activation_path=args[2] if len(args) == 3 else None)
     if len(args) == 3 and args[0] == "--run-terminal-native":
         return run_terminal_native(args[1], args[2])
-    if args == ["--match-python-command", "", "-1"]:
+    if len(args) == 3 and args[0] in ("--match-python-command", "--match-shell-command") and args[1:] == ["", "-1"]:
         return match_graphical_intake(None, ordinary=True, terminal=True, bash_operand=True)
     if len(args) >= 4 and args[0] == "--run-python-command" and args[1] == "" and args[3] == "--":
-        return run_python_source(args[2], args[4:])
+        return run_interpreter_source(args[2], args[4:])
+    if len(args) >= 5 and args[0] in SHELL_COMMANDS and args[1] == "" and args[3] == "--":
+        return run_interpreter_source(args[2], args[4:], shell=SHELL_COMMANDS[args[0]])
     if len(args) >= 4 and args[0] == "--run-python-stdin" and args[1] == "" and args[3] == "--" and args[2] in ("", "-"):
-        return run_python_source(None, args[4:], stdin_operand=args[2])
+        return run_interpreter_source(None, args[4:], stdin_operand=args[2])
     if len(args) >= 4 and args[0] == "--run-python-repl" and args[1] == "" and args[3] == "--" and args[2] in ("", "-"):
-        return run_python_source(None, args[4:], stdin_operand=args[2], console=True)
+        return run_interpreter_source(None, args[4:], stdin_operand=args[2], console=True)
     if args == ["--python-console-digest"]:
         print(hashlib.sha256(PYTHON_CONSOLE_SOURCE).hexdigest())
         return 0

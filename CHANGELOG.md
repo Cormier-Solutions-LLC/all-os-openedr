@@ -2,6 +2,7 @@
 
 ## 0.6.0 preview
 
+- Measure and contain Bash and Dash command strings launched from the enrolled Debian Bash shell.
 - Measure and contain Python modules and packages launched from enrolled Debian workspaces.
 - Start terminal Python sessions in containment before showing the first prompt in the enrolled Debian Bash shell.
 - Apply local verdicts and containment to noninteractive Python source supplied on standard input in the enrolled Debian Bash shell.
