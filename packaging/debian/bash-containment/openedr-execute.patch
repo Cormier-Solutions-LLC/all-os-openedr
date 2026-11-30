@@ -10,11 +10,12 @@
 +#include <sys/wait.h>
 
  #if !defined (errno)
-@@ -5948,4 +5953,342 @@
+@@ -5948,4 +5953,348 @@
  /* Call execve (), handling interpreting shell scripts, and handling
     exec failures. */
 +static char *const openedr_environment[] = {"PATH=/usr/bin:/bin", "LANG=C.UTF-8", (char *) 0};
 +static const char openedr_client[] = "/usr/bin/all-os-openedr-run";
++static const char openedr_python[] = "/usr/bin/python3.13";
 +enum { OPENEDR_CONTAINED = 0, OPENEDR_NATIVE = 3, OPENEDR_UNENROLLED = 7 };
 +
 +static pid_t
@@ -174,7 +175,7 @@
 +}
 +
 +static int
-+openedr_python_operand (const char *command, char **args)
++openedr_python_operand (const char *command, char **args, char **env)
 +{
 +  char identity[66] = {0};
 +  int index, supported, selected, duplicate, route, e;
@@ -208,8 +209,13 @@
 +    return EX_NOEXEC;
 +  route = openedr_selection (args[index], selected, "--match-python-operand", identity);
 +  close (selected);
-+  if ((route == OPENEDR_NATIVE || route == OPENEDR_UNENROLLED) && identity[0])
++  if (route == OPENEDR_UNENROLLED && identity[0])
 +    return 0;
++  if (route == OPENEDR_NATIVE && identity[0])
++    {
++      execve (openedr_python, args, env);
++      return EX_NOEXEC;
++    }
 +  if (route != OPENEDR_CONTAINED || supported == 0)
 +    return EX_NOEXEC;
 +  return openedr_client_launch ("--run-python-operand", args[index], identity, args + index + 1);
@@ -236,11 +242,11 @@
 +      return EX_NOEXEC;
 +    }
 +  if (args[1] && S_ISREG (metadata.st_mode) && metadata.st_uid == 0 &&
-+      (metadata.st_mode & (S_IWGRP | S_IWOTH)) == 0 && stat ("/usr/bin/python3.13", &python) == 0 &&
++      (metadata.st_mode & (S_IWGRP | S_IWOTH)) == 0 && stat (openedr_python, &python) == 0 &&
 +      python.st_dev == metadata.st_dev && python.st_ino == metadata.st_ino)
 +    {
 +      close (selected);
-+      return openedr_python_operand (command, args);
++      return openedr_python_operand (command, args, env);
 +    }
 +  if (!S_ISREG (metadata.st_mode) || metadata.st_uid != current_user.uid || (metadata.st_mode & S_IXUSR) == 0)
 +    {
@@ -353,7 +359,7 @@
 +
  int
  shell_execve (command, args, env)
-@@ -5956,4 +6299,14 @@
+@@ -5956,4 +6305,14 @@
    char sample[HASH_BANG_BUFSIZ];
    int sample_len;
 +
@@ -368,7 +374,7 @@
 +    return i;
 
    SETOSTYPE (0);		/* Some systems use for USG/POSIX semantics */
-@@ -5962,4 +6315,11 @@
+@@ -5962,4 +6321,11 @@
    CHECK_TERMSIG;
    SETOSTYPE (1);
 +
