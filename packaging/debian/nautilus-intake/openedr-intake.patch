@@ -332,7 +332,7 @@ License: LGPL-2.0-or-later
          return;
      }
  
-@@ -1928,6 +2139,228 @@
+@@ -1928,6 +2139,225 @@
  }
  
  
@@ -387,22 +387,26 @@ License: LGPL-2.0-or-later
 +    ActivateParameters *parameters = user_data;
 +    LaunchLocation *item = parameters->openedr_check->data;
 +    GSubprocess *check = G_SUBPROCESS (source);
-+    g_autofree char *identity = NULL;
-+    gboolean complete = parameters->openedr_terminal
-+        ? g_subprocess_communicate_utf8_finish (check, result, &identity, NULL, NULL)
-+        : g_subprocess_wait_finish (check, result, NULL);
++    gboolean complete = g_subprocess_wait_finish (check, result, NULL);
 +    int status = complete && g_subprocess_get_if_exited (check) ? g_subprocess_get_exit_status (check) : -1;
 +
 +    if (parameters->openedr_terminal && (status == 0 || status == 3 || status == 4 || status == 5))
 +    {
-+        if (identity == NULL || strlen (g_strchomp (identity)) != 64 ||
-+            strspn (identity, "0123456789abcdef") != 64)
++        /* The selector writes one 64-byte hex identity plus a newline. Waiting first
++         * guarantees the complete record fits in the pipe without a streaming splice. */
++        GInputStream *output = g_subprocess_get_stdout_pipe (check);
++        char identity[66] = { 0 };
++        gssize bytes = G_IS_POLLABLE_INPUT_STREAM (output)
++            ? g_pollable_input_stream_read_nonblocking (G_POLLABLE_INPUT_STREAM (output),
++                                                        identity, sizeof identity, NULL, NULL)
++            : -1;
++        if (bytes != 65 || identity[64] != '\n' || strspn (identity, "0123456789abcdef") != 64)
 +        {
 +            status = -1;
 +        }
 +        else
 +        {
-+            item->openedr_terminal_identity = g_steal_pointer (&identity);
++            item->openedr_terminal_identity = g_strndup (identity, 64);
 +        }
 +    }
 +
@@ -494,14 +498,7 @@ License: LGPL-2.0-or-later
 +            return;
 +        }
 +
-+        if (parameters->openedr_terminal)
-+        {
-+            g_subprocess_communicate_utf8_async (check, NULL, parameters->cancellable, openedr_intake_checked, parameters);
-+        }
-+        else
-+        {
-+            g_subprocess_wait_async (check, parameters->cancellable, openedr_intake_checked, parameters);
-+        }
++        g_subprocess_wait_async (check, parameters->cancellable, openedr_intake_checked, parameters);
 +        return;
 +    }
 +
@@ -561,7 +558,7 @@ License: LGPL-2.0-or-later
  static void
  activate_callback (GList    *files,
                     gpointer  callback_data)
-@@ -1973,6 +2406,11 @@
+@@ -1973,6 +2403,11 @@
      {
          activation_mount_not_mounted (parameters);
      }
@@ -573,7 +570,7 @@ License: LGPL-2.0-or-later
      else
      {
          activate_files (parameters);
-@@ -2026,7 +2464,7 @@
+@@ -2026,7 +2461,7 @@
  
      if (parameters->locations == NULL)
      {
@@ -582,7 +579,7 @@ License: LGPL-2.0-or-later
          return;
      }
  
-@@ -2081,7 +2519,7 @@
+@@ -2081,7 +2516,7 @@
  
      if (parameters->locations == NULL)
      {
@@ -591,7 +588,7 @@ License: LGPL-2.0-or-later
          return;
      }
  
-@@ -2153,7 +2591,7 @@
+@@ -2153,7 +2588,7 @@
  
          if (error->code == G_IO_ERROR_CANCELLED)
          {
@@ -600,7 +597,7 @@ License: LGPL-2.0-or-later
              return;
          }
      }
-@@ -2244,7 +2682,7 @@
+@@ -2244,7 +2679,7 @@
  
          if (error->code == G_IO_ERROR_CANCELLED)
          {
@@ -609,7 +606,7 @@ License: LGPL-2.0-or-later
              return;
          }
      }
-@@ -2312,6 +2750,7 @@
+@@ -2312,6 +2747,7 @@
      nautilus_file_list_debug (files);
  
      parameters = g_new0 (ActivateParameters, 1);
