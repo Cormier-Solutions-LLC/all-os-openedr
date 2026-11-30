@@ -332,7 +332,7 @@ License: LGPL-2.0-or-later
          return;
      }
  
-@@ -1928,6 +2139,225 @@
+@@ -1928,6 +2139,228 @@
  }
  
  
@@ -481,6 +481,7 @@ License: LGPL-2.0-or-later
 +            action = descriptor ? "--match-desktop-descriptor" : "--match-desktop-open";
 +        }
 +        const char *arguments[] = {
++            "/usr/bin/timeout", "--kill-after=1s", "10s",
 +            "/usr/bin/all-os-openedr-run",
 +            action,
 +            selected_path != NULL ? selected_path : path,
@@ -490,7 +491,9 @@ License: LGPL-2.0-or-later
 +        GSubprocessFlags flags = G_SUBPROCESS_FLAGS_STDERR_SILENCE |
 +            (parameters->openedr_terminal ? G_SUBPROCESS_FLAGS_STDOUT_PIPE : G_SUBPROCESS_FLAGS_STDOUT_SILENCE);
 +        g_autoptr (GError) error = NULL;
-+        g_autoptr (GSubprocess) check = g_subprocess_newv (arguments, flags, &error);
++        /* Keep a blocked local selector from holding this terminal action open. */
++        const char * const *argv = parameters->openedr_terminal ? arguments : arguments + 3;
++        g_autoptr (GSubprocess) check = g_subprocess_newv (argv, flags, &error);
 +        if (check == NULL)
 +        {
 +            show_openedr_intake_error (parameters->parent_window, error->message);
@@ -558,7 +561,7 @@ License: LGPL-2.0-or-later
  static void
  activate_callback (GList    *files,
                     gpointer  callback_data)
-@@ -1973,6 +2403,11 @@
+@@ -1973,6 +2406,11 @@
      {
          activation_mount_not_mounted (parameters);
      }
@@ -570,7 +573,7 @@ License: LGPL-2.0-or-later
      else
      {
          activate_files (parameters);
-@@ -2026,7 +2461,7 @@
+@@ -2026,7 +2464,7 @@
  
      if (parameters->locations == NULL)
      {
@@ -579,7 +582,7 @@ License: LGPL-2.0-or-later
          return;
      }
  
-@@ -2081,7 +2516,7 @@
+@@ -2081,7 +2519,7 @@
  
      if (parameters->locations == NULL)
      {
@@ -588,7 +591,7 @@ License: LGPL-2.0-or-later
          return;
      }
  
-@@ -2153,7 +2588,7 @@
+@@ -2153,7 +2591,7 @@
  
          if (error->code == G_IO_ERROR_CANCELLED)
          {
@@ -597,7 +600,7 @@ License: LGPL-2.0-or-later
              return;
          }
      }
-@@ -2244,7 +2679,7 @@
+@@ -2244,7 +2682,7 @@
  
          if (error->code == G_IO_ERROR_CANCELLED)
          {
@@ -606,7 +609,7 @@ License: LGPL-2.0-or-later
              return;
          }
      }
-@@ -2312,6 +2747,7 @@
+@@ -2312,6 +2750,7 @@
      nautilus_file_list_debug (files);
  
      parameters = g_new0 (ActivateParameters, 1);
