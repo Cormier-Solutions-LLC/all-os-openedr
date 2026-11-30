@@ -10,7 +10,7 @@
 +#include <sys/wait.h>
 
  #if !defined (errno)
-@@ -5948,4 +5953,384 @@
+@@ -5948,4 +5953,389 @@
  /* Call execve (), handling interpreting shell scripts, and handling
     exec failures. */
 +static char *const openedr_environment[] = {"PATH=/usr/bin:/bin", "LANG=C.UTF-8", (char *) 0};
@@ -129,7 +129,8 @@
 +
 +/* Select the file, command or standard-input interface of Debian's CPython 3.13. */
 +static int
-+openedr_python_input (char **args, int *supported, const char **command_text, const char **stdin_operand)
++openedr_python_input (char **args, int *supported, const char **command_text, const char **stdin_operand,
++                      const char **module_name)
 +{
 +  int i;
 +  const char *option;
@@ -137,6 +138,7 @@
 +  *supported = OPENEDR_PYTHON_BATCH | OPENEDR_PYTHON_CONSOLE;
 +  *command_text = 0;
 +  *stdin_operand = 0;
++  *module_name = 0;
 +  for (i = 1; args[i]; i++)
 +    {
 +      if (args[i][0] != '-')
@@ -162,17 +164,18 @@
 +        }
 +      for (option = args[i] + 1; *option; option++)
 +        {
-+          if (*option == 'c')
++          if (*option == 'c' || *option == 'm')
 +            {
++              const char **selected = *option == 'm' ? module_name : command_text;
 +              if (option[1])
 +                {
-+                  *command_text = option + 1;
++                  *selected = option + 1;
 +                  return i;
 +                }
-+              *command_text = args[i + 1];
-+              return *command_text ? i + 1 : 0;
++              *selected = args[i + 1];
++              return *selected ? i + 1 : 0;
 +            }
-+          if (strchr ("mh?V", *option))
++          if (strchr ("h?V", *option))
 +            return 0;
 +          if (*option == 'W' || *option == 'X')
 +            {
@@ -196,14 +199,14 @@
 +openedr_python_operand (const char *command, char **args, char **env)
 +{
 +  char identity[66] = {0};
-+  const char *command_text, *stdin_operand;
++  const char *command_text, *stdin_operand, *module_name;
 +  int index, supported, console, selected, duplicate, route, e;
 +
-+  index = openedr_python_input (args, &supported, &command_text, &stdin_operand);
++  index = openedr_python_input (args, &supported, &command_text, &stdin_operand, &module_name);
 +  if (index == 0)
 +    return 0;
 +  console = stdin_operand && isatty (STDIN_FILENO);
-+  if (command_text || stdin_operand)
++  if (command_text || stdin_operand || module_name)
 +    {
 +      route = openedr_selection ("", -1, "--match-python-command", identity);
 +      if (route == OPENEDR_UNENROLLED)
@@ -214,6 +217,8 @@
 +      if (stdin_operand)
 +        return openedr_client_launch (console ? "--run-python-repl" : "--run-python-stdin", stdin_operand, identity,
 +                                      args + index + (*stdin_operand != '\0'));
++      if (module_name)
++        return openedr_client_launch ("--run-python-module", module_name, identity, args + index + 1);
 +      return openedr_client_launch ("--run-python-command", command_text, identity, args + index + 1);
 +    }
 +
@@ -395,7 +400,7 @@
 +
  int
  shell_execve (command, args, env)
-@@ -5956,4 +6341,14 @@
+@@ -5956,4 +6346,14 @@
    char sample[HASH_BANG_BUFSIZ];
    int sample_len;
 +
@@ -410,7 +415,7 @@
 +    return i;
 
    SETOSTYPE (0);		/* Some systems use for USG/POSIX semantics */
-@@ -5962,4 +6357,11 @@
+@@ -5962,4 +6362,11 @@
    CHECK_TERMSIG;
    SETOSTYPE (1);
 +

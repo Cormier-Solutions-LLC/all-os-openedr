@@ -1,0 +1,224 @@
+"""Build and validate sealed launch inputs for workspace Python modules."""
+
+import ctypes
+import importlib.machinery
+import io
+import os
+import re
+import stat
+import struct
+import sys
+import zipfile
+from pathlib import Path
+
+from .apparmor_policy import trusted_file
+from .download_intake import file_identity, open_beneath
+
+
+MODULE_LIMIT = 8 * 1024 * 1024
+ENTRY_LIMIT = 256
+PATH_LIMIT = 1024
+DIRECTORY_DEPTH = 16
+MODULE_NAME = re.compile(r"[A-Za-z_][A-Za-z0-9_]*(?:\.[A-Za-z_][A-Za-z0-9_]*)*")
+ARCHIVE_COMMENT = b"openedr-python-module-v1:"
+ZIP_END = struct.Struct("<4s4H2LH")
+
+
+def valid_module_name(name):
+    return isinstance(name, str) and len(name) <= 128 and MODULE_NAME.fullmatch(name) is not None
+
+
+def valid_archive_path(path):
+    return (len(path.encode("utf-8")) <= PATH_LIMIT and "\\" not in path and path.isprintable()
+            and all(part not in {"", ".", ".."} for part in path.split("/")))
+
+
+def require_module_sources(module, files):
+    parts = module.split(".")
+    if parts[0] in sys.stdlib_module_names:
+        raise ValueError("A workspace module cannot replace a standard-library name")
+    for index in range(1, len(parts)):
+        if "/".join(parts[:index]) + "/__init__.py" not in files:
+            raise ValueError("A workspace module needs regular parent packages")
+    entry = "/".join(parts)
+    package = entry + "/__init__.py" in files
+    if (entry + ("/__main__.py" if package else ".py")) not in files:
+        raise ValueError("A workspace module needs Python source or a regular package with __main__.py")
+
+
+def workspace_module_entry(libc, directory, top):
+    plain = top + ".py"
+    namespace = False
+    try:
+        pinned = open_beneath(libc, directory, os.fsencode(top))
+    except FileNotFoundError:
+        pass
+    else:
+        try:
+            if stat.S_ISDIR(os.fstat(pinned).st_mode):
+                try:
+                    os.stat("__init__.py", dir_fd=pinned, follow_symlinks=False)
+                except FileNotFoundError:
+                    namespace = True
+                else:
+                    return top
+        finally:
+            os.close(pinned)
+    try:
+        os.stat(plain, dir_fd=directory, follow_symlinks=False)
+    except FileNotFoundError:
+        if namespace:
+            raise ValueError("Workspace Python namespace packages require a regular package layout")
+        return None
+    return plain
+
+
+def workspace_module_archive(module, folders):
+    if not valid_module_name(module):
+        raise ValueError("Use a dotted Python module name")
+    cwd = Path.cwd()
+    if not any(cwd.is_relative_to(folder) for folder in folders):
+        return None
+
+    uid = os.getuid()
+    libc = ctypes.CDLL(None, use_errno=True)
+    top = module.split(".", 1)[0]
+    files = {}
+    entries = 0
+    remaining = MODULE_LIMIT
+
+    def capture(directory, name, path, depth):
+        nonlocal entries, remaining
+        entries += 1
+        if entries > ENTRY_LIMIT or depth > DIRECTORY_DEPTH or not valid_archive_path(path):
+            raise ValueError("Workspace Python package has too many entries or an unsupported path")
+        pinned = open_beneath(libc, directory, os.fsencode(name))
+        try:
+            metadata = os.fstat(pinned)
+            if metadata.st_uid != uid:
+                raise ValueError("Workspace Python package entries must belong to the enrolled account")
+            pinned_path = f"/proc/self/fd/{pinned}"
+            if stat.S_ISDIR(metadata.st_mode):
+                opened = os.open(pinned_path, os.O_RDONLY | os.O_DIRECTORY | os.O_CLOEXEC)
+                try:
+                    with os.scandir(opened) as listing:
+                        for entry in listing:
+                            if entry.name != "__pycache__":
+                                capture(opened, entry.name, f"{path}/{entry.name}", depth + 1)
+                    current = os.fstat(opened)
+                finally:
+                    os.close(opened)
+            elif stat.S_ISREG(metadata.st_mode) and metadata.st_nlink == 1:
+                if metadata.st_size > remaining or path.endswith((".pyc", ".so")):
+                    raise ValueError("Workspace Python package exceeds the limit or contains compiled code")
+                with open(pinned_path, "rb") as source:
+                    data = source.read(metadata.st_size + 1)
+                    current = os.fstat(source.fileno())
+                if len(data) != metadata.st_size:
+                    raise ValueError("A workspace package file changed during capture")
+                remaining -= len(data)
+                files[path] = data
+            else:
+                raise ValueError("Workspace Python package entries must be regular files or directories")
+            if file_identity(current) != file_identity(metadata):
+                raise ValueError("A workspace package entry changed during capture")
+        finally:
+            os.close(pinned)
+
+    directory = os.open(".", os.O_RDONLY | os.O_DIRECTORY | os.O_CLOEXEC)
+    try:
+        if Path(os.readlink(f"/proc/self/fd/{directory}")) != cwd or os.fstat(directory).st_uid != uid:
+            raise ValueError("The enrolled workspace directory changed or has a different owner")
+        entry = workspace_module_entry(libc, directory, top)
+        if entry is None:
+            return None
+        capture(directory, entry, entry, 0)
+        if Path(os.readlink(f"/proc/self/fd/{directory}")) != cwd:
+            raise ValueError("The enrolled workspace directory moved during capture")
+    finally:
+        os.close(directory)
+
+    require_module_sources(module, files.keys())
+    with io.BytesIO() as buffer:
+        with zipfile.ZipFile(buffer, "w") as archive:
+            for path, data in sorted(files.items()):
+                archive.writestr(zipfile.ZipInfo(path), data)
+            archive.comment = ARCHIVE_COMMENT + module.encode("ascii")
+        if buffer.tell() > MODULE_LIMIT:
+            raise ValueError("Workspace Python package archive exceeds the limit")
+        return buffer.getvalue()
+
+
+def verify_workspace_module(snapshot, module):
+    comment = ARCHIVE_COMMENT + module.encode("ascii")
+    tail = ZIP_END.size + len(comment)
+    fd = snapshot.fileno()
+    size = os.fstat(fd).st_size
+    if size < tail or size > MODULE_LIMIT:
+        raise ValueError("Invalid workspace Python archive size")
+    footer = os.pread(fd, tail, size - tail)
+    magic, disk, central_disk, disk_count, count, central_size, offset, length = ZIP_END.unpack_from(footer)
+    if (magic != b"PK\x05\x06" or disk or central_disk or disk_count != count or not 1 <= count <= ENTRY_LIMIT
+            or central_size > ENTRY_LIMIT * (46 + PATH_LIMIT) or offset + central_size != size - tail
+            or length != len(comment) or footer[ZIP_END.size:] != comment):
+        raise ValueError("Workspace Python archive does not match the requested module")
+
+    top = module.split(".", 1)[0]
+    files = set()
+    try:
+        with zipfile.ZipFile(snapshot) as archive:
+            entries = archive.infolist()
+            if len(entries) != count:
+                raise ValueError("Workspace Python archive entry count changed")
+            for item in entries:
+                name = item.filename
+                if (not valid_archive_path(name) or name in files or item.orig_filename != name
+                        or not (name == top + ".py" or name.startswith(top + "/"))
+                        or name.endswith((".pyc", ".so")) or item.compress_type != zipfile.ZIP_STORED
+                        or item.compress_size != item.file_size or item.flag_bits & ~0x800 or item.extra):
+                    raise ValueError("Unsupported workspace Python archive entry")
+                files.add(name)
+    except (zipfile.BadZipFile, UnicodeError) as error:
+        raise ValueError("Invalid workspace Python archive") from error
+    require_module_sources(module, files)
+
+
+def require_administrator_location(location):
+    path = Path(location)
+    trusted_file(path)
+    trusted_file(path.resolve(strict=True))
+
+
+class AdministratorSource(importlib.machinery.SourceFileLoader):
+    def get_code(self, fullname):
+        source = self.get_filename(fullname)
+        require_administrator_location(source)
+        return self.source_to_code(self.get_data(source), source)
+
+
+class AdministratorModuleFinder(importlib.machinery.PathFinder):
+    @classmethod
+    def find_spec(cls, fullname, path=None, target=None):
+        spec = super().find_spec(fullname, path, target)
+        if spec is None:
+            return None
+        if spec.origin is not None:
+            require_administrator_location(spec.origin)
+        for location in spec.submodule_search_locations or ():
+            require_administrator_location(location)
+        if isinstance(spec.loader, importlib.machinery.SourceFileLoader):
+            # Compile the verified source without reading a separate bytecode cache.
+            spec.loader = AdministratorSource(fullname, spec.origin)
+        return spec
+
+
+def run_administrator_module(module):
+    import runpy
+
+    package_directory = Path("/usr/lib/python3/dist-packages")
+    if package_directory.is_dir():
+        require_administrator_location(package_directory)
+        sys.path.append(str(package_directory.resolve(strict=True)))
+    finder = sys.meta_path.index(importlib.machinery.PathFinder)
+    sys.meta_path[finder] = AdministratorModuleFinder
+    runpy.run_module(module, run_name="__main__", alter_sys=True)

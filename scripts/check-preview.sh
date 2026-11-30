@@ -37,7 +37,7 @@ from xml.etree import ElementTree
 from all_os_openedr.apparmor_policy import policy_path, profile_name, render_profile
 from all_os_openedr.application_protocols import FTPRequests, HTTPRequests, PATH_LIMIT
 from all_os_openedr.audit_rules import config_target, executable, login_uid, render_config_rules, render_rules
-from all_os_openedr.containment import IMMUTABLE_SEALS, LAUNCH_FAILED, has_volume_approval, launch, namespace_status, run_backend, sandbox_identity, script_runtime
+from all_os_openedr.containment import IMMUTABLE_SEALS, LAUNCH_FAILED, has_volume_approval, launch, launch_download, namespace_status, run_backend, sandbox_identity, script_runtime
 from all_os_openedr.dns_observations import DNSTrace, dns_name
 from all_os_openedr.endpoint_health import SENSORS, broker_health, forwarder_health, intake_health, sample, sensor_health
 from all_os_openedr.executable import ExecutableOpen, MAX_EXECUTABLE_SIZE, inspect_descriptor, parse_catalog, read_catalog
@@ -45,11 +45,12 @@ from all_os_openedr.executable_policy import policy_event, update_catalog
 from all_os_openedr.file_provenance import DFID_NAME, FID, INFO_HEADER, METADATA, NEW_DFID_NAME, OLD_DFID_NAME, ON_DIRECTORY, OVERFLOW, RENAME, FileProvenance, decode_events, mounted_filesystem_uuid
 from all_os_openedr.ima_audit import parse_failure as parse_ima_failure
 from all_os_openedr.ima_policy import IMA_ATTRIBUTE, IMA_SHA256_PREFIX, approve as ima_approve, policy_rules, revoke as ima_revoke, select_filesystem
-from all_os_openedr.launch_broker import DOCUMENT_LENGTH, DOCUMENT_LIMIT, MAX_MESSAGE, PEER, parse_policy, print_output, read_local_file, read_export, receive_snapshot, receive_message, receive_pipes, save_export, send_message, service, validate_reply
+from all_os_openedr.launch_broker import DOCUMENT_LENGTH, DOCUMENT_LIMIT, MAX_MESSAGE, PEER, parse_policy, print_output, read_local_file, read_export, receive_snapshot, receive_message, receive_pipes, save_export, sealed_snapshot, send_message, service, validate_reply
 from all_os_openedr.nested_display import validate_host_display, wait_for_display
 from all_os_openedr.manager import ACTIVITY_ROUTE, CONTAINMENT_ROUTE, PROCESSES_ROUTE, Index
 from all_os_openedr.network_trace import MAX_ACCOUNT_EVENTS_PER_SECOND, MAX_ACTOR_EVENTS_PER_SECOND, ObservationBudget
 from all_os_openedr.plugins import API_VERSION, Plugin, Registry
+from all_os_openedr.python_module import verify_workspace_module, workspace_module_archive
 from all_os_openedr.proc_connector import CONNECTOR, EXEC, EXIT, FORK, NETLINK, PROC, Lifecycle, StreamGap, proc_records
 from all_os_openedr.process_tree import containment_process_tree
 from all_os_openedr.protocol_observations import CLOSED_SOCKET, HEADER_BYTES, SYN, Packet, ProtocolTrace
@@ -1793,6 +1794,9 @@ for request in ({"download": "path"}, {"download": True, "application": "fixture
                 {"download": True, "interactive": True, "split_output": True, "python_repl": True},
                 {"download": True, "interactive": True, "split_output": True, "python_repl": "-", "python_stdin": "-"},
                 {"download": True, "interactive": True, "split_output": True, "python_repl": "", "arguments": ["extra"]},
+                {"download": True, "interactive": True, "python_module": "fixture"},
+                {"download": True, "interactive": True, "split_output": True, "python_module": "fixture", "python_repl": "-"},
+                {"download": True, "interactive": True, "split_output": True, "python_module": "../fixture"},
                 {"download": True, "interactive": True, "split_output": True, "terminal_selection": "a" * 64},
                 {"application": "fixture", "graphical": False}, {"application": "fixture", "graphical": "bad:1"},
                 {"download": True, "export": "host-file"}, {"download": True, "path": "/host/file"},
@@ -1809,6 +1813,51 @@ for request in ({"download": "path"}, {"download": True, "application": "fixture
             service(worker)
             assert receive_message(peer, 1)["reason"] == "invalid_request"
             read.assert_not_called()
+with TemporaryDirectory() as temporary:
+    root = Path(temporary)
+    package = root / "workspace_fixture"
+    package.mkdir()
+    (package / "__init__.py").touch()
+    (package / "__main__.py").write_text("from .helper import value\n", encoding="utf-8")
+    helper = package / "helper.py"
+    helper.write_text("value = 1\n", encoding="utf-8")
+    (package / "caf\u00e9.txt").write_text("resource", encoding="utf-8")
+    (root / "workspace_standalone").mkdir()
+    (root / "workspace_standalone.py").write_text("print('standalone')\n", encoding="utf-8")
+    previous = Path.cwd()
+    try:
+        os.chdir(root)
+        contents = workspace_module_archive("workspace_fixture", (root,))
+        assert contents == workspace_module_archive("workspace_fixture", (root,))
+        assert contents != workspace_module_archive("workspace_fixture.helper", (root,))
+        with sealed_snapshot("module-preview", (contents,)) as snapshot, \
+                patch("all_os_openedr.containment.load_launch_catalog", return_value={}), \
+                patch("all_os_openedr.containment.contain_snapshot", return_value=17) as contain:
+            verify_workspace_module(snapshot, "workspace_fixture")
+            options = SimpleNamespace(catalog=None, script_operand="python3.13", python_input=("module", "workspace_fixture"))
+            event = {}
+            assert launch_download(snapshot, options, event, reporter=lambda *_: None) == 17
+            assert event["openedr_executable_format"] == "script"
+            contain.assert_called_once()
+        with tempfile.TemporaryFile() as snapshot:
+            snapshot.write(contents)
+            snapshot.flush()
+            verify_workspace_module(snapshot, "workspace_fixture")
+            try:
+                verify_workspace_module(snapshot, "workspace_fixture.helper")
+            except ValueError:
+                pass
+            else:
+                raise AssertionError("Accepted a module archive for the wrong entry point")
+        helper.write_text("value = 2\n", encoding="utf-8")
+        assert contents != workspace_module_archive("workspace_fixture", (root,))
+        with tempfile.TemporaryFile() as snapshot:
+            snapshot.write(workspace_module_archive("workspace_standalone", (root,)))
+            snapshot.flush()
+            verify_workspace_module(snapshot, "workspace_standalone")
+        assert workspace_module_archive("workspace_fixture", ()) is None
+    finally:
+        os.chdir(previous)
 intake_path = f"{policy['filesystem']}/downloads/alex/test"
 intake_request = {"download": True, "intake_path": intake_path}
 with patch("all_os_openedr.launch_broker.PEER", SimpleNamespace(size=struct.calcsize("=iII"),
@@ -2244,8 +2293,9 @@ bash_python_operand_version=$(sh packaging/debian/bash-containment/build-local.s
 bash_python_command_version=$(sh packaging/debian/bash-containment/build-local.sh --python-command-version)
 bash_python_stdin_version=$(sh packaging/debian/bash-containment/build-local.sh --python-stdin-version)
 bash_python_console_version=$(sh packaging/debian/bash-containment/build-local.sh --python-console-version)
+bash_python_module_version=$(sh packaging/debian/bash-containment/build-local.sh --python-module-version)
 test "$(dpkg-deb --field "$package" Provides)" = \
-    "all-os-openedr-graphical-intake-selector (= $selector_version), all-os-openedr-shell-selector (= $bash_selector_version), all-os-openedr-shell-operands (= $bash_operand_version), all-os-openedr-shell-source-policy (= $bash_source_policy_version), all-os-openedr-shell-startup-policy (= $bash_startup_policy_version), all-os-openedr-shell-python-operand (= $bash_python_operand_version), all-os-openedr-shell-python-command (= $bash_python_command_version), all-os-openedr-shell-python-stdin (= $bash_python_stdin_version), all-os-openedr-shell-python-console (= $bash_python_console_version)"
+    "all-os-openedr-graphical-intake-selector (= $selector_version), all-os-openedr-shell-selector (= $bash_selector_version), all-os-openedr-shell-operands (= $bash_operand_version), all-os-openedr-shell-source-policy (= $bash_source_policy_version), all-os-openedr-shell-startup-policy (= $bash_startup_policy_version), all-os-openedr-shell-python-operand (= $bash_python_operand_version), all-os-openedr-shell-python-command (= $bash_python_command_version), all-os-openedr-shell-python-stdin (= $bash_python_stdin_version), all-os-openedr-shell-python-console (= $bash_python_console_version), all-os-openedr-shell-python-module (= $bash_python_module_version)"
 previous=
 for version in 0.1.0-nightly.20260101.gffffffffffff 0.1.0-nightly.20260101.r.9.gffffffffffff \
     0.1.0-nightly.20260101.r.10.g000000000000 0.1.0; do
