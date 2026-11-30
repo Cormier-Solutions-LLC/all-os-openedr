@@ -8,6 +8,7 @@ import json
 import os
 import platform
 import pwd
+import re
 import stat
 import subprocess
 import tempfile
@@ -40,6 +41,10 @@ LAUNCH_GROUP = "openedr-launch"
 NOLOGIN = "/usr/sbin/nologin"
 SOCKETS = ("all-os-openedr-launch.socket", "all-os-openedr-intake.socket")
 SYSTEMCTL = "/usr/bin/systemctl"
+SSHD = Path("/usr/sbin/sshd")
+SSHD_CONFIG = Path("/etc/ssh/sshd_config")
+SSH_LOGIN_GROUP = "openedr-ssh-login"
+SSH_CLIENT_ENV = {"LANG", "LC_*", "COLORTERM", "NO_COLOR", "TERM"}
 
 
 def run(*args, capture=False):
@@ -702,6 +707,41 @@ def change_login_shell(account, *, remove):
     print(json.dumps({"status": "login_restored" if remove else "login_configured", "user": username, "shell": desired}))
 
 
+def ssh_login_policy(account, connection, config):
+    username = account.pw_name
+    if account.pw_shell not in MANAGED_BASH_PATHS:
+        raise ValueError("Assign the account's OpenEDR login shell before preparing its SSH policy")
+    if not re.fullmatch(r"[A-Za-z0-9_][A-Za-z0-9_.-]*", username):
+        raise ValueError("The account name cannot be used as an OpenSSH connection user")
+    group = local_record("group", SSH_LOGIN_GROUP)
+    group_id = int(group[2]) if group is not None else 0
+    if (not group_id or grp.getgrnam(SSH_LOGIN_GROUP).gr_gid != group_id
+            or group_id not in os.getgrouplist(username, account.pw_gid)):
+        raise ValueError(f"Add the assigned local account to the dedicated {SSH_LOGIN_GROUP} group")
+    if connection is None:
+        print(f"Match Group {SSH_LOGIN_GROUP}\n    PermitUserRC no")
+        return
+
+    fields = {}
+    for entry in connection.split(","):
+        name, _, value = entry.partition("=")
+        if name not in {"host", "addr", "laddr", "lport", "rdomain"} or name in fields or not value:
+            raise ValueError("Use one value per OpenSSH connection field and omit the user field")
+        fields[name] = value
+    if not {"host", "addr", "laddr", "lport"} <= fields.keys():
+        raise ValueError("Specify host, addr, laddr and lport for the expected OpenSSH connection")
+    trusted_file(SSHD)
+    effective = run(SSHD, "-T", "-f", config, "-C", f"user={username},{connection}", capture=True).splitlines()
+    if "permituserrc no" not in effective:
+        raise ValueError(f"OpenSSH still permits user startup hooks for {username} on this connection")
+    if "permituserenvironment no" not in effective:
+        raise ValueError("The OpenSSH daemon must use PermitUserEnvironment no")
+    accepted = {name for line in effective if line.startswith("acceptenv ") for name in line.split()[1:]}
+    if accepted - SSH_CLIENT_ENV:
+        raise ValueError("Limit OpenSSH AcceptEnv to Debian's default entries and TERM")
+    print(json.dumps({"status": "ssh_user_rc_disabled", "user": username}))
+
+
 def main():
     parser = argparse.ArgumentParser(description=__doc__)
     commands = parser.add_subparsers(dest="command", required=True)
@@ -717,6 +757,10 @@ def main():
     login = commands.add_parser("login-shell", help="Assign or restore the active local account's login shell")
     login.add_argument("user")
     login.add_argument("--remove", action="store_true", help="restore the shell saved at enrollment")
+    ssh_login = commands.add_parser("ssh-login-policy", help="Render or verify per-account OpenSSH startup protection")
+    ssh_login.add_argument("user")
+    ssh_login.add_argument("--check", metavar="CONNECTION", help="verify effective policy with sshd -T for host, addr, laddr and lport")
+    ssh_login.add_argument("--config", type=Path, help="OpenSSH daemon configuration to verify (default: /etc/ssh/sshd_config)")
     commands.add_parser("use-signed-catalog", help="Use the applied signed executable policy for managed containment")
     commands.add_parser("workspace-apparmor-profile", help="Render stock interpreter protection for enrolled workspaces")
     files = commands.add_parser("download-files", help="Set or clear the selected account's download file grants")
@@ -734,6 +778,8 @@ def main():
     scope_action.add_argument("--remove", action="store_true", help="remove the configured workspace path")
     scope_action.add_argument("--allow-python", action="store_true", help="allow sandboxed Python for the enrolled account")
     args = parser.parse_args()
+    if args.command == "ssh-login-policy" and args.config is not None and args.check is None:
+        parser.error("--config requires --check")
     try:
         if os.geteuid() != 0 or platform.machine() != "x86_64":
             raise ValueError("Run this command as root on Debian 13 amd64")
@@ -764,6 +810,8 @@ def main():
                 withdraw(account)
             elif args.command == "login-shell":
                 set_login_shell(account, remove=args.remove)
+            elif args.command == "ssh-login-policy":
+                ssh_login_policy(account, args.check, args.config or SSHD_CONFIG)
             elif args.command == "download-files":
                 download_files(account, document=args.document, export=args.export)
             elif args.command == "desktop-downloads":

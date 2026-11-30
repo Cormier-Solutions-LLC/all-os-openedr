@@ -703,7 +703,28 @@ sudo all-os-openedr-enroll-intake login-shell alex
 getent passwd alex
 ```
 
-Start a new login session to use the assigned shell. Its administrator-controlled startup and sourced files can still run. User-controlled startup and sourced files are refused while the managed shell is assigned. Existing sessions keep their running shell. SSH hooks that run before the shell, sessions configured to launch a different shell, and direct launches outside this shell have separate coverage. [Debian shell registration](https://sources.debian.org/src/debianutils/5.23.2/debian/README.shells) · [OpenSSH login process](https://manpages.debian.org/trixie/openssh-server/sshd.8.en.html#LOGIN_PROCESS)
+Start a new login session to use the assigned shell. Its administrator-controlled startup and sourced files can still run. The managed shell refuses user-controlled startup and sourced files. Existing sessions keep their running shell. [Debian shell registration](https://sources.debian.org/src/debianutils/5.23.2/debian/README.shells)
+
+OpenSSH can run `~/.ssh/rc` before the assigned login shell starts. Create the dedicated `openedr-ssh-login` local group once and add only accounts with assigned OpenEDR login shells. The policy matches group membership, which Debian preserves when an administrator renames a local user with `usermod`. [OpenSSH login process](https://manpages.debian.org/trixie/openssh-server/sshd.8.en.html#LOGIN_PROCESS) · [Debian usermod](https://manpages.debian.org/trixie/passwd/usermod.8.en.html)
+
+```sh
+sudo groupadd --system openedr-ssh-login
+sudo gpasswd --add alex openedr-ssh-login
+policy=$(mktemp)
+sudo all-os-openedr-enroll-intake ssh-login-policy alex > "$policy" &&
+    sudo install -o root -g root -m 0644 "$policy" /etc/ssh/openedr-managed-login.conf
+rm -- "$policy"
+```
+
+Keep an administrator session open. Copy `/etc/ssh/sshd_config` to a root-owned candidate file such as `/etc/ssh/sshd_config.openedr-candidate`. In the candidate, insert `Include /etc/ssh/openedr-managed-login.conf` after the global directives and before any existing `Match` blocks. Debian's default drop-in directory is included near the start of the file. Use `PermitUserEnvironment no` in the global configuration and limit `AcceptEnv` to Debian's default entries (`LANG LC_* COLORTERM NO_COLOR`) and `TERM`. Keep any PAM session environment sources administrator-controlled too. Validate the full candidate with the expected client hostname, client and server addresses, and listener port for each deployed connection path. Supply `rdomain` if the listener uses a routing domain. The example uses loopback. [Debian OpenSSH configuration](https://manpages.debian.org/trixie/openssh-server/sshd_config.5.en.html) · [OpenSSH Match precedence](https://manpages.debian.org/trixie/openssh-server/sshd_config.5.en.html#Match)
+
+```sh
+sudo all-os-openedr-enroll-intake ssh-login-policy alex \
+    --config /etc/ssh/sshd_config.openedr-candidate \
+    --check host=localhost,addr=127.0.0.1,laddr=127.0.0.1,lport=22
+```
+
+After every intended check succeeds, save the previous daemon configuration, put the validated candidate in its place, reload `ssh.service`, and test a fresh connection. The check reports the effective setting for each connection, including earlier matching rules. The snippet keeps administrator hooks and other accounts' startup policy in place. Remove an account from the group with `sudo gpasswd --delete alex openedr-ssh-login` when withdrawing SSH protection. To roll back the entire configuration change, put back the saved daemon configuration, run `sudo /usr/sbin/sshd -t`, and reload the service after validation succeeds. SSH subsystems, alternate shell entry points, and direct launches outside the enrolled shell have separate coverage.
 
 Restore the saved shell before withdrawing the account or removing the Bash package. The restore record follows the local UID across username, home, and group changes, and restoration works with the local broker down. The package refuses removal while a local account still uses its registered executable.
 
