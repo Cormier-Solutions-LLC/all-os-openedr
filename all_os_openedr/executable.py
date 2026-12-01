@@ -60,7 +60,7 @@ def parse_catalog(contents):
     return catalog
 
 
-def read_catalog_record(path):
+def read_catalog_payload(path):
     flags = os.O_RDONLY | os.O_CLOEXEC | os.O_NOFOLLOW | os.O_NONBLOCK
     with os.fdopen(os.open(path, flags), "rb") as stream:
         metadata = os.fstat(stream.fileno())
@@ -70,6 +70,11 @@ def read_catalog_record(path):
         contents = stream.read(MAX_CATALOG_SIZE + 1)
         if len(contents) != metadata.st_size or file_version(metadata) != file_version(os.fstat(stream.fileno())):
             raise ValueError("catalog_changed_while_reading")
+    return contents
+
+
+def read_catalog_record(path):
+    contents = read_catalog_payload(path)
     return hashlib.sha256(contents).hexdigest(), parse_catalog(contents)
 
 
