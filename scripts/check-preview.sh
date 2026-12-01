@@ -3206,6 +3206,46 @@ perl_profile = enrollment.render_workspace_interpreters(("/home/alex/Apps",), in
 assert "/{usr/,}bin/{bash,dash,python3.13,node,nodejs,perl,perl5.40.1,perl5.40-x86_64-linux-gnu}" in perl_profile
 assert '  deny "/home/alex/Apps/**" r,' in perl_profile
 assert not any("perl" in line and line.endswith(" ix,") for line in perl_profile.splitlines())
+assert enrollment.workspace_interpreter_options(profile) == (False, False)
+assert enrollment.workspace_interpreter_options(node_profile) == (True, False)
+assert enrollment.workspace_interpreter_options(perl_profile) == (True, True)
+
+with tempfile.TemporaryDirectory() as directory:
+    installed = Path(directory) / "all-os-openedr-workspace"
+    previous = (perl_profile + "\n").encode("ascii")
+    installed.write_bytes(previous)
+    enforcing = {f"{name} (enforce)" for name in
+                 (enrollment.WORKSPACE_STOCK, *(entry[0] for entry in enrollment.WORKSPACE_LAUNCHERS))}
+    updated = (enrollment.render_workspace_interpreters(
+        ("/home/alex/New",), include_node=True, include_perl=True) + "\n").encode("ascii")
+    for stage, interruption in (("replace", KeyboardInterrupt()), ("before_publish", OSError("interrupted")),
+                                ("after_publish", OSError("interrupted")), ("after_publish", KeyboardInterrupt())):
+        def publish(path, mode, *, contents=None, replace_contents=None):
+            assert path == installed and mode == 0o644
+            if contents == updated:
+                assert replace_contents == previous and stage != "replace"
+                if stage == "after_publish":
+                    path.write_bytes(contents)
+                raise interruption
+            if contents == previous:
+                assert replace_contents == updated and stage == "after_publish"
+                path.write_bytes(contents)
+
+        replacement = [None, interruption, None] if stage == "replace" else None
+        with patch.object(enrollment, "WORKSPACE_POLICY", installed), patch.object(enrollment, "trusted_file"), \
+                patch.object(enrollment, "run"), patch.object(enrollment, "active_workspace_profiles", return_value=enforcing), \
+                patch.object(enrollment, "load_workspace_policy", side_effect=replacement) as load, \
+                patch.object(enrollment, "published_file", side_effect=publish):
+            try:
+                enrollment.install_workspace_apparmor(("/home/alex/New",))
+            except (KeyboardInterrupt, OSError) as error:
+                assert error is interruption
+            else:
+                raise AssertionError("Interrupted workspace profile publication succeeded")
+            assert [entry.args for entry in load.call_args_list] == [
+                ("--skip-kernel-load", updated), ("--replace", updated), ("--replace", previous)]
+            assert installed.read_bytes() == previous
+
 for path in ('/home/alex/{scope}', '/home/alex/bad"name', '/home/alex/\nname', '/home/alex/*'):
     try:
         enrollment.render_workspace_interpreters((path,))

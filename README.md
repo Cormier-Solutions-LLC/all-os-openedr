@@ -20,6 +20,8 @@ Debian 13 amd64 users can install the [optional Bash bundle](docs/all-os-openedr
 
 Administrators can assign OpenEDR Bash as the default login shell for an active local Debian enrollment and restore the original shell during withdrawal.
 
+Debian administrators can persist [AppArmor enforcement for enrolled workspaces](docs/all-os-openedr.md#deny-stock-interpreter-reads-in-enrolled-workspaces) and refresh it in place as enrollment changes.
+
 The [Debian package lifecycle guide](docs/all-os-openedr.md#upgrade-or-remove-the-debian-packages) covers upgrades and safe removal of an enrolled endpoint. The removal check preserves managed intake files, catalogs, and logs.
 
 On Debian 13 amd64, administrators can block writes to protected directories and restrict executables for selected accounts' scheduled jobs. The kernel enforces these controls while Wazuh is offline. [Systemd user services and timers](docs/all-os-openedr.md#protect-systemd-user-services-and-timers) · [Cron jobs](docs/all-os-openedr.md#protect-cron-jobs) · [At and batch jobs](docs/all-os-openedr.md#protect-at-and-batch-jobs)

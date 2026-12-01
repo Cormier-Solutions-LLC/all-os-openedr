@@ -18,9 +18,9 @@ from pathlib import Path
 
 from . import executable_policy
 from .apparmor_policy import (
-    ATD_PROFILE, CRON_PROFILE, WORKSPACE_LAUNCHERS, render_atd_profile, render_cron_profile, render_scheduler_dropin,
-    render_scheduler_pam, render_user_manager_dropin, render_user_manager_profile, render_workspace_interpreters,
-    trusted_file,
+    ATD_PROFILE, CRON_PROFILE, WORKSPACE_LAUNCHERS, WORKSPACE_STOCK, render_atd_profile, render_cron_profile,
+    render_scheduler_dropin, render_scheduler_pam, render_user_manager_dropin, render_user_manager_profile,
+    render_workspace_interpreters, trusted_file, workspace_interpreter_options,
 )
 from .containment import node_runtime_bindings, perl_runtime_bindings, python_runtime_bindings, runtime_library_bindings
 from .download_intake import file_identity, intake_mount_flags
@@ -47,6 +47,9 @@ LAUNCH_GROUP = "openedr-launch"
 NOLOGIN = "/usr/sbin/nologin"
 SOCKETS = ("all-os-openedr-launch.socket", "all-os-openedr-intake.socket")
 SYSTEMCTL = "/usr/bin/systemctl"
+WORKSPACE_POLICY = Path("/etc/apparmor.d/all-os-openedr-workspace")
+APPARMOR_PROFILES = Path("/sys/kernel/security/apparmor/profiles")
+APPARMOR_PARSER = Path("/usr/sbin/apparmor_parser")
 SSHD = Path("/usr/sbin/sshd")
 SSHD_CONFIG = Path("/etc/ssh/sshd_config")
 SSH_LOGIN_GROUP = "openedr-ssh-login"
@@ -742,7 +745,7 @@ def use_signed_catalog():
                       "revision": signed["revision"], "sha256": digest}))
 
 
-def workspace_apparmor_profile(*, include_node=False, include_perl=False):
+def workspace_apparmor_folders():
     _, policy = stored_policy()
     _, volume, _, _, downloads = parse_policy(policy)
     workspaces = policy.get("download_workspace_folders", {})
@@ -769,7 +772,77 @@ def workspace_apparmor_profile(*, include_node=False, include_perl=False):
                     or not path.is_dir() or path.stat().st_uid != account.pw_uid):
                 raise ValueError(f"Workspace ownership or path changed: {folder}")
             folders.append(folder)
-    print(render_workspace_interpreters(folders, include_node=include_node, include_perl=include_perl))
+    return folders
+
+
+def active_workspace_profiles():
+    with APPARMOR_PROFILES.open(encoding="utf-8", errors="surrogateescape") as profiles:
+        return {line.rstrip("\n") for line in profiles if line.startswith("all-os-openedr-workspace-")}
+
+
+def load_workspace_policy(operation, contents):
+    subprocess.run([APPARMOR_PARSER, operation, "--skip-cache"], input=contents, check=True, timeout=45)
+
+
+def install_workspace_apparmor(folders, *, include_node=False, include_perl=False):
+    trusted_file(WORKSPACE_POLICY.parent)
+    if WORKSPACE_POLICY.parent.resolve(strict=True) != WORKSPACE_POLICY.parent:
+        raise ValueError(f"Use a real AppArmor policy directory: {WORKSPACE_POLICY.parent}")
+    for directory in ("disable", "force-complain"):
+        if os.path.lexists(WORKSPACE_POLICY.parent / directory / WORKSPACE_POLICY.name):
+            raise ValueError(f"Remove the workspace profile entry from AppArmor's {directory} directory before installing")
+    run(SYSTEMCTL, "is-enabled", "--quiet", "apparmor.service")
+
+    previous = None
+    if os.path.lexists(WORKSPACE_POLICY):
+        published_file(WORKSPACE_POLICY, 0o644)
+        previous = read_contents(WORKSPACE_POLICY, MAX_POLICY)
+        if len(previous) > MAX_POLICY:
+            raise ValueError("Existing workspace AppArmor policy is too large")
+        node, perl = workspace_interpreter_options(previous.decode("utf-8").removesuffix("\n"))
+        include_node |= node
+        include_perl |= perl
+
+    enforcing = {f"{name} (enforce)" for name in (WORKSPACE_STOCK, *(entry[0] for entry in WORKSPACE_LAUNCHERS))}
+    active = active_workspace_profiles()
+    if active and (previous is None or active != enforcing):
+        raise ValueError("Existing workspace AppArmor profiles need operator review before replacement")
+    profile = render_workspace_interpreters(folders, include_node=include_node, include_perl=include_perl)
+    contents = (profile + "\n").encode("utf-8")
+    if len(contents) > MAX_POLICY:
+        raise ValueError("Workspace AppArmor policy is too large")
+    # Compile before changing kernel state. Replacement keeps the current profiles attached.
+    load_workspace_policy("--skip-kernel-load", contents)
+    try:
+        load_workspace_policy("--replace" if previous is not None else "--add", contents)
+        if active_workspace_profiles() != enforcing:
+            raise ValueError("The kernel did not report all four workspace AppArmor profiles in enforce mode")
+        published_file(WORKSPACE_POLICY, 0o644, contents=contents,
+                       replace_contents=None if previous == contents else previous)
+    except (KeyboardInterrupt, OSError, ValueError, subprocess.SubprocessError):
+        try:
+            saved = read_contents(WORKSPACE_POLICY, MAX_POLICY)
+        except FileNotFoundError:
+            saved = None
+        # Publication can fail during its checks even after making the new file visible.
+        if saved == contents and saved != previous:
+            if previous is None:
+                WORKSPACE_POLICY.unlink()
+            else:
+                try:
+                    published_file(WORKSPACE_POLICY, 0o644, contents=previous, replace_contents=contents)
+                except OSError:
+                    # A directory sync error can also occur after restoring the file.
+                    require_contents(WORKSPACE_POLICY, previous)
+        if active:
+            load_workspace_policy("--replace", previous)
+        elif active_workspace_profiles():
+            load_workspace_policy("--remove", contents)
+        if active_workspace_profiles() != active:
+            raise ValueError("Could not restore the prior kernel workspace AppArmor profiles")
+        raise
+    print(json.dumps({"status": "enforcing", "profile": str(WORKSPACE_POLICY),
+                      "workspaces": len(set(folders)), "node": include_node, "perl": include_perl}))
 
 
 def download_files(account, *, document, export):
@@ -1039,6 +1112,7 @@ def main():
     )
     workspace_apparmor.add_argument("--include-node", action="store_true", help="also restrict reads by Debian Node.js")
     workspace_apparmor.add_argument("--include-perl", action="store_true", help="also restrict reads by Debian Perl")
+    workspace_apparmor.add_argument("--install", action="store_true", help="install or replace the active workspace policy")
     services = commands.add_parser("user-service-policy", help="Render per-account systemd user service execution policy")
     services.add_argument("user")
     services.add_argument("--allow-executable", action="append", default=[], help="allow an approved root-controlled ELF program")
@@ -1114,7 +1188,12 @@ def main():
                 use_signed_catalog()
                 return 0
             if args.command == "workspace-apparmor-profile":
-                workspace_apparmor_profile(include_node=args.include_node, include_perl=args.include_perl)
+                folders = workspace_apparmor_folders()
+                options = {"include_node": args.include_node, "include_perl": args.include_perl}
+                if args.install:
+                    install_workspace_apparmor(folders, **options)
+                else:
+                    print(render_workspace_interpreters(folders, **options))
                 return 0
             account = enrolled_account(args.user)
             if args.command == "stage":
@@ -1154,6 +1233,8 @@ def main():
                 configure_ordinary_folder(account, args.folder, allow_python=args.allow_python, allow_node=args.allow_node,
                                           allow_node_project=args.allow_node_project, allow_perl=args.allow_perl,
                                           workspace=True, remove=args.remove)
+    except KeyboardInterrupt:
+        parser.exit(130, "all-os-openedr-enroll-intake: interrupted\n")
     except (argparse.ArgumentTypeError, KeyError, OSError, ValueError, RuntimeError, subprocess.SubprocessError) as error:
         parser.exit(1, f"all-os-openedr-enroll-intake: {error}\n")
     return 0
