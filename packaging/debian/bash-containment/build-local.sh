@@ -9,7 +9,7 @@ case ${1-} in
     --startup-policy-version) printf '%s\n' 1; exit ;;
     --python-operand-version) printf '%s\n' 2; exit ;;
     --node-operand-version) printf '%s\n' 1; exit ;;
-    --node-source-version) printf '%s\n' 2; exit ;;
+    --node-source-version) printf '%s\n' 3; exit ;;
     --python-command-version) printf '%s\n' 1; exit ;;
     --python-stdin-version) printf '%s\n' 1; exit ;;
     --python-console-version) printf '%s\n' 1; exit ;;

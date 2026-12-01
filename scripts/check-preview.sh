@@ -35,6 +35,7 @@ from unittest.mock import patch
 from xml.etree import ElementTree
 
 from all_os_openedr.apparmor_policy import policy_path, profile_name, render_profile
+from all_os_openedr.console_terminal import TerminalOutput, valid_dimensions
 from all_os_openedr.application_protocols import FTPRequests, HTTPRequests, PATH_LIMIT
 from all_os_openedr.audit_rules import config_target, executable, login_uid, render_config_rules, render_rules
 from all_os_openedr.containment import IMMUTABLE_SEALS, LAUNCH_FAILED, has_volume_approval, launch, launch_download, namespace_status, run_backend, sandbox_identity, script_runtime
@@ -1832,6 +1833,15 @@ with peer, worker:
         assert receive_message(peer, 1)["reason"] == "request_not_authorized"
         assert emit.call_args.args[0]["openedr_requester_uid"] == os.getuid()
         launch_app.assert_not_called()
+terminal_output = TerminalOutput()
+assert terminal_output.feed(b"\x1b[2") == b""
+assert terminal_output.feed(b"Kline\r\n\x1b]52;ignored") == b"\x1b[2Kline\r\n"
+assert terminal_output.feed(b"\x1b\\\x1bPignored\x1b\\\x1b[?25l\x1b[99999G\xe2\x82") == b""
+assert terminal_output.feed(b"\xac", final=True) == "\u20ac".encode("utf-8")
+assert terminal_output.feed(b"\x1b[2J\x1b[1;2H\x1b[3A\x1b[8m\x1b[81G\x1b[0J\x1b[33m") == b"\x1b[0K\x1b[33m"
+assert valid_dimensions(24, 80)
+assert not valid_dimensions(True, 80)
+assert not valid_dimensions(24, 1001)
 for request in ({"download": "path"}, {"download": True, "application": "fixture"},
                 {"download": True, "interactive": True, "graphical": True},
                 {"download": True, "split_output": True},
@@ -1849,6 +1859,9 @@ for request in ({"download": "path"}, {"download": True, "application": "fixture
                 {"download": True, "interactive": True, "split_output": True, "node_command": "eval", "node_module": 1},
                 {"download": True, "interactive": True, "split_output": True, "node_project": 1},
                 {"download": True, "interactive": True, "split_output": True, "node_project": True, "node_stdin": "-"},
+                {"download": True, "interactive": True, "node_repl": True, "rows": False, "columns": 80},
+                {"download": True, "interactive": True, "node_repl": True, "rows": 24, "columns": 80, "arguments": []},
+                {"download": True, "interactive": True, "node_repl": True, "rows": 24, "columns": 1001},
                 {"download": True, "interactive": True, "split_output": True, "node_operand": True,
                  "python_operand": True, "terminal_selection": "a" * 64},
                 {"download": True, "interactive": True, "split_output": True, "python_operand": True,

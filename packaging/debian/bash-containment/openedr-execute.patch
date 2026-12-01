@@ -10,7 +10,7 @@
 +#include <sys/wait.h>
 
  #if !defined (errno)
-@@ -5948,4 +5953,691 @@
+@@ -5948,4 +5953,694 @@
  /* Call execve (), handling interpreting shell scripts, and handling
     exec failures. */
 +static char *const openedr_environment[] = {"PATH=/usr/bin:/bin", "LANG=C.UTF-8", (char *) 0};
@@ -472,6 +472,9 @@
 +        return 0;
 +      if (route == OPENEDR_CONTAINED)
 +        {
++          if (!module && !separator && isatty (STDIN_FILENO) &&
++              (source == 0 || (args[2] == 0 && (STREQ (source, "-i") || STREQ (source, "--interactive")))))
++            return openedr_client_launch ("--run-node-repl", "", identity, args + index + (source != 0));
 +          if (source == 0 || STREQ (source, "-"))
 +            {
 +              if (!isatty (STDIN_FILENO))
@@ -702,7 +705,7 @@
 +
  int
  shell_execve (command, args, env)
-@@ -5956,4 +6639,14 @@
+@@ -5956,4 +6642,14 @@
    char sample[HASH_BANG_BUFSIZ];
    int sample_len;
 +
@@ -717,7 +720,7 @@
 +    return i;
 
    SETOSTYPE (0);		/* Some systems use for USG/POSIX semantics */
-@@ -5962,4 +6664,11 @@
+@@ -5962,4 +6667,11 @@
    CHECK_TERMSIG;
    SETOSTYPE (1);
 +

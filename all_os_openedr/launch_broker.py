@@ -29,6 +29,10 @@ from pathlib import Path
 from types import SimpleNamespace
 
 from .apparmor_policy import trusted_file
+from .console_terminal import (
+    TERMINAL_READY, TerminalInterrupted, open_caller_terminal, private_terminal, relay_terminal, terminal_dimensions,
+    valid_dimensions,
+)
 from .containment import (
     IMMUTABLE_SEALS, LAUNCH_FAILED, MEMFD_NOEXEC, PYTHON_EXECUTABLE, emit, launch, launch_download, launch_event, sandbox,
     valid_runtime_libraries,
@@ -68,7 +72,7 @@ SHELL_COMMANDS = {"--run-bash-command": "bash", "--run-dash-command": "dash"}
 SHELL_STDIN = {"--run-bash-stdin": "bash", "--run-dash-stdin": "dash"}
 STDIN_SOURCE_LIMIT = 1024 * 1024
 STDIN_SOURCE_TIMEOUT = 10
-PYTHON_CONSOLE_TIMEOUT = 120
+CONSOLE_TIMEOUT = 120
 PYTHON_CONSOLE_SOURCE = (
     b"import sys\n"
     b"from _sitebuiltins import Quitter\n"
@@ -76,6 +80,7 @@ PYTHON_CONSOLE_SOURCE = (
     b"quit, exit = Quitter('quit', 'Ctrl-D'), Quitter('exit', 'Ctrl-D')\n"
     b"sys.ps1 = '[OpenEDR] >>> '\n"
 )
+NODE_CONSOLE_SOURCE = b"OpenEDR Node.js interactive console v1\n"
 MAX_VIEWER_SESSION = 600
 OUTPUT_LIMIT = 256 * 1024
 DOCUMENT_LIMIT = 8 * 1024 * 1024
@@ -1018,6 +1023,36 @@ def run_workspace_python_module(module, arguments, *, digest_only=False):
         return LAUNCH_FAILED
 
 
+def run_node_console():
+    if sys.stdin is None or sys.stdout is None:
+        return LAUNCH_FAILED
+    try:
+        with open_caller_terminal(sys.stdin.fileno(), sys.stdout.fileno()) as terminal, \
+                socket.socket(socket.AF_UNIX, socket.SOCK_STREAM) as connection:
+            rows, columns = terminal_dimensions(terminal)
+            connection.settimeout(3)
+            connection.connect(SOCKET_PATH)
+            send_message(connection, {"download": True, "interactive": True, "node_repl": True,
+                                      "rows": rows, "columns": columns})
+            connection.settimeout(LAUNCH_TIMEOUT + 10)
+            if connection.recv(1, socket.MSG_PEEK) == TERMINAL_READY:
+                with receive_descriptors(connection, TERMINAL_READY, 1) as (master,):
+                    if not relay_terminal(terminal, master, output_limit=OUTPUT_LIMIT, timeout=CONSOLE_TIMEOUT + 15):
+                        print("Node.js console exceeded the output limit", file=sys.stderr)
+                        return LAUNCH_FAILED
+            reply = receive_message(connection, LAUNCH_TIMEOUT + 10)
+            validate_reply(reply, False)
+    except TerminalInterrupted as error:
+        return 128 + error.signum
+    except KeyboardInterrupt:
+        return 130
+    except (OSError, ValueError, RuntimeError) as error:
+        print(f"Node.js console unavailable: {error}", file=sys.stderr)
+        return LAUNCH_FAILED
+    print(f"{reply['decision']} {reply['reason']} {reply['event_id']}", file=sys.stderr)
+    return reply["exit_code"]
+
+
 def run_terminal_native(identity, path):
     try:
         path = str(Path(path).absolute())
@@ -1197,7 +1232,8 @@ def service(connection, *, intake_only=False):
     shell = request.get("shell_stdin" if shell_stdin else "shell_command")
     node_stdin = "node_stdin" in request
     node_project = "node_project" in request
-    node_source = node_project or node_stdin or "node_command" in request
+    node_console = "node_repl" in request
+    node_source = node_console or node_project or node_stdin or "node_command" in request
     operand_fields = request.keys() & SCRIPT_OPERANDS.keys()
     operand_field = next(iter(operand_fields), None)
     ordinary_kind = request.get("ordinary_kind")
@@ -1224,6 +1260,10 @@ def service(connection, *, intake_only=False):
         valid = (not intake_only and request.keys() <= {*required, "arguments", *fields}
                  and all(request.get(field) is True for field in required) and shell in ("bash", "dash")
                  and (valid_shell_name(request.get("shell_name")) if shell_stdin else bool(request.get("arguments"))))
+    elif node_console:
+        valid = (not intake_only and request.keys() == {"download", "interactive", "node_repl", "rows", "columns"}
+                 and all(request[field] is True for field in ("download", "interactive", "node_repl"))
+                 and valid_dimensions(request["rows"], request["columns"]))
     elif node_source:
         required = ("download", "interactive", "split_output")
         valid = not intake_only and all(request.get(field) is True for field in required)
@@ -1309,6 +1349,10 @@ def service(connection, *, intake_only=False):
         event["openedr_containment_interpreter"] = shell
         script_operand = shell
         script_input = ("stdin", request["shell_name"]) if shell_stdin else ("command",)
+    elif node_console:
+        event["openedr_containment_application"] = "Node.js console"
+        script_operand = "node"
+        script_input = ("console",)
     elif node_project:
         event["openedr_containment_application"] = "Node.js project"
         event["openedr_containment_interpreter"] = "node"
@@ -1335,11 +1379,15 @@ def service(connection, *, intake_only=False):
         allow_python=app.get("python", False) or uid in app.get("python_uids", ()),
         allow_node=app.get("node", False) or uid in app.get("node_uids", ()),
     )
-    if python_console:
-        options.timeout = PYTHON_CONSOLE_TIMEOUT
+    if python_console or node_console:
+        options.timeout = CONSOLE_TIMEOUT
     if (python_source and not options.allow_python) or (node_source and not options.allow_node):
         block("interpreter_not_allowed")
         return
+    if node_console:
+        options.console_streams = lambda: private_terminal(
+            (request["rows"], request["columns"]), lambda master: send_descriptors(connection, TERMINAL_READY, master),
+        )
     if request.get("viewer_ready"):
         def announce_ready():
             connection.settimeout(3)
@@ -1378,7 +1426,7 @@ def service(connection, *, intake_only=False):
                 event["openedr_containment_audit_session"] = session_id
         if download or requested:
             client_io = requested - {"document"} if intake_viewer else requested
-            if client_io or not intake_only:
+            if not node_console and (client_io or not intake_only):
                 send_message(connection, IO_READY)
 
             # EOF or additional control data ends the session. Input EOF arrives on the pipe.
@@ -1390,6 +1438,8 @@ def service(connection, *, intake_only=False):
             try:
                 if python_console:
                     snapshot = stack.enter_context(sealed_snapshot("openedr-python-console", (PYTHON_CONSOLE_SOURCE,)))
+                elif node_console:
+                    snapshot = stack.enter_context(sealed_snapshot("openedr-node-console", (NODE_CONSOLE_SOURCE,)))
                 elif operand_field is not None or ordinary_kind is not None:
                     snapshot, path = stack.enter_context(receive_ordinary_selection(
                         connection, folders=app.get("folders", {}).get(str(uid), ()), uid=uid,
@@ -1443,7 +1493,7 @@ def service(connection, *, intake_only=False):
             except (OSError, ValueError):
                 block("invalid_document")
                 return
-        if "interactive" in requested:
+        if "interactive" in requested and not node_console:
             try:
                 launch_io["streams"] = stack.enter_context(receive_pipes(connection, split_output=split_output))
             except (OSError, ValueError):
@@ -1693,6 +1743,11 @@ def client_main(args=None, *, input_enabled=True, expected_document=None, report
         return run_interpreter_source(args[2], args[4:])
     if len(args) >= 4 and args[0] in ("--run-node-eval", "--run-node-print") and args[1] == "" and args[3] == "--":
         return run_interpreter_source(args[2], args[4:], node_mode=args[0].removeprefix("--run-node-"))
+    if args == ["--run-node-repl", "", "", "--"]:
+        return run_node_console()
+    if args == ["--node-console-digest"]:
+        print(hashlib.sha256(NODE_CONSOLE_SOURCE).hexdigest())
+        return 0
     if len(args) == 2 and args[0] == "--node-project-digest":
         route, identity = identify_terminal_selection(args[1], shell=True, bash_operand=True)
         if route == ORDINARY_BASH_OPERAND:

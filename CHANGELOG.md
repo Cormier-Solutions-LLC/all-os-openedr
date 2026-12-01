@@ -2,6 +2,7 @@
 
 ## 0.6.0 preview
 
+- Contain interactive Node.js sessions from enrolled Debian 13 terminals before the first prompt.
 - Contain bounded Debian 13 Node.js projects and their local JavaScript and JSON dependencies through the enrolled shell.
 - Contain standalone Node.js ES module files, eval, and noninteractive stdin in the Debian 13 enrolled shell.
 - Contain Node.js eval, print, and noninteractive stdin source in the Debian 13 enrolled shell.
