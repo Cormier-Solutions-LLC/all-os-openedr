@@ -1260,6 +1260,7 @@ with TemporaryDirectory() as directory:
 assert parse_sandbox_activity(b"17 302 1067000 59 3\n", "endpoint", boot, 999) is None
 cap = parse_sandbox_activity(b"17 302 1068000 limit 0\n", "endpoint", boot, 999)
 clock = [2000000]
+budget_started = clock[0]
 budget = ActivityBudget(lambda: clock[0])
 recorded = [result for idx in range(320)
             if (result := budget.admit({**opened, "openedr_pid": 302 + idx % 4})) is not None]
@@ -1273,6 +1274,33 @@ assert reordered.admit(opened) == opened and reordered.admit(network) == network
 assert reordered.admit(cap) is None
 clock[0] += 151 * 10**9
 assert budget.admit(network) is None
+assert budget.admit({**network, "openedr_kernel_monotonic_ns": clock[0]}) is None
+assert budget.admit({**network, "openedr_containment_audit_session": 18,
+                     "openedr_kernel_monotonic_ns": clock[0]}) is not None
+clock[0] = budget_started + 810 * 10**9
+delivery_boundary = {**network, "openedr_kernel_monotonic_ns": clock[0] - 90 * 10**9}
+assert budget.admit(delivery_boundary) is None
+other_session = {**delivery_boundary, "openedr_containment_audit_session": 18}
+assert budget.admit(other_session) == other_session
+assert 17 in budget.sessions
+clock[0] += 1
+assert budget.admit(other_session) is None
+assert budget.admit({**network, "openedr_containment_audit_session": 19,
+                     "openedr_kernel_monotonic_ns": clock[0]}) is not None
+assert 17 not in budget.sessions
+runtime_dir = Path("packaging/debian")
+runtime_seconds = max(int(re.search(r"^RuntimeMaxSec=(\d+)s$", unit.read_text(), re.M)[1])
+                      for unit in (runtime_dir / f"all-os-openedr-{name}@.service" for name in ("launch", "intake")))
+assert sandbox_audit.SESSION_EXPIRY_NS >= (
+    runtime_seconds * 10**9 + sandbox_audit.BROKER_STOP_GRACE_NS + sandbox_audit.MAX_DELIVERY_NS
+)
+assert sandbox_audit.MAX_SESSIONS * 150 * 10**9 >= 4096 * sandbox_audit.SESSION_EXPIRY_NS
+capacity = ActivityBudget(lambda: clock[0])
+for session in range(sandbox_audit.MAX_SESSIONS):
+    assert capacity.admit({**network, "openedr_containment_audit_session": session,
+                           "openedr_kernel_monotonic_ns": clock[0]}) is not None
+assert capacity.admit({**network, "openedr_containment_audit_session": sandbox_audit.MAX_SESSIONS,
+                       "openedr_kernel_monotonic_ns": clock[0]}) is None
 with patch.object(index, "execute", side_effect=[
     [hit({**anchor, "openedr_uid": "999", "openedr_containment_audit_session": "17"})],
     [hit({**network, "openedr_executable_path": "/omit-from-activity"}), hit(opened), hit(cap)],

@@ -25,12 +25,15 @@ RECORD = re.compile(
 )
 OPERATIONS = {b"2": "open", b"41": "socket", b"85": "creat", b"257": "openat", b"437": "openat2"}
 MAX_RECORDS = 128
-MAX_SESSIONS = 4096
 LOG_MAX_BYTES = 16 * 1024 * 1024
 LOG_BACKUPS = 3
 MAX_DELIVERY_NS = 90 * 10**9
-# Keep the budget longer than the 45-second broker lifetime plus delivery allowance.
-SESSION_EXPIRY_NS = 150 * 10**9
+BROKER_STOP_GRACE_NS = 90 * 10**9
+# Cover the longest packaged broker runtime, the default systemd stop grace,
+# and delayed delivery. Quiet viewers must keep their original allowance.
+SESSION_EXPIRY_NS = 630 * 10**9 + BROKER_STOP_GRACE_NS + MAX_DELIVERY_NS
+# Retain capacity for at least the previous 4096 sessions per 150 seconds.
+MAX_SESSIONS = 24_576
 
 
 def start_audit_session(uid, proc=Path("/proc/self")):
@@ -97,7 +100,7 @@ class ActivityBudget:
         # scopes each record, so the writer can retain one budget across the gap.
         while self.sessions:
             oldest = next(iter(self.sessions))
-            if now - self.sessions[oldest][0] < SESSION_EXPIRY_NS:
+            if now - self.sessions[oldest][0] <= SESSION_EXPIRY_NS:
                 break
             del self.sessions[oldest]
         state = self.sessions.get(session)
