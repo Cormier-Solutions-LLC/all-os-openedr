@@ -795,6 +795,35 @@ Add `session include all-os-openedr-cron` after the stock session rules in `/etc
 
 To roll back, remove the `session include all-os-openedr-cron` line and `71-openedr.conf`, reload systemd, and restart `cron.service`. Remove the generated PAM file and unload the AppArmor policy after the confined jobs have exited.
 
+#### Protect at and batch jobs
+
+On Debian 13 amd64, `atd` opens a PAM session for the job owner and runs the saved `at` or `batch` script through Dash. For selected accounts, the PAM rules require the account's enforcing AppArmor policy. Dash then enters a separate job profile before reading the queued script. The kernel denies writes in protected directories and restricts executable launches even while Wazuh is offline. The daemon uses the installed system mail transport to deliver ordinary job output. [Debian atd source](https://sources.debian.org/src/at/3.2.5-2.2/atd.c) · [Debian at manual](https://manpages.debian.org/trixie/at/at.1.en.html)
+
+Install Debian's `at`, `apparmor`, and `libpam-apparmor` packages. The following procedure assumes the packaged `atd` unit and no separate AppArmor profile for that daemon. The generator detects the installed root-controlled `/usr/sbin/sendmail` target if available. Re-render and reload the policy if you change that target. For a shared policy, add `--additional-user NAME` to both the profile and PAM generator calls.
+
+```sh
+(
+    set -eu
+    work=$(mktemp -d)
+    trap 'rm -f -- "$work/profile" "$work/pam" "$work/drop-in"; rmdir -- "$work"' EXIT
+    sudo all-os-openedr-enroll-intake atd-policy alex \
+        --allow-executable /usr/bin/tee \
+        --protect-tree /srv/protected-records \
+        --protect-tree /mnt/protected-share > "$work/profile"
+    sudo all-os-openedr-enroll-intake atd-policy alex --format pam > "$work/pam"
+    sudo all-os-openedr-enroll-intake atd-policy alex --format systemd > "$work/drop-in"
+    sudo apparmor_parser -r "$work/profile"
+    sudo install -o root -g root -m 0644 "$work/profile" /etc/apparmor.d/all-os-openedr-atd
+    sudo install -o root -g root -m 0644 "$work/pam" /etc/pam.d/all-os-openedr-atd
+    sudo install -d -o root -g root -m 0755 /etc/systemd/system/atd.service.d
+    sudo install -o root -g root -m 0644 "$work/drop-in" /etc/systemd/system/atd.service.d/71-openedr.conf
+)
+```
+
+Add `session include all-os-openedr-atd` after the existing session rules in `/etc/pam.d/atd`. Reload systemd and restart `atd.service`. The policy applies when a job starts, including jobs already in the queue. Verify an approved job and its mail output, a denied command, and a denied write. Inspect the kernel journal for denials. If the enforcing profile is unavailable, jobs for selected accounts cannot start and unrelated accounts continue to use the ordinary queue.
+
+To roll back, remove the PAM include and `71-openedr.conf`, reload systemd, and restart `atd.service`. Remove the generated PAM file and unload its AppArmor profiles when the affected jobs have exited.
+
 #### Protected SFTP transfers
 
 Use a dedicated SFTP listener for accounts that need file transfer and the managed shell. The listener runs `internal-sftp` inside a root-owned jail, with the account's `transfer` directory as its writable area. Mount a dedicated ext4 filesystem at `/var/lib/all-os-openedr-sftp`. OpenSSH requires root ownership and root-only write access on each component of the jail path. Keep protected files on other filesystems so no hard link can share an inode with a transfer file. The checker rejects nested mounts and other mounts of the transfer filesystem. Provision a separate public key for transfer. The example binds a loopback listener on port 2222. Select the address and port intended for your transfer clients. [OpenSSH chroot configuration](https://manpages.debian.org/trixie/openssh-server/sshd_config.5.en.html#ChrootDirectory) · [SFTP-server options](https://manpages.debian.org/trixie/openssh-sftp-server/sftp-server.8.en.html)

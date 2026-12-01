@@ -15,6 +15,17 @@ WORKSPACE_LAUNCHERS = (
      "enforce,attach_disconnected"),
 )
 CRON_PROFILE = "all-os-openedr-cron"
+ATD_PROFILE = "all-os-openedr-atd"
+SCHEDULER_RUNTIME = Path("/usr/lib/x86_64-linux-gnu")
+SCHEDULER_PAM_PERMISSIONS = (
+    "    capability setuid,",
+    "    capability setgid,",
+    "    capability audit_write,",
+    "    capability dac_override,",
+    "    signal (send, receive),",
+    "    network unix dgram,",
+    "    network netlink raw,",
+)
 
 
 def profile_name(value):
@@ -177,69 +188,99 @@ def render_user_manager_dropin(uid):
             "NoNewPrivileges=yes")
 
 
-def cron_accounts(names):
+def scheduler_accounts(names):
     accounts = sorted(set(names))
     if not accounts or any(name == "root" or not re.fullmatch(r"[A-Za-z0-9][A-Za-z0-9_.-]*", name)
                            for name in accounts):
-        raise ValueError("Select named local cron accounts beginning with a letter or digit")
+        raise ValueError("Select named local scheduler accounts beginning with a letter or digit")
     return accounts
 
 
-def render_cron_profile(names, executables, protected_trees, *, libraries=()):
+def scheduler_paths(executables, libraries, protected_trees):
     if not protected_trees:
-        raise ValueError("Select protected directory trees for cron jobs")
-    runtime = Path("/usr/lib/x86_64-linux-gnu")
-    trusted_file(runtime)
-    programs = {policy_path(str(path)) for path in (*executables, "/usr/bin/dash", "/usr/bin/grep")}
+        raise ValueError("Select protected directory trees for scheduled jobs")
+    trusted_file(SCHEDULER_RUNTIME)
+    programs = {policy_path(str(path)) for path in executables}
     libraries = {policy_path(str(path)) for path in libraries}
     for path in programs | libraries:
         trusted_file(path)
         with path.open("rb") as binary:
             if binary.read(4) != b"\x7fELF":
-                raise ValueError(f"Approved cron code must be a root-controlled ELF file: {path}")
+                raise ValueError(f"Approved scheduler code must be a root-controlled ELF file: {path}")
         if path in programs and (not os.access(path, os.X_OK) or path.stat().st_mode & 0o6000
                                  or "security.capability" in os.listxattr(path)):
-            raise ValueError(f"Approved cron commands must be executable and grant no privileges: {path}")
+            raise ValueError(f"Approved scheduler commands must be executable and grant no privileges: {path}")
     trees = {policy_path(str(path), directory=True) for path in protected_trees}
+    return programs, libraries, trees
+
+
+def scheduler_job_rules(programs, libraries, trees, indent):
+    yield f'{indent}/** rwlk,'
+    yield f'{indent}"{SCHEDULER_RUNTIME}/**" mr,'
+    for program in sorted(programs):
+        yield f'{indent}"{program}" rix,'
+    for library in sorted(libraries):
+        yield f'{indent}"{library}" mr,'
+    for tree in sorted(trees):
+        for suffix in ("/", "/**"):
+            yield f'{indent}audit deny "{tree}{suffix}" wkl,'
+            yield f'{indent}audit deny "{tree}{suffix}" a,'
+
+
+def render_cron_profile(names, executables, protected_trees, *, libraries=()):
+    paths = scheduler_paths((*executables, "/usr/bin/dash", "/usr/bin/grep"), libraries, protected_trees)
     lines = ["abi <abi/4.0>,", "", f"profile {CRON_PROFILE} flags=(enforce) {{", "  allow all,", "  /** pux,"]
-    for name in cron_accounts(names):
-        lines.extend((
-            f"  hat {name} flags=(enforce) {{",
-            "    capability setuid,",
-            "    capability setgid,",
-            "    capability audit_write,",
-            "    capability dac_override,",
-            "    signal (send, receive),",
-            "    network unix dgram,",
-            "    network netlink raw,",
-            "    /** rwlk,",
-            f'    "{runtime}/**" mr,',
-        ))
-        lines.extend(f'    "{program}" rix,' for program in sorted(programs))
-        lines.extend(f'    "{library}" mr,' for library in sorted(libraries))
-        for tree in sorted(trees):
-            for suffix in ("/", "/**"):
-                lines.append(f'    audit deny "{tree}{suffix}" wkl,')
-                lines.append(f'    audit deny "{tree}{suffix}" a,')
-        lines.append("  }")
+    for name in scheduler_accounts(names):
+        lines.extend((f"  hat {name} flags=(enforce) {{", *SCHEDULER_PAM_PERMISSIONS,
+                      *scheduler_job_rules(*paths, indent="    "), "  }"))
     lines.append("}")
     return "\n".join(lines)
 
 
-def render_cron_pam(names):
+def render_atd_profile(names, executables, protected_trees, *, libraries=()):
+    paths = scheduler_paths(executables, libraries, protected_trees)
+    accounts = scheduler_accounts(names)
+    shell = policy_path("/usr/bin/dash")
+    verifier = policy_path("/usr/bin/grep")
+    for path in (shell, verifier):
+        trusted_file(path)
+    sendmail = Path("/usr/sbin/sendmail")
+    mail_rule = ()
+    if sendmail.exists():
+        mailer = policy_path(str(sendmail))
+        trusted_file(mailer)
+        if mailer in (shell, verifier) or not os.access(mailer, os.X_OK):
+            raise ValueError(f"Select a runnable system mail transport through /usr/sbin/sendmail: {mailer}")
+        # Only the daemon's post-job path can hand output to the existing mailer.
+        mail_rule = (f'    "{mailer}" PUx,',)
+    lines = ["abi <abi/4.0>,", "", f"profile {ATD_PROFILE} flags=(enforce) {{", "  allow all,", "  /** pux,"]
+    for name in accounts:
+        lines.extend((
+            f"  hat {name} flags=(enforce) {{", *SCHEDULER_PAM_PERMISSIONS,
+            "    /** rwlk,", f'    "{SCHEDULER_RUNTIME}/**" mr,',
+            f'    "{verifier}" rix,', f'    "{shell}" Px -> {ATD_PROFILE}-job-{name},', *mail_rule, "  }",
+        ))
+    lines.append("}")
+    for name in accounts:
+        lines.extend(("", f"profile {ATD_PROFILE}-job-{name} flags=(enforce) {{", "  signal (receive),",
+                      *scheduler_job_rules(*paths, indent="  "), "}"))
+    return "\n".join(lines)
+
+
+def render_scheduler_pam(profile, names):
     lines = []
-    for name in cron_accounts(names):
+    for name in scheduler_accounts(names):
         lines.extend((
             f"session [success=2 auth_err=ignore default=die] pam_succeed_if.so quiet user != {name}",
             "session requisite pam_apparmor.so order=user",
             f"session requisite pam_exec.so type=open_session /usr/bin/grep -Fxq "
-            f"[{CRON_PROFILE}//{name} (enforce)] /proc/self/attr/apparmor/current",
+            f"[{profile}//{name} (enforce)] /proc/self/attr/apparmor/current",
         ))
     return "\n".join(lines)
 
 
-def render_cron_dropin():
-    return f"[Unit]\nAfter=apparmor.service\n\n[Service]\nAppArmorProfile=-{CRON_PROFILE}"
+def render_scheduler_dropin(profile):
+    return f"[Unit]\nAfter=apparmor.service\n\n[Service]\nAppArmorProfile=-{profile}"
 
 
 def main():
