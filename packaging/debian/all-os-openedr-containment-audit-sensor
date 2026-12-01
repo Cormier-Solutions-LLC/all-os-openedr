@@ -8,5 +8,6 @@ profile all-os-openedr-containment-audit-sensor flags=(enforce,attach_disconnect
   /usr/lib/all-os-openedr/all-os-openedr-containment-audit rix,
 
   /var/log/all-os-openedr-containment-audit/ r,
-  /var/log/all-os-openedr-containment-audit/events.jsonl rw,
+  /var/log/all-os-openedr-containment-audit/events.lock rwk,
+  /var/log/all-os-openedr-containment-audit/events.jsonl{,.[1-3]} rw,
 }
