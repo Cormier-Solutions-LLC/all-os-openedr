@@ -694,7 +694,7 @@ The sandbox mounts the Debian interpreter, its shared libraries, and the six pac
 
 #### Run executable Perl scripts in containment
 
-On Debian 13 amd64, grant sandboxed base Perl for an already enrolled account and workspace. For ordinary workspace paths, render and load the stock interpreter policy below with `--include-perl` to enforce the broker route for file reads by Debian's Perl binaries. Run the executable script itself from the enrolled shell. The grant also applies to that account's managed download launches. Use `--deny-perl` with the same workspace command to withdraw the grant while keeping the workspace enrolled.
+On Debian 13 amd64, grant sandboxed base Perl for an already enrolled account and workspace. For ordinary workspace paths, install the stock interpreter policy below with `--install --include-perl` to enforce the broker route for file reads by Debian's Perl binaries. Run the executable script itself from the enrolled shell. The grant also applies to that account's managed download launches. Use `--deny-perl` with the same workspace command to withdraw the grant while keeping the workspace enrolled.
 
 ```sh
 sudo all-os-openedr-enroll-intake workspace USER /home/USER/Apps --allow-perl
@@ -711,42 +711,17 @@ For a managed service, pass the executable script's absolute path to `all-os-ope
 
 #### Deny stock interpreter reads in enrolled workspaces
 
-On Debian 13 amd64 with AppArmor enabled, render a profile from the active workspace enrollment. Check for site profiles that already attach to Debian Bash, Dash, or Python 3.13 before installing it. The profile denies these interpreters all file reads under enrolled paths, including data or configuration opened by a script running from another directory. Other document readers retain their existing access. Run scripts in those folders through All OS OpenEDR Bash or Nautilus to use the local catalog and containment. AppArmor suppresses routine read denial messages to bound log traffic. Broker verdicts remain in the local event log.
+On Debian 13 amd64 with AppArmor enabled at boot, install a profile from the active workspace enrollment. Before installing it, check for site profiles that already attach to the Debian Bash, Dash, Python 3.13, or optional interpreter binaries. The profile denies these interpreters file reads under enrolled paths, including data or configuration opened by a script running from another directory. Run scripts in those folders through All OS OpenEDR Bash or Nautilus to use the local catalog and containment. AppArmor suppresses routine read denial messages to bound log traffic. Broker verdicts remain in the local event log.
 
-Add `--include-node` to the profile renderer to deny reads under those paths by new processes started from Debian's stock `node` and `nodejs` binaries. Check the stock Node.js mount paths for existing profiles before loading the rendered policy.
-
-Add `--include-perl` to cover Debian 13's stock `perl` binary and packaged versioned aliases. Check for existing profiles before loading the policy. This option can be combined with `--include-node`.
+Add `--include-node` to cover Debian's stock `node` and `nodejs` binaries. Add `--include-perl` to cover the stock `perl` binary and packaged aliases. The install command preserves both options when refreshing a previously generated profile. Run without `--install` to print the policy for inspection.
 
 ```sh
-(
-    set -eu
-    profile=$(mktemp)
-    staged=
-    trap 'if [ -n "$staged" ]; then sudo rm -- "$staged"; fi; rm -- "$profile"' EXIT
-    installed=/etc/apparmor.d/all-os-openedr-workspace
-    profiles=/sys/kernel/security/apparmor/profiles
-    test ! -e "$installed"
-    sudo test -r "$profiles"
-    if sudo grep -q '^all-os-openedr-workspace-' "$profiles"; then
-        printf '%s\n' 'Unload the existing workspace profiles before installing.' >&2
-        exit 1
-    fi
-    sudo all-os-openedr-enroll-intake workspace-apparmor-profile > "$profile"
-    staged=$(sudo mktemp /etc/.all-os-openedr-workspace.XXXXXXXX)
-    sudo install -o root -g root -m 0644 "$profile" "$staged"
-    sudo apparmor_parser -Q -K "$staged"
-    active='^all-os-openedr-workspace-(stock|client|desktop|broker) \(enforce\)$'
-    if ! { sudo apparmor_parser -a -K "$staged" &&
-           test "$(sudo grep -Ec "$active" "$profiles")" -eq 4 &&
-           sudo ln -T -- "$staged" "$installed"; }; then
-        sudo apparmor_parser -R -K "$staged"
-        exit 1
-    fi
-    sudo cmp "$profile" "$installed"
-)
+sudo all-os-openedr-enroll-intake workspace-apparmor-profile --install
 ```
 
-After loading, start new interpreter processes and check the denials with harmless files. When workspace enrollment changes, use the rollback commands, then render and install the profile again. The profile covers new processes started from the named stock binaries when they open files in the selected paths. Different binaries, existing unconfined processes, command strings, and input read from elsewhere fall outside this policy. [Debian AppArmor policy syntax](https://manpages.debian.org/trixie/apparmor/apparmor.d.5.en.html) · [Debian profile loader](https://manpages.debian.org/trixie/apparmor/apparmor_parser.8.en.html)
+After loading, start new interpreter processes and check the denials with harmless files. After adding or removing a workspace, run the install command again. It compiles the candidate, replaces the active profiles in place, verifies enforce mode, and saves the result for the next boot. A site-edited profile, a disable or force-complain marker, or unexpected loaded profile state requires operator review. Different binaries, existing unconfined processes, command strings, and input read from elsewhere fall outside this policy. [Debian AppArmor policy syntax](https://manpages.debian.org/trixie/apparmor/apparmor.d.5.en.html) · [Debian profile loader](https://manpages.debian.org/trixie/apparmor/apparmor_parser.8.en.html)
+
+Use the following commands when retiring the workspace policy, removing the final enrolled workspace, or changing which optional interpreters it covers. Stop affected launches during this change.
 
 ```sh
 installed=/etc/apparmor.d/all-os-openedr-workspace

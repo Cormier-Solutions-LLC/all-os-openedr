@@ -8,6 +8,7 @@ from functools import partial
 from pathlib import Path
 
 
+WORKSPACE_STOCK = "all-os-openedr-workspace-stock"
 WORKSPACE_LAUNCHERS = (
     ("all-os-openedr-workspace-client", "/usr/bin/all-os-openedr-run", "enforce"),
     ("all-os-openedr-workspace-desktop", "/usr/lib/all-os-openedr/all-os-openedr-desktop-download", "enforce"),
@@ -108,7 +109,7 @@ def render_workspace_interpreters(folders, *, include_node=False, include_perl=F
     lines = [
         "abi <abi/4.0>,",
         "",
-        f"profile all-os-openedr-workspace-stock /{{usr/,}}bin/{{bash,dash,python3.13{node}{perl}}} flags=(enforce) {{",
+        f"profile {WORKSPACE_STOCK} /{{usr/,}}bin/{{bash,dash,python3.13{node}{perl}}} flags=(enforce) {{",
         "  allow all,",
         "  /** pux,",
     ]
@@ -130,6 +131,14 @@ def render_workspace_interpreters(folders, *, include_node=False, include_perl=F
             "}",
         ))
     return "\n".join(lines)
+
+
+def workspace_interpreter_options(profile):
+    folders = re.findall(r'^  deny "([^"\n]+)/\*\*" r,$', profile, re.MULTILINE)
+    for node, perl in ((False, False), (True, False), (False, True), (True, True)):
+        if folders and profile == render_workspace_interpreters(folders, include_node=node, include_perl=perl):
+            return node, perl
+    raise ValueError("Existing workspace AppArmor policy differs from the generated policy")
 
 
 def user_manager_profile_name(uid):
