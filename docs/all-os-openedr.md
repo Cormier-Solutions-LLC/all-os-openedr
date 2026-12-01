@@ -16,6 +16,14 @@ sudo head -n 1 /var/log/all-os-openedr/events.jsonl
 
 The service runs as a dynamic, unprivileged user without network access. It emits process observations visible through procfs. Short-lived processes can be missed between polls. A restart may emit observations again, with the same event ID for processes that are still running. The preview collects names and PIDs. Command lines, environment values and file content are outside this event contract. Before leaving the preview active, configure and test rotation and retention with the Wazuh log collector in your environment. The collector reopens the output on each nonempty poll, so it follows a new file after rotation.
 
+### Upgrade or remove the Debian packages
+
+Install the newer versioned core package with `apt install`. If you use the optional Bash or Nautilus package, upgrade the matching packages together. Check the endpoint's protection and confirm an enrolled account can still launch through the broker after the upgrade.
+
+Before removing a managed endpoint, restore any OpenEDR login shells and site-managed SSH or scheduled workload configuration. Restore the previous Downloads location where enrollment changed it. Unload the [workspace AppArmor profiles](#deny-stock-interpreter-reads-in-enrolled-workspaces) and remove their boot configuration. Withdraw each account with `sudo all-os-openedr-enroll-intake withdraw USER`. Reboot after native IMA withdrawal so the updated rules replace the running ones. The package refuses removal while managed accounts, a pending native IMA reboot, or a workspace profile still require attention.
+
+Remove any installed optional packages and then the core with `apt remove`. If you also purge the packages, operator-created catalogs, enrollment configuration, evidence logs, and intake files remain available for recovery. Handle the IMA boot policy and mounted intake according to the site's retention plan. Fresh endpoints without managed protection can go directly to package removal. [Debian package lifecycle](https://www.debian.org/doc/debian-policy/ch-maintainerscripts.html)
+
 ### Kernel process lifecycle
 
 On a Debian host with the Linux process connector enabled, start the optional lifecycle service. It consumes kernel fork, successful exec, and task exit notifications, including processes that finish between polling samples. It runs without capabilities and uses a separate log path. Use the service in the host namespaces. Events from nested PID namespaces use host PID and thread ID values. [Linux process connector interface](https://github.com/torvalds/linux/blob/v6.12/include/uapi/linux/cn_proc.h)

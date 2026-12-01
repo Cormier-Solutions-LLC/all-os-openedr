@@ -34,6 +34,7 @@ from .launch_broker import (
 
 
 BOOT_POLICY = Path("/etc/ima/ima-policy")
+NATIVE_WITHDRAWAL_REBOOT = Path("/run/all-os-openedr-native-withdrawal-reboot")
 CATALOG = INTAKE_CATALOG_PATH
 LOG_DIR = Path("/var/log/all-os-openedr-containment")
 LOCK = Path("/run/all-os-openedr-intake-enrollment.lock")
@@ -439,6 +440,8 @@ def withdraw(account):
         policy["download_withdrawing_uid"] = uid
         contents = write_launch_policy(policy, broker, group, previous=contents)
     if boot == native and boot != reduced:
+        # The running kernel retains these rules until reboot. Publish the barrier before changing disk state.
+        published_file(NATIVE_WITHDRAWAL_REBOOT, 0o600, contents=b"native withdrawal requires reboot\n")
         published_file(BOOT_POLICY, 0o600, contents=reduced, replace_contents=boot)
     if account.pw_name in local_record("group", LAUNCH_GROUP)[3].split(","):
         run("/usr/bin/gpasswd", "--delete", account.pw_name, LAUNCH_GROUP)

@@ -2,7 +2,18 @@
 set -eu
 case "$1" in
     remove|deconfigure)
-        if [ -d /run/systemd/system ]; then
+        root=${DPKG_ROOT:-/}
+        python3 -IB - "$root" <<'PY'
+import sys
+from pathlib import Path
+
+root = Path(sys.argv[1])
+sys.path.insert(0, str(root / "usr/lib/all-os-openedr"))
+from all_os_openedr.removal_guard import main
+
+raise SystemExit(main(root))
+PY
+        if [ "$root" = / ] && [ -d /run/systemd/system ]; then
             deb-systemd-invoke stop all-os-openedr-health.timer all-os-openedr-health.service
             deb-systemd-invoke stop all-os-openedr.service all-os-openedr-lifecycle.service \
                 all-os-openedr-file-provenance.service all-os-openedr-executable.service \
