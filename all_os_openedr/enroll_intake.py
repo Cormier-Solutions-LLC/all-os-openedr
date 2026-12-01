@@ -17,8 +17,8 @@ from pathlib import Path
 
 from . import executable_policy
 from .apparmor_policy import (
-    WORKSPACE_LAUNCHERS, render_user_manager_dropin, render_user_manager_profile, render_workspace_interpreters,
-    trusted_file,
+    WORKSPACE_LAUNCHERS, render_cron_dropin, render_cron_pam, render_cron_profile, render_user_manager_dropin,
+    render_user_manager_profile, render_workspace_interpreters, trusted_file,
 )
 from .containment import python_runtime_bindings, runtime_library_bindings
 from .download_intake import file_identity, intake_mount_flags
@@ -844,6 +844,13 @@ def main():
     services.add_argument("--allow-library", action="append", default=[], help="map an approved ELF library outside Debian's runtime directory")
     services.add_argument("--protect-tree", action="append", default=[], help="deny service writes under this directory")
     services.add_argument("--drop-in", action="store_true", help="render the corresponding systemd user manager drop-in")
+    cron = commands.add_parser("cron-policy", help="Render cron policy for selected local accounts")
+    cron.add_argument("user")
+    cron.add_argument("--additional-user", action="append", default=[], help="include another local account")
+    cron.add_argument("--allow-executable", action="append", default=[], help="allow a root-controlled ELF program")
+    cron.add_argument("--allow-library", action="append", default=[], help="map an ELF library outside Debian's runtime directory")
+    cron.add_argument("--protect-tree", action="append", default=[], help="deny cron job writes under this directory")
+    cron.add_argument("--format", choices=("profile", "pam", "systemd"), default="profile", help="choose the configuration to render")
     files = commands.add_parser("download-files", help="Set or clear the selected account's download file grants")
     files.add_argument("user")
     for option in DOWNLOAD_FILE_OPTIONS:
@@ -865,6 +872,8 @@ def main():
         parser.error("--separate-sftp requires --check")
     if args.command == "user-service-policy" and args.drop_in and (args.allow_executable or args.allow_library or args.protect_tree):
         parser.error("Render the AppArmor profile separately from the systemd drop-in")
+    if args.command == "cron-policy" and args.format != "profile" and (args.allow_executable or args.allow_library or args.protect_tree):
+        parser.error("Specify executable, library, and directory rules when rendering the AppArmor profile")
     try:
         if os.geteuid() != 0 or platform.machine() != "x86_64":
             raise ValueError("Run this command as root on Debian 13 amd64")
@@ -905,6 +914,14 @@ def main():
                 else:
                     print(render_user_manager_profile(account.pw_uid, args.allow_executable, args.protect_tree,
                                                       libraries=args.allow_library))
+            elif args.command == "cron-policy":
+                names = [account.pw_name, *(enrolled_account(name).pw_name for name in args.additional_user)]
+                if args.format == "pam":
+                    print(render_cron_pam(names))
+                elif args.format == "systemd":
+                    print(render_cron_dropin())
+                else:
+                    print(render_cron_profile(names, args.allow_executable, args.protect_tree, libraries=args.allow_library))
             elif args.command == "download-files":
                 download_files(account, document=args.document, export=args.export)
             elif args.command == "desktop-downloads":

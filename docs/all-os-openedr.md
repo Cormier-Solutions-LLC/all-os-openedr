@@ -764,6 +764,37 @@ The drop-in requires the profile to be loaded in enforce mode at manager startup
 
 To roll back, remove the installed `71-openedr.conf`, reload systemd, and restart the same user manager. Remove the AppArmor profile after the affected services have stopped or restarted without it.
 
+#### Protect cron jobs
+
+On Debian 13 amd64, the stock `cron` service starts jobs through PAM. An administrator can require jobs for selected local accounts to enter an enforcing AppArmor profile before the job shell starts. This covers personal crontabs and `/etc/cron.d` jobs that name a selected account. Other accounts, including system jobs that run as root, retain their normal behavior. This procedure assumes the packaged cron unit and no existing AppArmor profile for the cron daemon. [Debian cron source](https://sources.debian.org/src/cron/3.0pl1-197/do_command.c)
+
+Install Debian's `cron`, `apparmor`, and `libpam-apparmor` packages. Pick the protected directory trees and the approved commands required by each selected account's schedule. Debian's default cron shell, Dash, runs inside the policy so its built-ins and redirections face the same write restrictions. Other executables must be explicitly approved. Each approved command must be a root-controlled executable ELF file that grants no additional privileges. Add `--allow-library` for a root-controlled library outside Debian's amd64 runtime directory. [Debian AppArmor PAM module](https://packages.debian.org/trixie/libpam-apparmor)
+
+The following example prepares the policy for `alex`. Repeat `--additional-user NAME` in both the profile and PAM commands to give additional accounts the same policy.
+
+```sh
+(
+    set -eu
+    work=$(mktemp -d)
+    trap 'rm -f -- "$work/profile" "$work/pam" "$work/drop-in"; rmdir -- "$work"' EXIT
+    sudo all-os-openedr-enroll-intake cron-policy alex \
+        --allow-executable /usr/bin/tee \
+        --protect-tree /srv/protected-records \
+        --protect-tree /mnt/protected-share > "$work/profile"
+    sudo all-os-openedr-enroll-intake cron-policy alex --format pam > "$work/pam"
+    sudo all-os-openedr-enroll-intake cron-policy alex --format systemd > "$work/drop-in"
+    sudo apparmor_parser -r "$work/profile"
+    sudo install -o root -g root -m 0644 "$work/profile" /etc/apparmor.d/all-os-openedr-cron
+    sudo install -o root -g root -m 0644 "$work/pam" /etc/pam.d/all-os-openedr-cron
+    sudo install -d -o root -g root -m 0755 /etc/systemd/system/cron.service.d
+    sudo install -o root -g root -m 0644 "$work/drop-in" /etc/systemd/system/cron.service.d/71-openedr.conf
+)
+```
+
+Add `session include all-os-openedr-cron` after the stock session rules in `/etc/pam.d/cron`. Keep the existing account and session rules. Run `sudo systemctl daemon-reload` and `sudo systemctl restart cron.service`. Test a new approved job, a denied command, and a denied write with a harmless test file before relying on the policy. Inspect execution and file denials in `journalctl -k`. The PAM gate refuses selected jobs if their enforcing profile is unavailable and still permits unrelated schedules. Match every mounted path that exposes the protected data. [AppArmor profile rules](https://manpages.debian.org/trixie/apparmor/apparmor.d.5.en.html)
+
+To roll back, remove the `session include all-os-openedr-cron` line and `71-openedr.conf`, reload systemd, and restart `cron.service`. Remove the generated PAM file and unload the AppArmor policy after the confined jobs have exited.
+
 #### Protected SFTP transfers
 
 Use a dedicated SFTP listener for accounts that need file transfer and the managed shell. The listener runs `internal-sftp` inside a root-owned jail, with the account's `transfer` directory as its writable area. Mount a dedicated ext4 filesystem at `/var/lib/all-os-openedr-sftp`. OpenSSH requires root ownership and root-only write access on each component of the jail path. Keep protected files on other filesystems so no hard link can share an inode with a transfer file. The checker rejects nested mounts and other mounts of the transfer filesystem. Provision a separate public key for transfer. The example binds a loopback listener on port 2222. Select the address and port intended for your transfer clients. [OpenSSH chroot configuration](https://manpages.debian.org/trixie/openssh-server/sshd_config.5.en.html#ChrootDirectory) · [SFTP-server options](https://manpages.debian.org/trixie/openssh-sftp-server/sftp-server.8.en.html)
