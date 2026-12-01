@@ -24,7 +24,7 @@ from .apparmor_policy import trusted_file
 from .executable import file_version, inspect_descriptor, read_catalog
 from .file_provenance import visible_text
 from .ima_policy import IMA_ATTRIBUTE, IMA_SHA256_PREFIX, select_filesystem
-from .nested_display import connect_display
+from .nested_display import connect_display, connect_x11
 
 
 BUBBLEWRAP = "/usr/bin/bwrap"
@@ -99,13 +99,18 @@ SCRIPT_OPTIONS = {
 }
 
 
-def write_filter(target):
+def write_filter(target, *, local_sockets=False):
     import seccomp
 
     policy = seccomp.SyscallFilter(seccomp.ALLOW)
     denied = seccomp.ERRNO(errno.EPERM)
+    policy.add_rule(denied, "socketpair", seccomp.Arg(0, seccomp.NE, socket.AF_UNIX))
+    if local_sockets:
+        policy.add_rule(denied, "socket", seccomp.Arg(0, seccomp.NE, socket.AF_UNIX))
+    else:
+        policy.add_rule(denied, "socket")
     for name in (
-        "socket", "io_uring_setup", "ptrace", "process_vm_readv", "process_vm_writev",
+        "io_uring_setup", "ptrace", "process_vm_readv", "process_vm_writev",
         "pidfd_open", "pidfd_getfd", "process_madvise", "process_mrelease", "bpf", "perf_event_open",
     ):
         policy.add_rule(denied, name)
@@ -326,7 +331,7 @@ def sealed_inline_entrypoint(entrypoint, fd, switch, name):
 
 
 def sandbox(snapshot, arguments, timeout, script, on_created, *, streams=None, document=None, export=None, cancelled=None,
-            libraries=(), display=None):
+            libraries=(), display=None, x11=False):
     bindings = []
     python = script is not None and script[0] == "python3.13"
     perl = script is not None and script[0] == "perl"
@@ -364,7 +369,7 @@ def sandbox(snapshot, arguments, timeout, script, on_created, *, streams=None, d
         os.memfd_create("openedr-sandbox-filter", os.MFD_CLOEXEC | MEMFD_NOEXEC), "w+b",
     ) as filter_file:
         try:
-            write_filter(filter_file)
+            write_filter(filter_file, local_sockets=x11 and display is not None)
         except ImportError:
             return LAUNCH_FAILED, "sandbox_filter_unavailable", None
         filter_fd = filter_file.fileno()
@@ -488,7 +493,16 @@ def sandbox(snapshot, arguments, timeout, script, on_created, *, streams=None, d
         if export is not None:
             bindings.extend(("--bind", export, EXPORT))
             arguments = (*arguments, EXPORT)
-        if display is not None:
+        if display is not None and x11:
+            # The new network namespace hides host abstract sockets. This mount
+            # is the only socket path from outside the sandbox.
+            try:
+                socket_path, authority, cancelled = session.enter_context(connect_x11(display, cancelled))
+            except (OSError, ValueError):
+                return LAUNCH_FAILED, "graphical_display_unavailable", None
+            bindings.extend(("--ro-bind", socket_path, "/tmp/.X11-unix/X0", "--setenv", "DISPLAY", ":0",
+                             "--ro-bind", authority, "/tmp/.Xauthority", "--setenv", "XAUTHORITY", "/tmp/.Xauthority"))
+        elif display is not None:
             # Bubblewrap preserves standard input across exec. The application gets
             # only this connected Wayland stream, with no display or session mounts.
             try:
@@ -594,6 +608,10 @@ def check_verdict(event, verdicts, report, *, path=None):
 
 def contain_snapshot(snapshot, options, event, report, *, delegated, streams=None, document=None, export=None,
                      cancelled=None, libraries=(), display=None):
+    x11 = getattr(options, "x11", False)
+    if x11 and (display is None or event["openedr_executable_format"] != "elf"):
+        report(event, "blocked", "unsupported_x11_application")
+        return LAUNCH_FAILED
     script = None
     if event["openedr_executable_format"] == "script":
         if platform.machine() == "x86_64":
@@ -642,7 +660,7 @@ def contain_snapshot(snapshot, options, event, report, *, delegated, streams=Non
             streams = resources.enter_context(options.console_streams())
         exit_code, outcome, pid = sandbox(snapshot, options.arguments, options.timeout, script, on_created,
                                           streams=streams, document=document, export=export, cancelled=cancelled,
-                                          libraries=libraries, display=display)
+                                          libraries=libraries, display=display, x11=x11)
     details = {**creation, "openedr_containment_exit_code": exit_code}
     if pid is not None:
         details["openedr_containment_pid"] = pid

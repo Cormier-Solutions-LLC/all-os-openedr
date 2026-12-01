@@ -13,7 +13,7 @@ WORKSPACE_LAUNCHERS = (
     ("all-os-openedr-workspace-client", "/usr/bin/all-os-openedr-run", "enforce"),
     ("all-os-openedr-workspace-desktop", "/usr/lib/all-os-openedr/all-os-openedr-desktop-download", "enforce"),
     ("all-os-openedr-workspace-broker", "/usr/lib/all-os-openedr/all-os-openedr-launch-broker",
-     "enforce,attach_disconnected"),
+     "enforce,attach_disconnected,mediate_deleted"),
 )
 CRON_PROFILE = "all-os-openedr-cron"
 ATD_PROFILE = "all-os-openedr-atd"
@@ -136,7 +136,10 @@ def render_workspace_interpreters(folders, *, include_node=False, include_perl=F
 def parse_workspace_interpreters(profile):
     folders = re.findall(r'^  deny "([^"\n]+)/\*\*" r,$', profile, re.MULTILINE)
     for node, perl in ((False, False), (True, False), (False, True), (True, True)):
-        if folders and profile == render_workspace_interpreters(folders, include_node=node, include_perl=perl):
+        generated = render_workspace_interpreters(folders, include_node=node, include_perl=perl)
+        # Earlier generated profiles lacked mediation for sealed ELF snapshots.
+        legacy = generated.replace(",attach_disconnected,mediate_deleted)", ",attach_disconnected)", 1)
+        if folders and profile in (generated, legacy):
             return folders, node, perl
     raise ValueError("Existing workspace AppArmor policy differs from the generated policy")
 

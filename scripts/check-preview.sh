@@ -3225,7 +3225,10 @@ assert '  deny "/home/alex/Project ws/**" r,' in profile.splitlines()
 assert "/{usr/,}bin/{bash,dash,python3.13} flags=(enforce)" in profile
 assert "  /** pux," in profile.splitlines()
 assert "  priority=10 /usr/bin/all-os-openedr-run Px -> all-os-openedr-workspace-client," in profile.splitlines()
-assert "/usr/lib/all-os-openedr/all-os-openedr-launch-broker flags=(enforce,attach_disconnected)" in profile
+assert "/usr/lib/all-os-openedr/all-os-openedr-launch-broker flags=(enforce,attach_disconnected,mediate_deleted)" in profile
+assert enrollment.parse_workspace_interpreters(profile.replace(",mediate_deleted)", ")", 1)) == (
+    ["/home/alex/Apps", "/home/alex/Project ws"], False, False,
+)
 node_profile = enrollment.render_workspace_interpreters(("/home/alex/Apps",), include_node=True)
 assert "/{usr/,}bin/{bash,dash,python3.13,node,nodejs} flags=(enforce)" in node_profile
 assert "  /{usr/,}bin/{sh,dash,python3,python3.13,node,nodejs} ix," in node_profile
