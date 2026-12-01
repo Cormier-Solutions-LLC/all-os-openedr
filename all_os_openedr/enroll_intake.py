@@ -20,7 +20,7 @@ from . import executable_policy
 from .apparmor_policy import (
     ATD_PROFILE, CRON_PROFILE, WORKSPACE_LAUNCHERS, WORKSPACE_STOCK, render_atd_profile, render_cron_profile,
     render_scheduler_dropin, render_scheduler_pam, render_user_manager_dropin, render_user_manager_profile,
-    render_workspace_interpreters, trusted_file, workspace_interpreter_options,
+    parse_workspace_interpreters, render_workspace_interpreters, trusted_file,
 )
 from .containment import node_runtime_bindings, perl_runtime_bindings, python_runtime_bindings, runtime_library_bindings
 from .download_intake import file_identity, intake_mount_flags
@@ -217,11 +217,16 @@ def set_file_grants(policy, uid, *, document, export):
             policy.pop(setting, None)
 
 
-def write_launch_policy(policy, broker, group, *, previous):
+def launch_policy_contents(policy):
     parse_policy(policy)
     contents = (json.dumps(policy, indent=2) + "\n").encode("utf-8")
     if len(contents) > MAX_POLICY:
         raise ValueError("The launch policy is too large")
+    return contents
+
+
+def write_launch_policy(policy, broker, group, *, previous):
+    contents = launch_policy_contents(policy)
     published_file(POLICY_PATH, 0o640, gid=broker.pw_gid, read_group=group,
                    contents=contents, replace_contents=previous)
     publish_terminal_scope(policy)
@@ -712,8 +717,17 @@ def configure_ordinary_folder(account, folder, *, allow_python=False, allow_node
         policy["download_node_project_folders"] = projects
     else:
         policy.pop("download_node_project_folders", None)
+    enforce = workspace and not remove and os.path.lexists(WORKSPACE_POLICY)
+    if enforce:
+        launch_policy_contents(policy)
+        # Apply denials before allowing the broker to serve the new path.
+        # Keep earlier denials if the broker update fails or a removal awaits explicit refresh.
+        install_workspace_apparmor(workspace_apparmor_folders(policy), preserve_folders=True)
     if before != folders.get(uid) or enable_python or update_node or update_perl or paths != old_projects:
         write_launch_policy(policy, broker, group, previous=contents)
+    elif enforce:
+        # Repair the terminal scope if an earlier attempt saved the policy and stopped before publishing it.
+        publish_terminal_scope(policy)
     print(json.dumps({"status": "removed" if remove else "ready", "workspace" if workspace else "desktop_downloads": folder,
                       "download_python": enable_python or account.pw_uid in grants,
                       "download_node": account.pw_uid in node_grants, "node_project": folder in paths,
@@ -745,8 +759,9 @@ def use_signed_catalog():
                       "revision": signed["revision"], "sha256": digest}))
 
 
-def workspace_apparmor_folders():
-    _, policy = stored_policy()
+def workspace_apparmor_folders(policy=None):
+    if policy is None:
+        _, policy = stored_policy()
     _, volume, _, _, downloads = parse_policy(policy)
     workspaces = policy.get("download_workspace_folders", {})
     if not workspaces or set(map(int, workspaces)) & set(downloads.get("pending_uids", ())):
@@ -784,7 +799,7 @@ def load_workspace_policy(operation, contents):
     subprocess.run([APPARMOR_PARSER, operation, "--skip-cache"], input=contents, check=True, timeout=45)
 
 
-def install_workspace_apparmor(folders, *, include_node=False, include_perl=False):
+def install_workspace_apparmor(folders, *, include_node=False, include_perl=False, preserve_folders=False):
     trusted_file(WORKSPACE_POLICY.parent)
     if WORKSPACE_POLICY.parent.resolve(strict=True) != WORKSPACE_POLICY.parent:
         raise ValueError(f"Use a real AppArmor policy directory: {WORKSPACE_POLICY.parent}")
@@ -799,7 +814,9 @@ def install_workspace_apparmor(folders, *, include_node=False, include_perl=Fals
         previous = read_contents(WORKSPACE_POLICY, MAX_POLICY)
         if len(previous) > MAX_POLICY:
             raise ValueError("Existing workspace AppArmor policy is too large")
-        node, perl = workspace_interpreter_options(previous.decode("utf-8").removesuffix("\n"))
+        previous_folders, node, perl = parse_workspace_interpreters(previous.decode("utf-8").removesuffix("\n"))
+        if preserve_folders:
+            folders = [*folders, *previous_folders]
         include_node |= node
         include_perl |= perl
 
@@ -841,8 +858,8 @@ def install_workspace_apparmor(folders, *, include_node=False, include_perl=Fals
         if active_workspace_profiles() != active:
             raise ValueError("Could not restore the prior kernel workspace AppArmor profiles")
         raise
-    print(json.dumps({"status": "enforcing", "profile": str(WORKSPACE_POLICY),
-                      "workspaces": len(set(folders)), "node": include_node, "perl": include_perl}))
+    return {"status": "enforcing", "profile": str(WORKSPACE_POLICY),
+            "workspaces": len(set(folders)), "node": include_node, "perl": include_perl}
 
 
 def download_files(account, *, document, export):
@@ -1191,7 +1208,7 @@ def main():
                 folders = workspace_apparmor_folders()
                 options = {"include_node": args.include_node, "include_perl": args.include_perl}
                 if args.install:
-                    install_workspace_apparmor(folders, **options)
+                    print(json.dumps(install_workspace_apparmor(folders, **options)))
                 else:
                     print(render_workspace_interpreters(folders, **options))
                 return 0

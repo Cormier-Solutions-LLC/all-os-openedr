@@ -3206,9 +3206,9 @@ perl_profile = enrollment.render_workspace_interpreters(("/home/alex/Apps",), in
 assert "/{usr/,}bin/{bash,dash,python3.13,node,nodejs,perl,perl5.40.1,perl5.40-x86_64-linux-gnu}" in perl_profile
 assert '  deny "/home/alex/Apps/**" r,' in perl_profile
 assert not any("perl" in line and line.endswith(" ix,") for line in perl_profile.splitlines())
-assert enrollment.workspace_interpreter_options(profile) == (False, False)
-assert enrollment.workspace_interpreter_options(node_profile) == (True, False)
-assert enrollment.workspace_interpreter_options(perl_profile) == (True, True)
+assert enrollment.parse_workspace_interpreters(profile) == (["/home/alex/Apps", "/home/alex/Project ws"], False, False)
+assert enrollment.parse_workspace_interpreters(node_profile) == (["/home/alex/Apps"], True, False)
+assert enrollment.parse_workspace_interpreters(perl_profile) == (["/home/alex/Apps"], True, True)
 
 with tempfile.TemporaryDirectory() as directory:
     installed = Path(directory) / "all-os-openedr-workspace"
