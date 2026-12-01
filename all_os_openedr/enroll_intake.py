@@ -18,7 +18,7 @@ from pathlib import Path
 
 from . import executable_policy
 from .apparmor_policy import (
-    ATD_PROFILE, CRON_PROFILE, WORKSPACE_LAUNCHERS, WORKSPACE_STOCK, render_atd_profile, render_cron_profile,
+    ATD_PROFILE, CRON_PROFILE, WORKSPACE_LAUNCHERS, WORKSPACE_STANDALONE, WORKSPACE_STOCK, render_atd_profile, render_cron_profile,
     render_scheduler_dropin, render_scheduler_pam, render_user_manager_dropin, render_user_manager_profile,
     parse_workspace_interpreters, render_workspace_interpreters, trusted_file,
 )
@@ -820,9 +820,12 @@ def install_workspace_apparmor(folders, *, include_node=False, include_perl=Fals
         include_node |= node
         include_perl |= perl
 
-    enforcing = {f"{name} (enforce)" for name in (WORKSPACE_STOCK, *(entry[0] for entry in WORKSPACE_LAUNCHERS))}
+    existing = {f"{name} (enforce)" for name in (WORKSPACE_STOCK, *(entry[0] for entry in WORKSPACE_LAUNCHERS))}
+    standalone_label = f"{WORKSPACE_STANDALONE} (enforce)"
+    enforcing = existing | {standalone_label}
     active = active_workspace_profiles()
-    if active and (previous is None or active != enforcing):
+    expected_previous = enforcing if previous and f"profile {WORKSPACE_STANDALONE} ".encode() in previous else existing
+    if active and (previous is None or active != expected_previous):
         raise ValueError("Existing workspace AppArmor profiles need operator review before replacement")
     profile = render_workspace_interpreters(folders, include_node=include_node, include_perl=include_perl)
     contents = (profile + "\n").encode("utf-8")
@@ -833,7 +836,7 @@ def install_workspace_apparmor(folders, *, include_node=False, include_perl=Fals
     try:
         load_workspace_policy("--replace" if previous is not None else "--add", contents)
         if active_workspace_profiles() != enforcing:
-            raise ValueError("The kernel did not report all four workspace AppArmor profiles in enforce mode")
+            raise ValueError("The kernel did not report all OpenEDR workspace AppArmor profiles in enforce mode")
         published_file(WORKSPACE_POLICY, 0o644, contents=contents,
                        replace_contents=None if previous == contents else previous)
     except (KeyboardInterrupt, OSError, ValueError, subprocess.SubprocessError):
@@ -853,6 +856,9 @@ def install_workspace_apparmor(folders, *, include_node=False, include_perl=Fals
                     require_contents(WORKSPACE_POLICY, previous)
         if active:
             load_workspace_policy("--replace", previous)
+            # Replacement does not remove a named profile missing from the old file.
+            if standalone_label not in active and standalone_label in active_workspace_profiles():
+                load_workspace_policy("--remove", f"abi <abi/4.0>,\nprofile {WORKSPACE_STANDALONE} {{}}\n".encode())
         elif active_workspace_profiles():
             load_workspace_policy("--remove", contents)
         if active_workspace_profiles() != active:
