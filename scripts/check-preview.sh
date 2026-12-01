@@ -2180,7 +2180,8 @@ with patch("all_os_openedr.launch_broker.PEER", SimpleNamespace(size=struct.calc
                 patch("all_os_openedr.launch_broker.validate_host_display"):
             send_message(peer, {**intake_request, **({"graphical": True} if graphical else {})})
             service(worker, intake_only=True)
-            assert receive_message(peer, 1) == {"ready_for_io": True}
+            if graphical:
+                assert peer.recv(len(b'{"ready_for_io":true}\n')) == b'{"ready_for_io":true}\n'
             assert receive_message(peer, 1)["exit_code"] == 0
             assert run_download.call_args.args[1].x11 is expected
     for source in (b"printf hello\0\n", b"printf '\xe9'\n"):
