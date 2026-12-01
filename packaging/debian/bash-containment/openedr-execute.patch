@@ -10,13 +10,14 @@
 +#include <sys/wait.h>
 
  #if !defined (errno)
-@@ -5948,4 +5953,694 @@
+@@ -5948,4 +5953,750 @@
  /* Call execve (), handling interpreting shell scripts, and handling
     exec failures. */
 +static char *const openedr_environment[] = {"PATH=/usr/bin:/bin", "LANG=C.UTF-8", (char *) 0};
 +static const char openedr_client[] = "/usr/bin/all-os-openedr-run";
 +static const char openedr_python[] = "/usr/bin/python3.13";
 +static const char openedr_node[] = "/usr/bin/node";
++static const char openedr_perl[] = "/usr/bin/perl";
 +static const char openedr_bash[] = "/usr/bin/bash";
 +static const char openedr_dash[] = "/usr/bin/dash";
 +enum { OPENEDR_CONTAINED = 0, OPENEDR_NATIVE = 3, OPENEDR_UNENROLLED = 7 };
@@ -544,6 +545,53 @@
 +  return openedr_client_launch ("--run-node-operand", source, identity, args + index + 1);
 +}
 +
++/* Perl file operands use the broker even when the input has no shebang. */
++static int
++openedr_perl_operand (int interpreter, char **args)
++{
++  char identity[66] = {0};
++  const char *source = args[1];
++  int index = 1, selected, duplicate, route;
++
++  if (privileged_mode || restricted)
++    return openedr_selection ("", -1, "--match-perl-operand", identity) == OPENEDR_UNENROLLED ? 0 : EX_NOEXEC;
++
++  if (source && STREQ (source, "--"))
++    source = args[++index];
++  if (source == 0 || STREQ (source, "-") || (index == 1 && source[0] == '-'))
++    {
++      if (openedr_selection ("", -1, "--match-perl-operand", identity) == OPENEDR_UNENROLLED)
++        return 0;
++      if (index == 1 && source && args[2] == 0 &&
++          (STREQ (source, "-v") || STREQ (source, "--version") || STREQ (source, "-h") || STREQ (source, "--help")))
++        {
++          char *query[] = {(char *) openedr_perl, "-f", (char *) source, (char *) 0};
++          execveat (interpreter, "", query, openedr_environment, AT_EMPTY_PATH);
++          return EX_NOEXEC;
++        }
++      fprintf (stderr, "%s\n", _("OpenEDR requires a managed Perl script file operand"));
++      return EX_NOEXEC;
++    }
++  selected = open (source, O_PATH | O_CLOEXEC);
++  if (selected >= 0 && selected < 3)
++    {
++      duplicate = fcntl (selected, F_DUPFD_CLOEXEC, 3);
++      close (selected);
++      selected = duplicate;
++    }
++  route = openedr_selection (source, selected, "--match-perl-operand", identity);
++  if (selected >= 0)
++    close (selected);
++  if (route == OPENEDR_UNENROLLED)
++    return 0;
++  if (route != OPENEDR_CONTAINED)
++    {
++      fprintf (stderr, "%s\n", _("OpenEDR could not verify a Perl script in the managed launch scope"));
++      return EX_NOEXEC;
++    }
++  return openedr_client_launch ("--run-perl-operand", source, identity, args + index + 1);
++}
++
 +static int
 +openedr_same_executable (const struct stat *selected, const char *path)
 +{
@@ -576,6 +624,14 @@
 +  if (openedr_same_executable (&metadata, openedr_node))
 +    {
 +      route = trusted_runtime ? openedr_node_operand (selected, args) : EX_NOEXEC;
++      close (selected);
++      return route;
++    }
++  if (openedr_same_executable (&metadata, openedr_perl) ||
++      openedr_same_executable (&metadata, "/usr/bin/perl5.40.1") ||
++      openedr_same_executable (&metadata, "/usr/bin/perl5.40-x86_64-linux-gnu"))
++    {
++      route = trusted_runtime ? openedr_perl_operand (selected, args) : EX_NOEXEC;
 +      close (selected);
 +      return route;
 +    }
@@ -705,7 +761,7 @@
 +
  int
  shell_execve (command, args, env)
-@@ -5956,4 +6642,14 @@
+@@ -5956,4 +6698,14 @@
    char sample[HASH_BANG_BUFSIZ];
    int sample_len;
 +
@@ -720,7 +776,7 @@
 +    return i;
 
    SETOSTYPE (0);		/* Some systems use for USG/POSIX semantics */
-@@ -5962,4 +6667,11 @@
+@@ -5962,4 +6723,11 @@
    CHECK_TERMSIG;
    SETOSTYPE (1);
 +
