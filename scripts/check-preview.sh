@@ -3084,6 +3084,7 @@ sed "s|/usr/lib/all-os-openedr|$work/package/usr/lib/all-os-openedr|g" \
 sed "s|/usr/lib/all-os-openedr|$work/package/usr/lib/all-os-openedr|g" \
     "$work/package/usr/bin/all-os-openedr-enroll-intake" | sh -s -- atd-policy --help >/dev/null
 python3 - <<'PY'
+import json
 import os
 import stat
 import subprocess
@@ -3225,6 +3226,53 @@ with tempfile.TemporaryDirectory() as work, patch.object(enrollment, "trusted_fi
     enrollment.directory(target, os.getuid(), os.getgid(), 0o755)
     enrollment.directory(target, os.getuid(), os.getgid(), 0o755)
     assert stat.S_IMODE(target.stat().st_mode) == 0o755
+
+with tempfile.TemporaryDirectory() as work:
+    root = Path(work)
+    state = root / "intake"
+    identity = "2d8fede8-37cf-44f1-a27e-020c0da720e0"
+    with (patch.object(enrollment, "VOLUME_STATE", state),
+          patch.object(enrollment, "trusted_file"),
+          patch.object(enrollment.os, "posix_fallocate", side_effect=lambda fd, start, size: os.ftruncate(fd, size)) as allocate,
+          patch.object(enrollment, "run", side_effect=OSError("interrupted mkfs"))):
+        try:
+            enrollment.protected_volume_image(64)
+        except OSError:
+            assert not state.exists()
+            assert not list(root.iterdir())
+        else:
+            raise AssertionError("Incomplete volume creation left published state")
+        allocate.assert_called_once()
+        unfinished = root / f"{enrollment.VOLUME_STAGING_PREFIX}old"
+        unfinished.mkdir()
+        try:
+            enrollment.protected_volume_image(64)
+        except ValueError as error:
+            assert str(unfinished) in str(error)
+        else:
+            raise AssertionError("Retry allocated storage beside an unfinished intake image")
+        allocate.assert_called_once()
+    state.mkdir(mode=0o700)
+    image = state / enrollment.VOLUME_IMAGE
+    image.touch(mode=0o600)
+    with image.open("rb+") as stream:
+        stream.truncate(64)
+    (state / enrollment.VOLUME_IDENTITY).write_text(
+        json.dumps({"schema": 1, "size_mib": 64, "uuid": identity}), encoding="ascii",
+    )
+    with (patch.object(enrollment, "VOLUME_STATE", state), patch.object(enrollment, "MIB", 1),
+          patch.object(enrollment, "trusted_file"), patch.object(enrollment, "directory"),
+          patch.object(enrollment, "published_file"),
+          patch.object(enrollment, "run", return_value=f"UUID={identity}\nTYPE=ext4\n") as probe):
+        assert enrollment.protected_volume_image(None)["uuid"] == identity
+        probe.assert_called_once_with("/usr/sbin/blkid", "-p", "-s", "TYPE", "-s", "UUID", "-o", "export",
+                                      image, capture=True)
+        try:
+            enrollment.protected_volume_image(128)
+        except ValueError as error:
+            assert "reserves 64 MiB" in str(error)
+        else:
+            raise AssertionError("Unexpectedly accepted resizing an existing intake image")
 
 launch, intake = enrollment.SOCKETS
 states = [subprocess.CompletedProcess([], 0, "enabled\n"), subprocess.CompletedProcess([], 1, "disabled\n"),

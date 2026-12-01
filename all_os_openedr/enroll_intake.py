@@ -13,6 +13,7 @@ import re
 import stat
 import subprocess
 import tempfile
+import uuid
 from pathlib import Path
 
 from . import executable_policy
@@ -52,6 +53,14 @@ SSH_LOGIN_GROUP = "openedr-ssh-login"
 SSH_CLIENT_ENV = {"LANG", "LC_*", "COLORTERM", "NO_COLOR", "TERM"}
 SFTP_ROOT = Path("/var/lib/all-os-openedr-sftp")
 SFTP_KEYS = Path("/etc/ssh/all-os-openedr-sftp.keys")
+VOLUME_MOUNT = Path("/srv/openedr/intake")
+VOLUME_STATE = Path("/var/lib/all-os-openedr-intake")
+VOLUME_UNIT = Path("/etc/systemd/system/srv-openedr-intake.mount")
+VOLUME_IMAGE = "intake.ext4"
+VOLUME_IDENTITY = "identity.json"
+VOLUME_STAGING_PREFIX = ".openedr-intake-"
+MIB = 1024 * 1024
+VOLUME_FLAGS = os.ST_NOEXEC | os.ST_NOSUID | os.ST_NODEV
 
 
 def run(*args, capture=False):
@@ -231,6 +240,13 @@ def publish_terminal_scope(policy):
         published_file(TERMINAL_SCOPE_PATH, 0o644, contents=contents, replace_contents=previous)
 
 
+def rename_new_directory(source, destination):
+    libc = ctypes.CDLL(None, use_errno=True)
+    if libc.renameat2(-100, os.fsencode(source), -100, os.fsencode(destination), 1) != 0:
+        error = ctypes.get_errno()
+        raise OSError(error, os.strerror(error), destination)
+
+
 def directory(path, uid, gid, mode):
     trusted_file(path.parent)
     if not os.path.lexists(path):
@@ -239,15 +255,125 @@ def directory(path, uid, gid, mode):
             source.mkdir(mode=0o700)
             os.chown(source, uid, gid)
             os.chmod(source, mode)
-            libc = ctypes.CDLL(None, use_errno=True)
             # Commit the finished directory atomically with RENAME_NOREPLACE.
-            if libc.renameat2(-100, os.fsencode(source), -100, os.fsencode(path), 1) != 0:
-                error = ctypes.get_errno()
-                raise OSError(error, os.strerror(error), path)
+            rename_new_directory(source, path)
     info = path.lstat()
     if (not stat.S_ISDIR(info.st_mode) or (info.st_uid, info.st_gid, stat.S_IMODE(info.st_mode)) != (uid, gid, mode)
             or any(name.startswith("system.posix_acl_") for name in os.listxattr(path))):
         raise ValueError(f"Unexpected ownership or permissions on {path}")
+
+
+def verify_volume_image(image, state):
+    published_file(image, 0o600)
+    if image.stat().st_size != state["size_mib"] * MIB:
+        raise ValueError("The managed intake image size differs from its identity")
+    properties = dict(line.split("=", 1) for line in run(
+        "/usr/sbin/blkid", "-p", "-s", "TYPE", "-s", "UUID", "-o", "export", image, capture=True,
+    ).splitlines())
+    if properties.get("TYPE") != "ext4" or properties.get("UUID") != state["uuid"]:
+        raise ValueError("The intake image does not match its ext4 identity")
+
+
+def protected_volume_image(size_mib):
+    trusted_file(VOLUME_STATE.parent)
+    if VOLUME_STATE.parent.resolve() != VOLUME_STATE.parent:
+        raise ValueError("The intake image directory path must not contain symbolic links")
+    if not os.path.lexists(VOLUME_STATE):
+        unfinished = next(VOLUME_STATE.parent.glob(f"{VOLUME_STAGING_PREFIX}*"), None)
+        if unfinished is not None:
+            raise ValueError(f"Review and move the unfinished intake staging directory to another filesystem: {unfinished}")
+        if size_mib is None:
+            size_mib = 1024
+        with tempfile.TemporaryDirectory(prefix=VOLUME_STAGING_PREFIX, dir=VOLUME_STATE.parent) as work:
+            staged = Path(work)
+            image = staged / VOLUME_IMAGE
+            identity = str(uuid.uuid4())
+            with image.open("xb") as target:
+                os.fchmod(target.fileno(), 0o600)
+                os.posix_fallocate(target.fileno(), 0, size_mib * MIB)
+                run("/usr/sbin/mke2fs", "-q", "-t", "ext4", "-F", "-U", identity,
+                    "-E", "nodiscard,root_owner=0:0,root_perms=0755", image)
+                # mke2fs can make a regular image sparse while formatting it.
+                os.posix_fallocate(target.fileno(), 0, size_mib * MIB)
+                os.fsync(target.fileno())
+            manifest = {"schema": 1, "size_mib": size_mib, "uuid": identity}
+            verify_volume_image(image, manifest)
+            published_file(staged / VOLUME_IDENTITY, 0o600, contents=json.dumps(manifest).encode("ascii") + b"\n")
+            rename_new_directory(staged, VOLUME_STATE)
+            executable_policy.sync_directory(VOLUME_STATE.parent)
+            return manifest
+    directory(VOLUME_STATE, 0, 0, 0o700)
+    manifest = VOLUME_STATE / VOLUME_IDENTITY
+    published_file(manifest, 0o600)
+    state = json.loads(read_contents(manifest, 512), object_pairs_hook=unique_fields)
+    if (not isinstance(state, dict) or set(state) != {"schema", "size_mib", "uuid"}
+            or type(state["schema"]) is not int or state["schema"] != 1
+            or type(state["size_mib"]) is not int or not 64 <= state["size_mib"] <= 65536
+            or not isinstance(state["uuid"], str) or str(uuid.UUID(state["uuid"])) != state["uuid"]
+            or not uuid.UUID(state["uuid"]).int):
+        raise ValueError("Invalid managed intake volume identity")
+    if size_mib is not None and size_mib != state["size_mib"]:
+        raise ValueError(f"The existing intake image reserves {state['size_mib']} MiB")
+    verify_volume_image(VOLUME_STATE / VOLUME_IMAGE, state)
+    return state
+
+
+def check_managed_intake_mount(state):
+    root, device, identity = select_filesystem(VOLUME_MOUNT, require_filesystem_root=True)
+    backing = Path("/sys/dev/block") / device_number(device) / "loop/backing_file"
+    flags = os.statvfs(root).f_flag
+    if (root != VOLUME_MOUNT or str(identity) != state["uuid"]
+            or backing.read_text(encoding="utf-8").rstrip("\n") != str(VOLUME_STATE / VOLUME_IMAGE)
+            or flags & VOLUME_FLAGS != VOLUME_FLAGS or flags & os.ST_RDONLY):
+        raise ValueError("The intake mount does not match the managed image and required mount options")
+
+
+def prepare_volume(size_mib):
+    unit = VOLUME_UNIT.name
+    unit_bytes = (
+        "[Unit]\nDescription=All OS OpenEDR protected Debian intake\n"
+        f"RequiresMountsFor={VOLUME_STATE}\n"
+        "Before=all-os-openedr-launch.socket all-os-openedr-intake.socket\n"
+        f"\n[Mount]\nWhat={VOLUME_STATE / VOLUME_IMAGE}\nWhere={VOLUME_MOUNT}\n"
+        "Type=ext4\nOptions=loop,noexec,nosuid,nodev\nTimeoutSec=30s\n\n[Install]\nWantedBy=local-fs.target\n"
+    ).encode("ascii")
+    if os.path.lexists(VOLUME_UNIT):
+        published_file(VOLUME_UNIT, 0o644)
+        require_contents(VOLUME_UNIT, unit_bytes)
+    fstab = subprocess.run(
+        ["/usr/bin/findmnt", "--fstab", "--mountpoint", VOLUME_MOUNT, "--noheadings", "--output", "TARGET"],
+        capture_output=True, text=True, timeout=10,
+    )
+    if fstab.returncode == 0:
+        raise ValueError(f"The operator's fstab already defines {VOLUME_MOUNT}")
+    if fstab.returncode != 1 or fstab.stderr:
+        raise ValueError("Could not verify the operator's fstab for the intake mount")
+    run(SYSTEMCTL, "daemon-reload")
+    properties = dict(line.split("=", 1) for line in run(
+        SYSTEMCTL, "show", "--property=LoadState,FragmentPath,DropInPaths,SourcePath,ActiveState", unit, capture=True,
+    ).splitlines())
+    if (properties.get("LoadState") not in {"loaded", "not-found"}
+            or properties.get("FragmentPath") not in {"", str(VOLUME_UNIT)}
+            or properties.get("DropInPaths") or properties.get("SourcePath")):
+        raise ValueError(f"Conflicting systemd configuration for {unit}")
+    if VOLUME_MOUNT.parent.resolve() != VOLUME_MOUNT.parent:
+        raise ValueError("The managed intake mount path must not contain symbolic links")
+    directory(VOLUME_MOUNT.parent, 0, 0, 0o755)
+    directory(VOLUME_MOUNT, 0, 0, 0o755)
+    mounted = properties.get("ActiveState") == "active" or VOLUME_MOUNT.is_mount()
+    if mounted and not os.path.lexists(VOLUME_STATE):
+        raise ValueError("The intake mount point already has an unrelated filesystem")
+    if not mounted and any(VOLUME_MOUNT.iterdir()):
+        raise ValueError("The intake mount point must be empty before mounting")
+    state = protected_volume_image(size_mib)
+    if mounted:
+        check_managed_intake_mount(state)
+    published_file(VOLUME_UNIT, 0o644, contents=unit_bytes)
+    run(SYSTEMCTL, "daemon-reload")
+    run(SYSTEMCTL, "start", unit)
+    check_managed_intake_mount(state)
+    run(SYSTEMCTL, "enable", unit)
+    print(json.dumps({"status": "ready", "mount": str(VOLUME_MOUNT), "size_mib": state["size_mib"], "uuid": state["uuid"]}))
 
 
 def boot_contents(identity, broker, native_uids=()):
@@ -260,6 +386,8 @@ def stage(account, mount, graphical, libraries, *, protect_native=False, additio
     if len(uids) != len(accounts):
         raise ValueError("Select each local UID once")
     root, device, identity = select_filesystem(mount, require_filesystem_root=True)
+    if root == VOLUME_MOUNT and os.path.lexists(VOLUME_STATE):
+        check_managed_intake_mount(protected_volume_image(None))
     if not os.statvfs(root).f_flag & os.ST_NOEXEC:
         raise ValueError("Mount the dedicated intake volume with noexec before staging")
     if any(name.startswith("system.posix_acl_") for name in os.listxattr(root)):
@@ -879,9 +1007,11 @@ def main():
         "cron-policy": (CRON_PROFILE, render_cron_profile),
         "atd-policy": (ATD_PROFILE, render_atd_profile),
     }
+    volume = commands.add_parser("prepare-volume", help="Create and mount the managed Debian intake image")
+    volume.add_argument("--size-mib", type=int, help="image size in MiB at creation (default 1024)")
     staging = commands.add_parser("stage", help="Prepare the local launch and boot policy for the selected accounts")
     staging.add_argument("user")
-    staging.add_argument("mount")
+    staging.add_argument("mount", nargs="?", default=str(VOLUME_MOUNT), help=f"intake mount (default {VOLUME_MOUNT})")
     staging.add_argument("--additional-user", action="append", default=[], help="Include another local account")
     staging.add_argument("--graphical", action="store_true")
     staging.add_argument("--library", action="append", default=[])
@@ -953,6 +1083,8 @@ def main():
     scope_action.add_argument("--deny-perl", dest="allow_perl", action="store_false",
                               help="withdraw this account's sandboxed Perl permission")
     args = parser.parse_args()
+    if args.command == "prepare-volume" and args.size_mib is not None and not 64 <= args.size_mib <= 65536:
+        parser.error("--size-mib must be between 64 and 65536")
     if args.command == "ssh-login-policy" and args.config is not None and args.check is None:
         parser.error("--config requires --check")
     if args.command == "ssh-login-policy" and args.separate_sftp and args.check is None:
@@ -975,6 +1107,9 @@ def main():
             if not stat.S_ISREG(info.st_mode) or info.st_uid != 0 or info.st_mode & 0o077:
                 raise ValueError("The enrollment lock must be a private root-owned file")
             fcntl.flock(lock.fileno(), fcntl.LOCK_EX | fcntl.LOCK_NB)
+            if args.command == "prepare-volume":
+                prepare_volume(args.size_mib)
+                return 0
             if args.command == "use-signed-catalog":
                 use_signed_catalog()
                 return 0

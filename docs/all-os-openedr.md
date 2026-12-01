@@ -557,12 +557,17 @@ The program receives a read-only snapshot at `/run/openedr/document` followed by
 
 #### Enroll a Debian 13 endpoint for offline containment
 
-On a fresh Debian 13 amd64 endpoint with the standard IMA-enabled kernel, install the All OS OpenEDR package, `acl`, `bubblewrap`, and `python3-seccomp`. Give a dedicated ext4 filesystem its own UUID and root-owned mount path, such as `/srv/openedr-intake`. Mount it persistently with `noexec,nodev,nosuid`. Ensure it comes up at boot before the account uses it. Choose an existing local account and keep its normal data on other filesystems.
+On a fresh Debian 13 amd64 endpoint with the standard IMA-enabled kernel, install the All OS OpenEDR package, `acl`, `bubblewrap`, and `python3-seccomp`. Choose an existing local account and keep its normal data on other filesystems. The packaged workflow uses Debian's `e2fsprogs`, `util-linux`, and systemd to mount an ext4 image at `/srv/openedr/intake`. It reserves 1024 MiB by default. At initial creation, pass `--size-mib` to set a size from 64 through 65536 MiB. Repeat `prepare-volume` to verify and mount the existing image. The image, identity, and boot mount are retained across package removal. Keep the image in your endpoint backup and retention plan. [Debian ext4 creation](https://manpages.debian.org/trixie/e2fsprogs/mke2fs.8.en.html) · [Debian mount units](https://manpages.debian.org/trixie/systemd/systemd.mount.5.en.html)
+
+An existing operator-provisioned dedicated ext4 filesystem is also supported. Give it a unique UUID, mount its filesystem root persistently at a root-owned path with `noexec,nodev,nosuid`, and supply that path to `stage`.
+
+If an interruption leaves an unfinished `.openedr-intake-*` directory in `/var/lib`, the next creation attempt identifies its path. Verify that it belongs to the interrupted provisioning attempt and that its image is unmounted. Move it to another filesystem for inspection before retrying so the reserved space becomes available again.
 
 For a local Wayland desktop, also install `weston` and `zenity`. Use `--graphical` and grant only the shared libraries needed by the contained applications. The following libraries are for a basic Wayland client. For command-line use, omit `--graphical` and its library arguments.
 
 ```sh
-sudo all-os-openedr-enroll-intake stage alex /srv/openedr-intake --graphical \
+sudo all-os-openedr-enroll-intake prepare-volume
+sudo all-os-openedr-enroll-intake stage alex --graphical \
     --library /usr/lib/x86_64-linux-gnu/libwayland-client.so.0 \
     --library /usr/lib/x86_64-linux-gnu/libffi.so.8
 sudo reboot
