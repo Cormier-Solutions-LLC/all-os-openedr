@@ -452,7 +452,7 @@ def withdraw(account):
         policy.pop("download_pending_uids")
     policy["download_uids"] = remaining
     intake = policy["download_intakes"].pop(str(uid))
-    for key in ("download_graphical_folders", "download_workspace_folders"):
+    for key in ("download_graphical_folders", "download_workspace_folders", "download_node_project_folders"):
         if key in policy:
             policy[key].pop(str(uid), None)
             if not policy[key]:
@@ -475,7 +475,8 @@ def withdraw(account):
                       "retained_intake": str(Path(filesystem) / intake), "boot_policy": str(BOOT_POLICY)}))
 
 
-def configure_ordinary_folder(account, folder, *, allow_python=False, allow_node=None, workspace=False, remove=False):
+def configure_ordinary_folder(account, folder, *, allow_python=False, allow_node=None, allow_node_project=None,
+                              workspace=False, remove=False):
     broker, group = broker_ids([account])
     published_file(POLICY_PATH, 0o640, gid=broker.pw_gid, read_group=group)
     contents, policy = stored_policy()
@@ -527,6 +528,8 @@ def configure_ordinary_folder(account, folder, *, allow_python=False, allow_node
         policy.pop("download_python", None)
         policy["download_python_uids"] = sorted([*grants, account.pw_uid])
     node_grants = set(downloads.get("node_uids", ()))
+    if allow_node_project is True:
+        allow_node = True
     update_node = allow_node is not None and allow_node != (account.pw_uid in node_grants)
     if update_node:
         if allow_node:
@@ -538,11 +541,28 @@ def configure_ordinary_folder(account, folder, *, allow_python=False, allow_node
             policy["download_node_uids"] = sorted(node_grants)
         else:
             policy.pop("download_node_uids", None)
-    if before != folders.get(uid) or enable_python or update_node:
+    projects = policy.get("download_node_project_folders", {})
+    old_projects = projects.get(uid, [])
+    paths = list(old_projects)
+    if allow_node is False:
+        paths.clear()
+    elif (remove or allow_node_project is False) and folder in paths:
+        paths.remove(folder)
+    elif allow_node_project is True and folder not in paths:
+        paths.append(folder)
+    if paths:
+        projects[uid] = paths
+    else:
+        projects.pop(uid, None)
+    if projects:
+        policy["download_node_project_folders"] = projects
+    else:
+        policy.pop("download_node_project_folders", None)
+    if before != folders.get(uid) or enable_python or update_node or paths != old_projects:
         write_launch_policy(policy, broker, group, previous=contents)
     print(json.dumps({"status": "removed" if remove else "ready", "workspace" if workspace else "desktop_downloads": folder,
                       "download_python": enable_python or account.pw_uid in grants,
-                      "download_node": account.pw_uid in node_grants}))
+                      "download_node": account.pw_uid in node_grants, "node_project": folder in paths}))
 
 
 def use_signed_catalog():
@@ -899,6 +919,10 @@ def main():
                               help="allow sandboxed Node.js for all enrolled downloads by this account")
     scope_action.add_argument("--deny-node", dest="allow_node", action="store_false",
                               help="withdraw this account's sandboxed Node.js permission")
+    scope_action.add_argument("--allow-node-project", action="store_true", default=None,
+                              help="allow automatic Node.js project snapshots from this workspace root")
+    scope_action.add_argument("--deny-node-project", dest="allow_node_project", action="store_false",
+                              help="withdraw Node.js project snapshot permission for this workspace")
     args = parser.parse_args()
     if args.command == "ssh-login-policy" and args.config is not None and args.check is None:
         parser.error("--config requires --check")
@@ -964,7 +988,7 @@ def main():
                 configure_ordinary_folder(account, args.folder, allow_python=args.allow_python)
             else:
                 configure_ordinary_folder(account, args.folder, allow_python=args.allow_python, allow_node=args.allow_node,
-                                          workspace=True, remove=args.remove)
+                                          allow_node_project=args.allow_node_project, workspace=True, remove=args.remove)
     except (argparse.ArgumentTypeError, KeyError, OSError, ValueError, RuntimeError, subprocess.SubprocessError) as error:
         parser.exit(1, f"all-os-openedr-enroll-intake: {error}\n")
     return 0

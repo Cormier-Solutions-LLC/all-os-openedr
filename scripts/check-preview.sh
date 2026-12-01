@@ -45,12 +45,13 @@ from all_os_openedr.executable_policy import policy_event, update_catalog
 from all_os_openedr.file_provenance import DFID_NAME, FID, INFO_HEADER, METADATA, NEW_DFID_NAME, OLD_DFID_NAME, ON_DIRECTORY, OVERFLOW, RENAME, FileProvenance, decode_events, mounted_filesystem_uuid
 from all_os_openedr.ima_audit import parse_failure as parse_ima_failure
 from all_os_openedr.ima_policy import IMA_ATTRIBUTE, IMA_SHA256_PREFIX, approve as ima_approve, policy_rules, revoke as ima_revoke, select_filesystem
-from all_os_openedr.launch_broker import DOCUMENT_LENGTH, DOCUMENT_LIMIT, INTAKE_SOCKET_PATH, MAX_MESSAGE, PEER, parse_policy, print_output, probe_broker, read_local_file, read_export, receive_snapshot, receive_message, receive_pipes, save_export, sealed_snapshot, send_message, service, validate_reply
+from all_os_openedr.launch_broker import DOCUMENT_LENGTH, DOCUMENT_LIMIT, INTAKE_SOCKET_PATH, MAX_MESSAGE, PEER, parse_policy, print_output, probe_broker, read_local_file, read_export, receive_snapshot, receive_message, receive_pipes, save_export, sealed_snapshot, send_descriptors, send_message, service, validate_reply, verify_node_project_members
 from all_os_openedr.nested_display import validate_host_display, wait_for_display
 from all_os_openedr.manager import ACTIVITY_ROUTE, CONTAINMENT_ROUTE, PROCESSES_ROUTE, Index
 from all_os_openedr.network_trace import MAX_ACCOUNT_EVENTS_PER_SECOND, MAX_ACTOR_EVENTS_PER_SECOND, ObservationBudget
 from all_os_openedr.plugins import API_VERSION, Plugin, Registry
 from all_os_openedr.python_module import verify_workspace_module, workspace_module_archive
+from all_os_openedr.node_project import capture_project, read_project
 from all_os_openedr.proc_connector import CONNECTOR, EXEC, EXIT, FORK, NETLINK, PROC, Lifecycle, StreamGap, proc_records
 from all_os_openedr.process_tree import containment_process_tree
 from all_os_openedr.protocol_observations import CLOSED_SOCKET, HEADER_BYTES, SYN, Packet, ProtocolTrace
@@ -1846,6 +1847,8 @@ for request in ({"download": "path"}, {"download": True, "application": "fixture
                 {"download": True, "interactive": True, "split_output": True, "node_stdin": "-", "node_command": "eval"},
                 {"download": True, "interactive": True, "split_output": True, "node_command": "print", "node_module": True},
                 {"download": True, "interactive": True, "split_output": True, "node_command": "eval", "node_module": 1},
+                {"download": True, "interactive": True, "split_output": True, "node_project": 1},
+                {"download": True, "interactive": True, "split_output": True, "node_project": True, "node_stdin": "-"},
                 {"download": True, "interactive": True, "split_output": True, "node_operand": True,
                  "python_operand": True, "terminal_selection": "a" * 64},
                 {"download": True, "interactive": True, "split_output": True, "python_operand": True,
@@ -1934,6 +1937,67 @@ with TemporaryDirectory() as temporary:
         assert workspace_module_archive("workspace_fixture", ()) is None
     finally:
         os.chdir(previous)
+with TemporaryDirectory() as directory:
+    root = Path(directory)
+    entry = root / "entry.js"
+    entry.write_bytes(b"import './local.mjs';\n")
+    (root / "package.json").write_bytes(b'{"type":"module"}')
+    dependency = root / "local.mjs"
+    dependency.write_bytes(b"export const value = 1;\n")
+    (root / ".env").write_bytes(b"hidden fixture")
+    previous = Path.cwd()
+    descriptor = os.open(root, os.O_PATH | os.O_DIRECTORY | os.O_CLOEXEC)
+    sources = ExitStack()
+    try:
+        os.chdir(root)
+        identity = file_identity(entry.stat())
+        archive, members = capture_project(root, descriptor, entry.name, identity, sources)
+        assert archive == capture_project(root, descriptor, entry.name, identity, sources)[0]
+        with sealed_snapshot("node-project", (archive,)) as snapshot:
+            name, files = read_project(snapshot)
+            assert name == "entry.js" and set(files) == {"entry.js", "local.mjs", "package.json"}
+            client, broker = socket.socketpair()
+            with client, broker:
+                send_descriptors(client, b"F", *members)
+                verify_node_project_members(broker, descriptor, directory, os.getuid(), name, identity, files)
+                altered = {**files, "local.mjs": b"export const value = 9;\n"}
+                send_descriptors(client, b"F", *members)
+                try:
+                    verify_node_project_members(broker, descriptor, directory, os.getuid(), name, identity, altered)
+                except ValueError:
+                    pass
+                else:
+                    raise AssertionError("Accepted Node.js archive bytes different from the workspace file")
+            options = SimpleNamespace(catalog=None, script_operand="node", script_input=("project", name, files))
+            denied = hashlib.sha256(files["local.mjs"]).hexdigest()
+            with patch("all_os_openedr.containment.load_launch_catalog", return_value={denied: "untrusted"}), \
+                    patch("all_os_openedr.containment.contain_snapshot") as contain, \
+                    patch("all_os_openedr.containment.emit") as report:
+                assert launch_download(snapshot, options, {}, reporter=report) == LAUNCH_FAILED
+                contain.assert_not_called()
+                assert report.call_args.kwargs["openedr_node_project_denied_member"] == "local.mjs"
+        for invalid in (archive[:-1], archive + b"x", archive.replace(b"entry.js", b"../x.mjs", 1)):
+            with sealed_snapshot("invalid-node-project", (invalid,)) as snapshot:
+                try:
+                    read_project(snapshot)
+                except ValueError:
+                    pass
+                else:
+                    raise AssertionError("Accepted malformed Node.js project snapshot")
+        dependency.write_bytes(b"export const value = 2;\n")
+        assert capture_project(root, descriptor, entry.name, identity, sources)[0] != archive
+        (root / "linked.mjs").symlink_to(dependency)
+        try:
+            capture_project(root, descriptor, entry.name, identity, sources)
+        except OSError:
+            pass
+        else:
+            raise AssertionError("Accepted symlink in Node.js project")
+    finally:
+        sources.close()
+        os.close(descriptor)
+        os.chdir(previous)
+
 intake_path = f"{policy['filesystem']}/downloads/alex/test"
 intake_request = {"download": True, "intake_path": intake_path}
 with patch("all_os_openedr.launch_broker.PEER", SimpleNamespace(size=struct.calcsize("=iII"),

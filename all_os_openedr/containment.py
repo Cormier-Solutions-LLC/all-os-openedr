@@ -3,6 +3,7 @@
 import argparse
 import errno
 import fcntl
+import hashlib
 import json
 import os
 import platform
@@ -17,7 +18,7 @@ import time
 import uuid
 from contextlib import ExitStack, suppress
 from datetime import datetime, timezone
-from pathlib import Path
+from pathlib import Path, PurePosixPath
 
 from .apparmor_policy import trusted_file
 from .executable import file_version, inspect_descriptor, read_catalog
@@ -28,6 +29,7 @@ from .nested_display import connect_display
 
 BUBBLEWRAP = "/usr/bin/bwrap"
 PROGRAM = "/run/openedr/program"
+NODE_PROJECT = "/run/openedr/project"
 DOCUMENT = "/run/openedr/document"
 EXPORT = "/run/openedr/export"
 LAUNCH_FAILED = 125
@@ -323,6 +325,8 @@ def sandbox(snapshot, arguments, timeout, script, on_created, *, streams=None, d
         shell_setup = []
         permissions = "0555"
         program = PROGRAM
+        working_directory = "/tmp"
+        project_files = None
         entrypoint = [program]
         source_stdin = script is not None and script[1][:1] == ("stdin",)
         if python:
@@ -347,7 +351,11 @@ def sandbox(snapshot, arguments, timeout, script, on_created, *, streams=None, d
             permissions = "0444"
             entrypoint = [str(NODE_EXECUTABLE), "--jitless", "--no-expose-wasm", "--no-addons",
                           "--no-global-search-paths"]
-            if script[1][:1] == ("command",):
+            if script[1][:1] == ("project",):
+                _, entry, project_files = script[1]
+                working_directory = NODE_PROJECT
+                entrypoint.extend(("--", f"{NODE_PROJECT}/{entry}"))
+            elif script[1][:1] == ("command",):
                 runtime += BASH_AMD64
                 flag = {"eval": "--eval", "print": "--print"}[script[1][1]]
                 input_type = "--input-type=" + script[1][2]
@@ -396,7 +404,21 @@ def sandbox(snapshot, arguments, timeout, script, on_created, *, streams=None, d
             bindings.extend(("--ro-bind", source, destination))
         descriptors = (fd, status_fd, filter_fd)
         program_binding = ["--perms", permissions, "--ro-bind-data", str(fd), program]
-        if source_stdin:
+        if project_files is not None:
+            descriptors = (status_fd, filter_fd)
+            parents = {parent for path in project_files for parent in PurePosixPath(path).parents}
+            program_binding = [argument for parent in sorted(parents)
+                               for argument in ("--dir", (PurePosixPath(NODE_PROJECT) / parent).as_posix())]
+            for path, data in project_files.items():
+                member_fd = os.memfd_create("openedr-node-project-member", os.MFD_CLOEXEC | os.MFD_ALLOW_SEALING | MEMFD_NOEXEC)
+                member = session.enter_context(os.fdopen(member_fd, "w+b"))
+                member.write(data)
+                member.flush()
+                member.seek(0)
+                fcntl.fcntl(member_fd, fcntl.F_ADD_SEALS, IMMUTABLE_SEALS)
+                descriptors += (member_fd,)
+                program_binding.extend(("--perms", "0444", "--ro-bind-data", str(member_fd), f"{NODE_PROJECT}/{path}"))
+        elif source_stdin:
             outputs = streams[1:] if streams is not None else (subprocess.DEVNULL,)
             streams = (fd, *outputs)
             descriptors = (status_fd, filter_fd)
@@ -421,7 +443,7 @@ def sandbox(snapshot, arguments, timeout, script, on_created, *, streams=None, d
         command = [
             BUBBLEWRAP, "--unshare-user", "--disable-userns", "--unshare-pid", "--unshare-net",
             "--unshare-ipc", "--unshare-uts", "--unshare-cgroup", "--new-session", "--die-with-parent",
-            "--cap-drop", "ALL", "--clearenv", "--setenv", "HOME", "/tmp", "--chdir", "/tmp",
+            "--cap-drop", "ALL", "--clearenv", "--setenv", "HOME", "/tmp", "--chdir", working_directory,
             "--size", "67108864", "--perms", "01777", "--tmpfs", "/tmp", "--dev", "/dev",
             *program_binding, *bindings, *shell_setup,
             "--remount-ro", "/", "--seccomp", str(filter_fd), "--json-status-fd", str(status_fd),
@@ -578,15 +600,24 @@ def launch_download(snapshot, options, event, *, reporter, streams=None, documen
     for field in ("openedr_executable_path", "openedr_executable_device", "openedr_executable_inode"):
         evidence.pop(field, None)
     event.update(evidence)
+    script_input = getattr(options, "script_input", ())
     if getattr(options, "script_operand", None):
         # The broker has already checked the sealed module archive and its entry point.
-        module_archive = getattr(options, "script_input", ())[:1] == ("module",)
+        module_archive = script_input[:1] in {("module",), ("project",)}
         if not module_archive and (evidence.get("openedr_executable_format") == "elf" or b"\0" in os.pread(fd, 80, 0)):
             reporter(event, "blocked", "unsupported_program")
             return LAUNCH_FAILED
         event["openedr_executable_format"] = "script"
     if not check_verdict(event, verdicts, reporter):
         return LAUNCH_FAILED
+    if script_input[:1] == ("project",):
+        for path, data in script_input[2].items():
+            digest = hashlib.sha256(data).hexdigest()
+            if verdicts.get(digest) == "untrusted":
+                event["openedr_executable_verdict"] = "untrusted"
+                reporter(event, "blocked", "catalog_denied", openedr_node_project_denied_member=path,
+                         openedr_node_project_denied_sha256=digest)
+                return LAUNCH_FAILED
     return contain_snapshot(snapshot, options, event, reporter, delegated=True, streams=streams, document=document,
                             export=export, cancelled=cancelled, libraries=libraries, display=display)
 
