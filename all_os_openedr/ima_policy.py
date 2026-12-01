@@ -19,6 +19,7 @@ from .executable import file_version, read_catalog
 
 IMA_ATTRIBUTE = "security.ima"
 IMA_SHA256_PREFIX = bytes((4, 4))  # IMA digest-ng format and Linux HASH_ALGO_SHA256.
+BOOT_POLICY = Path("/etc/ima/ima-policy")
 
 
 def device_number(dev):
@@ -77,6 +78,11 @@ def policy_rules(identity, launcher_uid=None, *, appraise_uids=()):
             yield f"appraise func=BPRM_CHECK {scope}"
             yield f"appraise func=CREDS_CHECK {scope}"
             yield f"appraise func=MMAP_CHECK mask=MAY_EXEC {scope}"
+
+
+def boot_policy_bytes(identity, broker_uid, native_uids=()):
+    rules = policy_rules(identity, broker_uid, appraise_uids=native_uids)
+    return ("\n".join(rules) + "\n").encode("ascii")
 
 
 @contextmanager

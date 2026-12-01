@@ -40,7 +40,12 @@ from all_os_openedr.application_protocols import FTPRequests, HTTPRequests, PATH
 from all_os_openedr.audit_rules import config_target, executable, login_uid, render_config_rules, render_rules
 from all_os_openedr.containment import IMMUTABLE_SEALS, LAUNCH_FAILED, has_volume_approval, launch, launch_download, namespace_status, run_backend, sandbox_identity, script_runtime
 from all_os_openedr.dns_observations import DNSTrace, dns_name
-from all_os_openedr.endpoint_health import SENSORS, broker_health, forwarder_health, intake_broker_health, intake_health, sample, sensor_health
+from all_os_openedr.endpoint_health import (
+    SENSORS, broker_health, forwarder_health, intake_broker_health, intake_health, intake_read_health,
+    native_health, sample, sensor_health,
+)
+from all_os_openedr.ima_policy import boot_policy_bytes
+from all_os_openedr.ima_probe import NATIVE_ALLOWED, NATIVE_DENIED
 from all_os_openedr.executable import ExecutableOpen, MAX_EXECUTABLE_SIZE, inspect_descriptor, parse_catalog, read_catalog
 from all_os_openedr.executable_policy import policy_event, update_catalog
 from all_os_openedr.file_provenance import DFID_NAME, FID, INFO_HEADER, METADATA, NEW_DFID_NAME, OLD_DFID_NAME, ON_DIRECTORY, OVERFLOW, RENAME, FileProvenance, decode_events, mounted_filesystem_uuid
@@ -2375,7 +2380,49 @@ with patch("all_os_openedr.endpoint_health.socket.socket") as client, \
 with patch("all_os_openedr.endpoint_health.read_policy", return_value=(None, "None", None, {}, {})), \
         patch("all_os_openedr.endpoint_health.broker_health") as broker:
     assert intake_broker_health() == "not_configured"
+    assert native_health() == "not_configured"
     broker.assert_not_called()
+with TemporaryDirectory() as temporary:
+    path = Path(temporary) / "ima-policy"
+    volume = "30c11f3f-3966-4df6-aa4b-053e47ccd02a"
+    intake = {"intakes": {"1000": "intake-1000", "1001": "intake-1001"}}
+    with (patch("all_os_openedr.endpoint_health.read_policy", return_value=(temporary, volume, "", {}, intake)),
+          patch("all_os_openedr.endpoint_health.BOOT_POLICY", path),
+          patch("all_os_openedr.endpoint_health.trusted_file"),
+          patch("all_os_openedr.endpoint_health.pwd.getpwnam", return_value=SimpleNamespace(pw_uid=900)),
+          patch("all_os_openedr.endpoint_health.pwd.getpwuid", side_effect=lambda uid: SimpleNamespace(pw_uid=uid)),
+          patch("all_os_openedr.endpoint_health.native_canaries") as canaries,
+          patch("all_os_openedr.endpoint_health.observe_native") as run_probe):
+        canaries.return_value.__enter__.return_value = (path.with_name("approved"), path.with_name("unsigned"))
+        path.write_bytes(boot_policy_bytes(volume, 900))
+        assert native_health() == "not_configured"
+        intake["native"] = True
+        intake["pending_uids"] = [1001]
+        assert native_health() == "pending_activation"
+        intake.pop("pending_uids")
+        run_probe.side_effect = [NATIVE_ALLOWED, NATIVE_ALLOWED, NATIVE_ALLOWED]
+        assert native_health() == "not_enforced"
+        run_probe.side_effect = [NATIVE_ALLOWED, NATIVE_ALLOWED, NATIVE_DENIED, NATIVE_ALLOWED, NATIVE_DENIED]
+        assert native_health() == "boot_policy_mismatch"
+        path.write_bytes(boot_policy_bytes(volume, 900, (1000, 1001)))
+        intake.pop("native")
+        run_probe.reset_mock()
+        run_probe.side_effect = [NATIVE_ALLOWED, NATIVE_ALLOWED, NATIVE_DENIED, NATIVE_ALLOWED, NATIVE_DENIED]
+        assert native_health() == "enforcing"
+        assert [entry.args[1].pw_uid for entry in run_probe.call_args_list] == [900, 1000, 1000, 1001, 1001]
+        run_probe.side_effect = subprocess.TimeoutExpired("native probe", 1)
+        assert native_health() == "checks_incomplete"
+    with (patch("all_os_openedr.endpoint_health.read_policy", return_value=(temporary, volume, "", {}, intake)),
+          patch("all_os_openedr.endpoint_health.select_filesystem", return_value=(Path(temporary), 1, volume)),
+          patch("all_os_openedr.endpoint_health.verify_probes", return_value=Path(temporary)),
+          patch("all_os_openedr.endpoint_health.intake_mount_flags", return_value=os.ST_NOEXEC),
+          patch("all_os_openedr.endpoint_health.pwd.getpwnam", return_value=SimpleNamespace(pw_uid=900)),
+          patch("all_os_openedr.endpoint_health.pwd.getpwuid", side_effect=lambda uid: SimpleNamespace(pw_uid=uid)),
+          patch("all_os_openedr.endpoint_health.observe_read") as read_probe):
+        read_probe.side_effect = ("allowed", "allowed", "denied", "allowed", "denied")
+        assert intake_read_health() == "intake_read_enforcing"
+        read_probe.side_effect = ("allowed", "allowed", "denied", "allowed", "allowed")
+        assert intake_read_health() == "intake_read_not_enforced"
 with TemporaryDirectory() as temporary:
     state_file = Path(temporary) / "wazuh-agentd.state"
     state_file.write_bytes(b"status='connected'\n")
@@ -2389,6 +2436,7 @@ with TemporaryDirectory() as temporary:
         assert forwarder_health() == "state_invalid"
 with patch("all_os_openedr.endpoint_health.broker_health", return_value=("ready", "enforcing")), \
         patch("all_os_openedr.endpoint_health.intake_broker_health", return_value="not_configured"), \
+        patch("all_os_openedr.endpoint_health.native_health", return_value="not_configured"), \
         patch("all_os_openedr.endpoint_health.forwarder_health", return_value="connected"), \
         patch("all_os_openedr.endpoint_health.sensor_health",
               side_effect=({"tcp": "active"}, {"tcp": "active", "dns": "disabled"},
@@ -2406,12 +2454,24 @@ with patch("all_os_openedr.endpoint_health.broker_health", return_value=("ready"
     assert missing_sensor["openedr_health_sensor_tcp"] == "not_installed"
 with patch("all_os_openedr.endpoint_health.broker_health", return_value=("ready", "enforcing")), \
         patch("all_os_openedr.endpoint_health.intake_broker_health", side_effect=("broker_unavailable", "ready")), \
+        patch("all_os_openedr.endpoint_health.native_health", return_value="enforcing"), \
         patch("all_os_openedr.endpoint_health.forwarder_health", return_value="connected"), \
         patch("all_os_openedr.endpoint_health.sensor_health", return_value={"process": "active"}):
     intake_failure = sample()
     assert intake_failure["openedr_health_status"] == "degraded"
     assert intake_failure["openedr_health_broker"] == "ready"
     assert intake_failure["openedr_health_intake"] == "broker_unavailable"
+    assert sample()["openedr_health_status"] == "ready"
+with (patch("all_os_openedr.endpoint_health.broker_health", return_value=("ready", "intake_read_required")),
+      patch("all_os_openedr.endpoint_health.intake_broker_health", return_value="ready"),
+      patch("all_os_openedr.endpoint_health.intake_read_health", return_value="intake_read_enforcing"),
+      patch("all_os_openedr.endpoint_health.native_health", side_effect=("not_enforced", "enforcing")),
+      patch("all_os_openedr.endpoint_health.forwarder_health", return_value="connected"),
+      patch("all_os_openedr.endpoint_health.sensor_health", return_value={"process": "active"})):
+    failed = sample()
+    assert failed["openedr_health_ima"] == "intake_read_enforcing"
+    assert failed["openedr_health_native"] == "not_enforced"
+    assert failed["openedr_health_status"] == "degraded"
     assert sample()["openedr_health_status"] == "ready"
 sensor_cases = {
     "process": ("loaded", "disabled", "inactive", "dead"),
@@ -2513,6 +2573,7 @@ assert template["version"] >= 2
 fields = template["template"]["mappings"]["properties"]["data"]["properties"]
 assert fields["openedr_health_sensors"]["type"] == "keyword"
 assert fields["openedr_health_intake"]["type"] == "keyword"
+assert fields["openedr_health_native"]["type"] == "keyword"
 assert all(fields[f"openedr_health_sensor_{name}"]["type"] == "keyword" for name in SENSORS)
 for key, field_type in (
     ("openedr_network_socket_id", "keyword"),

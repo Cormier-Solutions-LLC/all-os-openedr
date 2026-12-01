@@ -290,7 +290,7 @@ def parse_policy(value):
     staged = {"filesystem", "uuid", "applications"}
     download_settings = {"download_uids", "download_libraries", "download_python", "download_python_uids", "download_node_uids",
                          "download_node_project_folders", "download_perl_uids",
-                         "download_intakes", "download_pending_uids", "download_withdrawing_uid",
+                         "download_intakes", "download_pending_uids", "download_withdrawing_uid", "download_native",
                          "download_graphical", "download_graphical_folders", "download_workspace_folders",
                          *(f"download_{key}_uids" for key in DOWNLOAD_FILE_OPTIONS)}
     if (not isinstance(value, dict) or not base <= value.keys() <= base | staged | download_settings | {"catalog_target"}
@@ -353,6 +353,10 @@ def parse_policy(value):
         if not staged <= value.keys():
             raise ValueError("Download intakes require a managed execution volume")
         download_app["intakes"] = intakes
+    if "download_native" in value:
+        if value["download_native"] is not True or not intakes:
+            raise ValueError("Native protection requires managed download intakes")
+        download_app["native"] = True
     if "download_pending_uids" in value:
         pending = value["download_pending_uids"]
         if (not valid_uids(pending) or len(set(pending)) != len(pending)
@@ -474,7 +478,11 @@ def probe_broker(*, intake_only=False):
         if str(identity) != volume:
             return {"broker": "execution_volume_mismatch", "ima": "execution_volume_unavailable"}
         if not intake_only:
-            ima = check_ima(root, device)
+            try:
+                noexec_intake = bool(intakes) and bool(os.statvfs(root).f_flag & os.ST_NOEXEC)
+            except OSError:
+                return {"broker": "execution_volume_unavailable", "ima": "execution_volume_unavailable"}
+            ima = "intake_read_required" if noexec_intake else check_ima(root, device)
         else:
             try:
                 if not all(intake_mount_flags(root, device, intake) & os.ST_NOEXEC for intake in intakes.values()):
