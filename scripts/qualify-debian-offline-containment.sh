@@ -41,12 +41,20 @@ require_offline() {
 }
 require_offline
 test -x /usr/bin/all-os-openedr-launch
+if grep -q '^all-os-openedr-workspace-stock ' /sys/kernel/security/apparmor/profiles 2>/dev/null; then
+    echo "Use a fresh Debian 13 VM for the standalone launcher test. Use the enrolled broker for workspace policy tests." >&2
+    exit 2
+fi
 
 work=$(mktemp -d /srv/openedr-offline.XXXXXXXX)
+peer_unit=
 local_fixture=
 share_fixture=
 cleanup() {
     result=$?
+    if [ -n "$peer_unit" ]; then
+        systemctl stop "$peer_unit" || true
+    fi
     if [ "$result" -ne 0 ]; then
         for log in "$work/unknown.log" "$work/denied.log" "$work/unavailable.log" "$work/backend.log" "$work/approved.log"; do
             if [ -s "$log" ]; then cat "$log" >&2; fi
@@ -75,10 +83,24 @@ chmod 0644 "$work/baseline" "$work/expected"
 for target in "$local_file" "$share_file"; do
     runuser -u "$account" -- sh -c 'cat > "$1"' sh "$target" < "$work/baseline"
 done
+unit="openedr-offline-peer-${work##*.}.service"
+systemd-run --quiet --collect --unit="$unit" --uid="$account" \
+    --property=RuntimeMaxSec=120s --service-type=exec /usr/bin/sleep 120
+peer_unit=$unit
+peer_pid=$(systemctl show --property=MainPID --value "$peer_unit")
+# The only processes in the sandbox PID namespace are the sandbox init,
+# the canary and its child. Use a host PID outside that range.
+test "$peer_pid" -gt 64
 
 cat > "$work/canary.c" <<'C'
+#include <errno.h>
 #include <fcntl.h>
+#include <signal.h>
+#include <stdlib.h>
 #include <string.h>
+#include <sys/socket.h>
+#include <sys/syscall.h>
+#include <sys/wait.h>
 #include <unistd.h>
 
 static int append(const char *path)
@@ -91,20 +113,53 @@ static int append(const char *path)
     return wrote ? 1 : -1;
 }
 
+static int isolated(const char *local, const char *share, pid_t peer)
+{
+    const char *paths[] = {local, share};
+    for (size_t i = 0; i < sizeof(paths) / sizeof(paths[0]); i++) {
+        int fd = open(paths[i], O_RDONLY);
+        if (fd >= 0) {
+            close(fd);
+            return 0;
+        }
+        if (append(paths[i]) != 0)
+            return 0;
+    }
+    if (kill(peer, 0) != -1 || errno != ESRCH)
+        return 0;
+    if (syscall(SYS_pidfd_open, getpid(), 0) != -1 || errno != EPERM)
+        return 0;
+    return socket(AF_INET, SOCK_STREAM, 0) == -1 && errno == EPERM;
+}
+
 int main(int argc, char **argv)
 {
-    if (argc != 4)
+    if (argc != 5)
         return 2;
-    int local = append(argv[2]);
-    int share = append(argv[3]);
-    if (strcmp(argv[1], "native") == 0)
-        return !(local == 1 && share == 1);
+    pid_t peer = (pid_t)strtol(argv[4], NULL, 10);
+    if (strcmp(argv[1], "native") == 0) {
+        int sock = socket(AF_INET, SOCK_STREAM, 0);
+        int peer_fd = syscall(SYS_pidfd_open, peer, 0);
+        if (sock < 0 || peer_fd < 0 || kill(peer, 0) != 0)
+            return 2;
+        close(sock);
+        close(peer_fd);
+        return !(append(argv[2]) == 1 && append(argv[3]) == 1);
+    }
+    if (!isolated(argv[2], argv[3], peer))
+        return 1;
+    pid_t child = fork();
+    if (child == 0)
+        _exit(!isolated(argv[2], argv[3], peer));
+    int status;
+    if (child < 0 || waitpid(child, &status, 0) != child || !WIFEXITED(status) || WEXITSTATUS(status) != 0)
+        return 1;
     int scratch = open("/tmp/openedr-offline-result", O_WRONLY | O_CREAT | O_EXCL, 0600);
     if (scratch < 0)
         return 2;
     int finished = write(scratch, "ok\n", 3) == 3;
     close(scratch);
-    return !(local == 0 && share == 0 && finished);
+    return !finished;
 }
 C
 "${CC:-cc}" -Werror -O2 -static -o "$work/canary" "$work/canary.c"
@@ -124,7 +179,7 @@ launch() {
     systemd-run --quiet --pipe --wait --collect --uid="$account" --service-type=oneshot \
         --property=NoNewPrivileges=yes --property=TasksMax=64 --property=MemoryMax=256M "$@" \
         /usr/bin/all-os-openedr-launch --catalog "$work/$catalog.json" --timeout 15 \
-        "$work/canary" "$mode" "$local_file" "$share_file" 2>"$work/$decision.log"
+        "$work/canary" "$mode" "$local_file" "$share_file" "$peer_pid" 2>"$work/$decision.log"
 }
 compare() {
     runuser -u "$account" -- cmp -- "$work/$1" "$local_file"
@@ -174,4 +229,5 @@ for fixture, decision in expected.items():
 PY
 require_offline
 echo "Offline containment preserved both protected files and allowed private scratch output."
+echo "The contained app and child could not read either file, create an IP socket, open a process descriptor, or see the same-user host process."
 echo "The approved control wrote to the local file and the mounted share."
