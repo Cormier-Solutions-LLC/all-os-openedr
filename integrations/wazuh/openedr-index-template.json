@@ -1,7 +1,7 @@
 {
   "index_patterns": ["openedr-alerts-v1-*"],
   "priority": 200,
-  "version": 23,
+  "version": 24,
   "template": {
     "mappings": {
       "dynamic": false,
@@ -55,6 +55,7 @@
             "openedr_response_result": {"type": "keyword"},
             "openedr_health_status": {"type": "keyword"},
             "openedr_health_broker": {"type": "keyword"},
+            "openedr_health_intake": {"type": "keyword"},
             "openedr_health_sensors": {"type": "keyword"},
             "openedr_health_sensor_process": {"type": "keyword"},
             "openedr_health_sensor_lifecycle": {"type": "keyword"},

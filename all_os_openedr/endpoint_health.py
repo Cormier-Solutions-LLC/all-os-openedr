@@ -15,7 +15,7 @@ from pathlib import Path
 from .download_intake import intake_mount_flags
 from .ima_policy import select_filesystem
 from .ima_probe import IMA_RESULTS, check_native, observe_read, prepare_probes, verify_probes
-from .launch_broker import HEALTH_RESULTS, PEER, SOCKET_PATH, read_policy, receive_message, send_message
+from .launch_broker import HEALTH_RESULTS, INTAKE_SOCKET_PATH, PEER, SOCKET_PATH, read_policy, receive_message, send_message
 
 
 WAZUH_STATE = "/var/ossec/var/run/wazuh-agentd.state"
@@ -39,15 +39,15 @@ SENSORS = {
 HEALTHY_SENSOR_STATES = {"active", "disabled", "masked"}
 
 
-def broker_health():
+def broker_health(*, intake=False):
     try:
         with socket.socket(socket.AF_UNIX, socket.SOCK_STREAM) as connection:
             connection.settimeout(3)
-            connection.connect(SOCKET_PATH)
+            connection.connect(INTAKE_SOCKET_PATH if intake else SOCKET_PATH)
             _, uid, _ = PEER.unpack(connection.getsockopt(socket.SOL_SOCKET, socket.SO_PEERCRED, PEER.size))
             if uid != 0:
                 return "broker_peer_untrusted", "unknown"
-            send_message(connection, {"health": True})
+            send_message(connection, {"intake_health" if intake else "health": True})
             report = receive_message(connection, 25)
     except OSError:
         return "broker_unavailable", "unknown"
@@ -58,6 +58,16 @@ def broker_health():
         if isinstance(broker, str) and broker in HEALTH_RESULTS and isinstance(ima, str) and ima in IMA_RESULTS:
             return broker, ima
     return "broker_protocol_error", "unknown"
+
+
+def intake_broker_health():
+    try:
+        _, _, _, _, downloads = read_policy()
+    except (OSError, ValueError, RuntimeError):
+        return "policy_invalid"
+    if not downloads.get("intakes"):
+        return "not_configured"
+    return broker_health(intake=True)[0]
 
 
 def forwarder_health():
@@ -121,10 +131,12 @@ def sensor_health():
 
 def sample():
     broker, ima = broker_health()
+    intake = intake_broker_health()
     forwarder = forwarder_health()
     sensors = sensor_health()
     sensors_ready = all(state in HEALTHY_SENSOR_STATES for state in sensors.values())
-    ready = broker == "ready" and ima == "enforcing" and forwarder == "connected" and sensors_ready
+    ready = (broker == "ready" and intake in {"ready", "not_configured"} and ima == "enforcing"
+             and forwarder == "connected" and sensors_ready)
     report = {
         "openedr_source": "all-os-openedr",
         "openedr_schema": 1,
@@ -134,6 +146,7 @@ def sample():
         "openedr_observed_at": datetime.now(timezone.utc).isoformat(),
         "openedr_health_status": "ready" if ready else "degraded",
         "openedr_health_broker": broker,
+        "openedr_health_intake": intake,
         "openedr_health_ima": ima,
         "openedr_health_forwarder": forwarder,
         "openedr_health_sensors": "ready" if sensors_ready else "degraded",

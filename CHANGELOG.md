@@ -2,6 +2,7 @@
 
 ## 0.6.0 preview
 
+- Report protected download intake outages independently of the launch broker and Wazuh forwarding.
 - Preserve a local signed verdict checkpoint for offline recovery and continue rejecting old revisions when the active catalog is missing.
 - Protect Debian 13 files and mounted shares from jobs started through `at` and `batch` while preserving standard job mail.
 - Confine Debian 13 cron jobs for selected accounts, including writes to protected local and mounted directories with Wazuh offline.

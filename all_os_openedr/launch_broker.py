@@ -34,7 +34,8 @@ from .containment import (
     valid_runtime_libraries,
 )
 from .download_intake import (
-    check_call, clear_ambient, file_identity, intake_snapshot, open_beneath, open_terminal_selection, relative_intake_path,
+    check_call, clear_ambient, file_identity, intake_mount_flags, intake_snapshot, open_beneath, open_terminal_selection,
+    relative_intake_path,
 )
 from .executable import MAX_EXECUTABLE_SIZE, POLICY_TARGET, file_version, read_catalog
 from .file_provenance import fd_field, visible_text
@@ -109,6 +110,7 @@ HEALTH_RESULTS = frozenset({
     "ready", "policy_invalid", "catalog_invalid", "execution_volume_unavailable", "execution_volume_mismatch",
     "sandbox_backend_unavailable", "sandbox_filter_unavailable", "sandbox_timeout", "sandbox_failed",
     "runtime_unavailable", "canary_failed",
+    "not_configured", "intake_unavailable", "intake_executable",
 })
 
 
@@ -431,20 +433,30 @@ def read_policy():
     return parse_policy(json.loads(data))
 
 
-def probe_broker():
+def probe_broker(*, intake_only=False):
     try:
         filesystem, volume, catalog, _, downloads = read_policy()
     except (OSError, ValueError, RuntimeError):
         return {"broker": "policy_invalid", "ima": "unknown"}
-    ima = "execution_volume_unconfigured"
+    intakes = downloads.get("intakes", {})
+    if intake_only and not intakes:
+        return {"broker": "not_configured", "ima": "unknown"}
+    ima = "unknown" if intake_only else "execution_volume_unconfigured"
     if filesystem is not None:
         try:
-            root, device, identity = select_filesystem(filesystem)
+            root, device, identity = select_filesystem(filesystem, require_filesystem_root=intake_only)
         except (OSError, ValueError, RuntimeError, subprocess.SubprocessError):
             return {"broker": "execution_volume_unavailable", "ima": "execution_volume_unavailable"}
         if str(identity) != volume:
             return {"broker": "execution_volume_mismatch", "ima": "execution_volume_unavailable"}
-        ima = check_ima(root, device)
+        if not intake_only:
+            ima = check_ima(root, device)
+        else:
+            try:
+                if not all(intake_mount_flags(root, device, intake) & os.ST_NOEXEC for intake in intakes.values()):
+                    return {"broker": "intake_executable", "ima": ima}
+            except (OSError, ValueError, RuntimeError):
+                return {"broker": "intake_unavailable", "ima": ima}
     if read_catalog(catalog, target=downloads.get("catalog_target"))[0] is None:
         return {"broker": "catalog_invalid", "ima": ima}
     try:
@@ -1065,11 +1077,12 @@ def service(connection, *, intake_only=False):
     if not isinstance(request, dict):
         block("invalid_request")
         return
-    if not intake_only and request.keys() == {"health"} and request["health"] is True:
+    health_request = "intake_health" if intake_only else "health"
+    if request.keys() == {health_request} and request[health_request] is True:
         if uid != 0:
             block("request_not_authorized")
         else:
-            send_message(connection, probe_broker())
+            send_message(connection, probe_broker(intake_only=True) if intake_only else probe_broker())
         return
     if not intake_only and request.keys() == {"graphical_intake"} and request["graphical_intake"] is True:
         directory = None
