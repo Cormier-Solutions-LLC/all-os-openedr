@@ -322,7 +322,8 @@ def sandbox(snapshot, arguments, timeout, script, on_created, *, streams=None, d
         runtime = GLIBC_AMD64 if platform.machine() == "x86_64" else ()
         shell_setup = []
         permissions = "0555"
-        entrypoint = [PROGRAM]
+        program = PROGRAM
+        entrypoint = [program]
         source_stdin = script is not None and script[1][:1] == ("stdin",)
         if python:
             permissions = "0444"
@@ -349,20 +350,23 @@ def sandbox(snapshot, arguments, timeout, script, on_created, *, streams=None, d
             if script[1][:1] == ("command",):
                 runtime += BASH_AMD64
                 flag = {"eval": "--eval", "print": "--print"}[script[1][1]]
+                input_type = "--input-type=" + script[1][2]
                 # Read only the sealed source and pass it as a single native Node operand.
                 bootstrap = (f'exec 3<{PROGRAM} || exit {LAUNCH_FAILED}; '
                              'LC_ALL=C; IFS= read -r -d "" source <&3 || :; exec 3<&-; '
                              f'test "${{#source}}" = "$1" || exit {LAUNCH_FAILED}; '
-                             f'mode=$2; shift 2; exec {shlex.join(entrypoint)} --input-type=commonjs '
+                             f'mode=$2; shift 2; exec {shlex.join([*entrypoint, input_type])} '
                              '"$mode" "$source" -- "$@"')
                 entrypoint = ["/bin/bash", "--noprofile", "--norc", "-c", bootstrap,
                               "openedr-node", str(os.fstat(fd).st_size), flag]
             elif source_stdin:
-                entrypoint.extend(("--input-type=commonjs",))
+                entrypoint.append("--input-type=" + script[1][2])
                 if script[1][1]:
                     entrypoint.append(script[1][1])
             else:
-                entrypoint.extend(("--", PROGRAM))
+                if script[1] == ("esm-file",):
+                    program = PROGRAM + ".mjs"
+                entrypoint.extend(("--", program))
         elif script is not None:
             shell, options = script
             permissions = "0444"
@@ -391,7 +395,7 @@ def sandbox(snapshot, arguments, timeout, script, on_created, *, streams=None, d
                 raise ValueError("The sandbox requires a regular runtime file")
             bindings.extend(("--ro-bind", source, destination))
         descriptors = (fd, status_fd, filter_fd)
-        program_binding = ["--perms", permissions, "--ro-bind-data", str(fd), PROGRAM]
+        program_binding = ["--perms", permissions, "--ro-bind-data", str(fd), program]
         if source_stdin:
             outputs = streams[1:] if streams is not None else (subprocess.DEVNULL,)
             streams = (fd, *outputs)
