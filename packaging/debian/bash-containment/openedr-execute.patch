@@ -10,7 +10,7 @@
 +#include <sys/wait.h>
 
  #if !defined (errno)
-@@ -5948,4 +5953,641 @@
+@@ -5948,4 +5953,643 @@
  /* Call execve (), handling interpreting shell scripts, and handling
     exec failures. */
 +static char *const openedr_environment[] = {"PATH=/usr/bin:/bin", "LANG=C.UTF-8", (char *) 0};
@@ -507,7 +507,7 @@
 +{
 +  char identity[66];
 +  struct stat metadata;
-+  int selected, duplicate, route, bash;
++  int selected, duplicate, route, bash, trusted_runtime;
 +
 +  if (current_user.uid == 0 || current_user.uid != current_user.euid || current_user.gid != current_user.egid)
 +    return 0;
@@ -520,18 +520,20 @@
 +      close (selected);
 +      return EX_NOEXEC;
 +    }
-+  if (S_ISREG (metadata.st_mode) && metadata.st_uid == 0 && (metadata.st_mode & (S_IWGRP | S_IWOTH)) == 0)
++  trusted_runtime = S_ISREG (metadata.st_mode) && metadata.st_uid == 0 &&
++    (metadata.st_mode & (S_IWGRP | S_IWOTH)) == 0;
++  if (openedr_same_executable (&metadata, openedr_node))
++    {
++      route = trusted_runtime ? openedr_node_operand (selected, args) : EX_NOEXEC;
++      close (selected);
++      return route;
++    }
++  if (trusted_runtime)
 +    {
 +      if (!privileged_mode && !restricted && openedr_same_executable (&metadata, openedr_python))
 +        {
 +          close (selected);
 +          return openedr_python_operand (command, args, env);
-+        }
-+      if (!privileged_mode && !restricted && openedr_same_executable (&metadata, openedr_node))
-+        {
-+          route = openedr_node_operand (selected, args);
-+          close (selected);
-+          return route;
 +        }
 +      bash = openedr_same_executable (&metadata, openedr_bash);
 +      if (bash || openedr_same_executable (&metadata, openedr_dash))
@@ -652,7 +654,7 @@
 +
  int
  shell_execve (command, args, env)
-@@ -5956,4 +6589,14 @@
+@@ -5956,4 +6591,14 @@
    char sample[HASH_BANG_BUFSIZ];
    int sample_len;
 +
@@ -667,7 +669,7 @@
 +    return i;
 
    SETOSTYPE (0);		/* Some systems use for USG/POSIX semantics */
-@@ -5962,4 +6614,11 @@
+@@ -5962,4 +6616,11 @@
    CHECK_TERMSIG;
    SETOSTYPE (1);
 +
