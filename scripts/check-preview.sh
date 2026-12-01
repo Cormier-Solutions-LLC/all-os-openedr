@@ -1237,6 +1237,22 @@ opened = parse_sandbox_activity(b"17 302 1067000 257 3\n", "endpoint", boot, 999
 assert opened["openedr_containment_activity_class"] == "file"
 assert opened["openedr_containment_activity_result"] == "succeeded"
 assert "openedr_containment_activity_errno" not in opened
+access_field = "openedr_containment_activity_file_access"
+assert access_field not in opened
+for probe, outcome, code, expected in (
+    (b"2", b"3", b"1", "read_only"),
+    (b"257", b"-2", b"2", "write"),
+    (b"85", b"4", b"2", "write"),
+    (b"257", b"3", b"3", "path_only"),
+    (b"257", b"3", b"0", None),
+    (b"437", b"-2", b"0", None),
+    (b"41", b"3", b"0", None),
+):
+    access_record = parse_sandbox_activity(b"17 302 1067000 %s %s %s\n" % (probe, outcome, code), "endpoint", boot, 999)
+    assert access_record.get(access_field) == expected
+write_attempt = parse_sandbox_activity(b"17 302 1067000 257 -2 2\n", "endpoint", boot, 999)
+assert write_attempt["openedr_containment_activity_errno"] == 2
+assert parse_sandbox_activity(b"17 302 1067000 257 -2 4\n", "endpoint", boot, 999) is None
 with TemporaryDirectory() as directory:
     path = Path(directory) / "events.jsonl"
 
@@ -1263,10 +1279,11 @@ clock = [2000000]
 budget_started = clock[0]
 budget = ActivityBudget(lambda: clock[0])
 recorded = [result for idx in range(320)
-            if (result := budget.admit({**opened, "openedr_pid": 302 + idx % 4})) is not None]
+            if (result := budget.admit({**write_attempt, "openedr_pid": 302 + idx % 4})) is not None]
 assert len(recorded) == 129
 assert recorded[-1]["openedr_containment_activity_result"] == "limit_reached"
 assert "openedr_containment_activity_operation" not in recorded[-1]
+assert access_field not in recorded[-1]
 assert budget.admit(cap) is None
 reordered = ActivityBudget(lambda: clock[0])
 assert reordered.admit(cap) == cap
@@ -1303,11 +1320,12 @@ assert capacity.admit({**network, "openedr_containment_audit_session": sandbox_a
                        "openedr_kernel_monotonic_ns": clock[0]}) is None
 with patch.object(index, "execute", side_effect=[
     [hit({**anchor, "openedr_uid": "999", "openedr_containment_audit_session": "17"})],
-    [hit({**network, "openedr_executable_path": "/omit-from-activity"}), hit(opened), hit(cap)],
+    [hit({**network, "openedr_executable_path": "/omit-from-activity"}), hit(write_attempt), hit(cap)],
 ]) as query:
     activity = index.containment_activity(launch_id)
     assert activity["status"] == "observed" and activity["truncated"] and len(activity["events"]) == 2
     assert "openedr_executable_path" not in activity["events"][0]
+    assert activity["events"][1][access_field] == "write"
     filters = query.call_args.args[0]["query"]["bool"]["filter"]
     assert {"term": {"agent.id": "001"}} in filters
     assert {"term": {"data.openedr_boot_id": boot}} in filters
@@ -2734,6 +2752,7 @@ for key, field_type in (
     ("openedr_containment_activity_operation", "keyword"),
     ("openedr_containment_activity_result", "keyword"),
     ("openedr_containment_activity_errno", "integer"),
+    ("openedr_containment_activity_file_access", "keyword"),
     ("openedr_requester_uid", "long"),
 ):
     assert fields[key]["type"] == field_type

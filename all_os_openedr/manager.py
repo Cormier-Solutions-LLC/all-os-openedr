@@ -28,7 +28,7 @@ CONTAINMENT_FIELDS = EVENT_FIELDS + (
 ACTIVITY_FIELDS = EVENT_FIELDS + (
     "openedr_kernel_monotonic_ns", "openedr_containment_activity_class",
     "openedr_containment_activity_operation", "openedr_containment_activity_result",
-    "openedr_containment_activity_errno",
+    "openedr_containment_activity_errno", "openedr_containment_activity_file_access",
 )
 CONTAINMENT_EVENTS = ("executable.sandbox_created", "executable.launch_decision")
 CONTAINMENT_ROUTE = re.compile(r"/v1/containment/([0-9a-f]{32})")
