@@ -1186,6 +1186,10 @@ for header, expected in (
     (b"#!/usr/bin/python3 -m\n", None),
     (b"#!/usr/local/bin/python3\n", None),
     (b"#!/usr/bin/python3.12\n", None),
+    (b"#!/usr/bin/node\n", ("node", ())),
+    (b"#!/usr/bin/env nodejs\n", ("node", ())),
+    (b"#!/usr/bin/node --require\n", None),
+    (b"#!/usr/local/bin/node\n", None),
     (b"#!/bin/sh" + b" " * 250 + b"\n", None),
     (b"#!/bin/sh", None),
 ):
@@ -1203,6 +1207,15 @@ contained_policy = {**policy, "applications": {"fixture": {**policy["application
 assert parse_policy(contained_policy)[3]["fixture"]["contain_only"] is True
 download_policy = {"schema": 1, "catalog": "/etc/verdicts.json", "download_uids": [1000]}
 assert parse_policy(download_policy) == (None, None, "/etc/verdicts.json", {}, {**empty_download, "uids": [1000]})
+assert parse_policy({**download_policy, "download_node_uids": [1000]})[-1]["node_uids"] == [1000]
+assert parse_policy({**policy, "applications": {"fixture": {**policy["applications"]["fixture"], "node": True}}})[3]["fixture"]["node"]
+for invalid in (True, [0], [1001], [1000, 1000]):
+    try:
+        parse_policy({**download_policy, "download_node_uids": invalid})
+    except ValueError:
+        pass
+    else:
+        raise AssertionError("Accepted an invalid Node.js grant")
 library = "/usr/lib/x86_64-linux-gnu/libjq.so.1"
 assert parse_policy({**download_policy, "download_libraries": [library], "download_python": True})[-1] == {
     **empty_download, "uids": [1000], "libraries": [library], "python": True,
@@ -2823,6 +2836,9 @@ assert "/{usr/,}bin/{bash,dash,python3.13} flags=(enforce)" in profile
 assert "  /** pux," in profile.splitlines()
 assert "  priority=10 /usr/bin/all-os-openedr-run Px -> all-os-openedr-workspace-client," in profile.splitlines()
 assert "/usr/lib/all-os-openedr/all-os-openedr-launch-broker flags=(enforce,attach_disconnected)" in profile
+node_profile = enrollment.render_workspace_interpreters(("/home/alex/Apps",), include_node=True)
+assert "/{usr/,}bin/{bash,dash,python3.13,node,nodejs} flags=(enforce)" in node_profile
+assert "  /{usr/,}bin/{sh,dash,python3,python3.13,node,nodejs} ix," in node_profile
 for path in ('/home/alex/{scope}', '/home/alex/bad"name', '/home/alex/\nname', '/home/alex/*'):
     try:
         enrollment.render_workspace_interpreters((path,))

@@ -21,7 +21,7 @@ from .apparmor_policy import (
     render_scheduler_pam, render_user_manager_dropin, render_user_manager_profile, render_workspace_interpreters,
     trusted_file,
 )
-from .containment import python_runtime_bindings, runtime_library_bindings
+from .containment import node_runtime_bindings, python_runtime_bindings, runtime_library_bindings
 from .download_intake import file_identity, intake_mount_flags
 from .endpoint_health import broker_health, intake_health
 from .executable import read_catalog, unique_fields
@@ -462,6 +462,11 @@ def withdraw(account):
     policy.pop("download_python_uids", None)
     if grants:
         policy["download_python_uids"] = grants
+    node_grants = [user for user in downloads.get("node_uids", ()) if user != uid]
+    if node_grants:
+        policy["download_node_uids"] = node_grants
+    else:
+        policy.pop("download_node_uids", None)
     set_file_grants(policy, uid, document=False, export=False)
     for viewer in applications.values():
         viewer["uids"] = [allowed for allowed in viewer["uids"] if allowed != uid]
@@ -470,7 +475,7 @@ def withdraw(account):
                       "retained_intake": str(Path(filesystem) / intake), "boot_policy": str(BOOT_POLICY)}))
 
 
-def configure_ordinary_folder(account, folder, *, allow_python=False, workspace=False, remove=False):
+def configure_ordinary_folder(account, folder, *, allow_python=False, allow_node=None, workspace=False, remove=False):
     broker, group = broker_ids([account])
     published_file(POLICY_PATH, 0o640, gid=broker.pw_gid, read_group=group)
     contents, policy = stored_policy()
@@ -521,10 +526,23 @@ def configure_ordinary_folder(account, folder, *, allow_python=False, workspace=
         python_runtime_bindings()
         policy.pop("download_python", None)
         policy["download_python_uids"] = sorted([*grants, account.pw_uid])
-    if before != folders.get(uid) or enable_python:
+    node_grants = set(downloads.get("node_uids", ()))
+    update_node = allow_node is not None and allow_node != (account.pw_uid in node_grants)
+    if update_node:
+        if allow_node:
+            node_runtime_bindings()
+            node_grants.add(account.pw_uid)
+        else:
+            node_grants.remove(account.pw_uid)
+        if node_grants:
+            policy["download_node_uids"] = sorted(node_grants)
+        else:
+            policy.pop("download_node_uids", None)
+    if before != folders.get(uid) or enable_python or update_node:
         write_launch_policy(policy, broker, group, previous=contents)
     print(json.dumps({"status": "removed" if remove else "ready", "workspace" if workspace else "desktop_downloads": folder,
-                      "download_python": enable_python or account.pw_uid in grants}))
+                      "download_python": enable_python or account.pw_uid in grants,
+                      "download_node": account.pw_uid in node_grants}))
 
 
 def use_signed_catalog():
@@ -552,7 +570,7 @@ def use_signed_catalog():
                       "revision": signed["revision"], "sha256": digest}))
 
 
-def workspace_apparmor_profile():
+def workspace_apparmor_profile(*, include_node=False):
     _, policy = stored_policy()
     _, volume, _, _, downloads = parse_policy(policy)
     workspaces = policy.get("download_workspace_folders", {})
@@ -579,7 +597,7 @@ def workspace_apparmor_profile():
                     or not path.is_dir() or path.stat().st_uid != account.pw_uid):
                 raise ValueError(f"Workspace ownership or path changed: {folder}")
             folders.append(folder)
-    print(render_workspace_interpreters(folders))
+    print(render_workspace_interpreters(folders, include_node=include_node))
 
 
 def download_files(account, *, document, export):
@@ -842,7 +860,10 @@ def main():
     sftp_action.add_argument("--prepare", action="store_true", help="create the account's transfer directory on the mounted SFTP volume")
     sftp_action.add_argument("--config", type=Path, help="verify an installed listener configuration")
     commands.add_parser("use-signed-catalog", help="Use the applied signed executable policy for managed containment")
-    commands.add_parser("workspace-apparmor-profile", help="Render stock interpreter protection for enrolled workspaces")
+    workspace_apparmor = commands.add_parser(
+        "workspace-apparmor-profile", help="Render stock interpreter protection for enrolled workspaces",
+    )
+    workspace_apparmor.add_argument("--include-node", action="store_true", help="also restrict reads by Debian Node.js")
     services = commands.add_parser("user-service-policy", help="Render per-account systemd user service execution policy")
     services.add_argument("user")
     services.add_argument("--allow-executable", action="append", default=[], help="allow an approved root-controlled ELF program")
@@ -874,6 +895,10 @@ def main():
     scope_action = workspace.add_mutually_exclusive_group()
     scope_action.add_argument("--remove", action="store_true", help="remove the configured workspace path")
     scope_action.add_argument("--allow-python", action="store_true", help="allow sandboxed Python for the enrolled account")
+    scope_action.add_argument("--allow-node", action="store_true", default=None,
+                              help="allow sandboxed Node.js for all enrolled downloads by this account")
+    scope_action.add_argument("--deny-node", dest="allow_node", action="store_false",
+                              help="withdraw this account's sandboxed Node.js permission")
     args = parser.parse_args()
     if args.command == "ssh-login-policy" and args.config is not None and args.check is None:
         parser.error("--config requires --check")
@@ -901,7 +926,7 @@ def main():
                 use_signed_catalog()
                 return 0
             if args.command == "workspace-apparmor-profile":
-                workspace_apparmor_profile()
+                workspace_apparmor_profile(include_node=args.include_node)
                 return 0
             account = enrolled_account(args.user)
             if args.command == "stage":
@@ -938,7 +963,8 @@ def main():
             elif args.command == "desktop-downloads":
                 configure_ordinary_folder(account, args.folder, allow_python=args.allow_python)
             else:
-                configure_ordinary_folder(account, args.folder, allow_python=args.allow_python, workspace=True, remove=args.remove)
+                configure_ordinary_folder(account, args.folder, allow_python=args.allow_python, allow_node=args.allow_node,
+                                          workspace=True, remove=args.remove)
     except (argparse.ArgumentTypeError, KeyError, OSError, ValueError, RuntimeError, subprocess.SubprocessError) as error:
         parser.exit(1, f"all-os-openedr-enroll-intake: {error}\n")
     return 0

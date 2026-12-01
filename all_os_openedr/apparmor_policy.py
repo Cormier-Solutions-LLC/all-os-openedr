@@ -102,11 +102,12 @@ def render_profile(name, executables, libraries, reads, writes, protected_trees=
     return "\n".join(lines)
 
 
-def render_workspace_interpreters(folders):
+def render_workspace_interpreters(folders, *, include_node=False):
+    node = ",node,nodejs" if include_node else ""
     lines = [
         "abi <abi/4.0>,",
         "",
-        "profile all-os-openedr-workspace-stock /{usr/,}bin/{bash,dash,python3.13} flags=(enforce) {",
+        f"profile all-os-openedr-workspace-stock /{{usr/,}}bin/{{bash,dash,python3.13{node}}} flags=(enforce) {{",
         "  allow all,",
         "  /** pux,",
     ]
@@ -124,7 +125,7 @@ def render_workspace_interpreters(folders):
             "",
             f"profile {name} {path} flags=({flags}) {{",
             "  allow all,",
-            "  /{usr/,}bin/{sh,dash,python3,python3.13} ix,",
+            f"  /{{usr/,}}bin/{{sh,dash,python3,python3.13{node}}} ix,",
             "}",
         ))
     return "\n".join(lines)

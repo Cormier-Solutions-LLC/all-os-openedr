@@ -282,7 +282,7 @@ def canonical_folder(folder):
 def parse_policy(value):
     base = {"schema", "catalog"}
     staged = {"filesystem", "uuid", "applications"}
-    download_settings = {"download_uids", "download_libraries", "download_python", "download_python_uids",
+    download_settings = {"download_uids", "download_libraries", "download_python", "download_python_uids", "download_node_uids",
                          "download_intakes", "download_pending_uids", "download_withdrawing_uid",
                          "download_graphical", "download_graphical_folders", "download_workspace_folders",
                          *(f"download_{key}_uids" for key in DOWNLOAD_FILE_OPTIONS)}
@@ -316,6 +316,12 @@ def parse_policy(value):
                 or len(set(python_uids)) != len(python_uids) or not set(python_uids) <= set(download_uids)):
             raise ValueError("Python requires a list of enrolled download UIDs or the legacy global permission")
         download_app["python_uids"] = python_uids
+    if "download_node_uids" in value:
+        node_uids = value["download_node_uids"]
+        if (not valid_uids(node_uids) or len(set(node_uids)) != len(node_uids)
+                or not set(node_uids) <= set(download_uids)):
+            raise ValueError("Node.js requires a list of enrolled download UIDs")
+        download_app["node_uids"] = node_uids
     for key in DOWNLOAD_FILE_OPTIONS:
         if f"download_{key}_uids" in value:
             file_uids = value[f"download_{key}_uids"]
@@ -383,7 +389,7 @@ def parse_policy(value):
     if not isinstance(applications, dict):
         raise ValueError("Invalid launch policy applications")
     required = {"program", "uids", "arguments"}
-    boolean_options = (*IO_OPTIONS, "python", "contain_only", "desktop_default")
+    boolean_options = (*IO_OPTIONS, "python", "node", "contain_only", "desktop_default")
     desktop_defaults = set()
     for name, app in applications.items():
         if (not APPLICATION.fullmatch(name) or not isinstance(app, dict)
@@ -1217,6 +1223,7 @@ def service(connection, *, intake_only=False):
         catalog_target=download_app.get("catalog_target"),
         script_operand=script_operand, script_input=script_input,
         allow_python=app.get("python", False) or uid in app.get("python_uids", ()),
+        allow_node=app.get("node", False) or uid in app.get("node_uids", ()),
     )
     if python_console:
         options.timeout = PYTHON_CONSOLE_TIMEOUT
