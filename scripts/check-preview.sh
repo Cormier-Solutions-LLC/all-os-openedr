@@ -39,13 +39,13 @@ from all_os_openedr.application_protocols import FTPRequests, HTTPRequests, PATH
 from all_os_openedr.audit_rules import config_target, executable, login_uid, render_config_rules, render_rules
 from all_os_openedr.containment import IMMUTABLE_SEALS, LAUNCH_FAILED, has_volume_approval, launch, launch_download, namespace_status, run_backend, sandbox_identity, script_runtime
 from all_os_openedr.dns_observations import DNSTrace, dns_name
-from all_os_openedr.endpoint_health import SENSORS, broker_health, forwarder_health, intake_health, sample, sensor_health
+from all_os_openedr.endpoint_health import SENSORS, broker_health, forwarder_health, intake_broker_health, intake_health, sample, sensor_health
 from all_os_openedr.executable import ExecutableOpen, MAX_EXECUTABLE_SIZE, inspect_descriptor, parse_catalog, read_catalog
 from all_os_openedr.executable_policy import policy_event, update_catalog
 from all_os_openedr.file_provenance import DFID_NAME, FID, INFO_HEADER, METADATA, NEW_DFID_NAME, OLD_DFID_NAME, ON_DIRECTORY, OVERFLOW, RENAME, FileProvenance, decode_events, mounted_filesystem_uuid
 from all_os_openedr.ima_audit import parse_failure as parse_ima_failure
 from all_os_openedr.ima_policy import IMA_ATTRIBUTE, IMA_SHA256_PREFIX, approve as ima_approve, policy_rules, revoke as ima_revoke, select_filesystem
-from all_os_openedr.launch_broker import DOCUMENT_LENGTH, DOCUMENT_LIMIT, MAX_MESSAGE, PEER, parse_policy, print_output, read_local_file, read_export, receive_snapshot, receive_message, receive_pipes, save_export, sealed_snapshot, send_message, service, validate_reply
+from all_os_openedr.launch_broker import DOCUMENT_LENGTH, DOCUMENT_LIMIT, INTAKE_SOCKET_PATH, MAX_MESSAGE, PEER, parse_policy, print_output, probe_broker, read_local_file, read_export, receive_snapshot, receive_message, receive_pipes, save_export, sealed_snapshot, send_message, service, validate_reply
 from all_os_openedr.nested_display import validate_host_display, wait_for_display
 from all_os_openedr.manager import ACTIVITY_ROUTE, CONTAINMENT_ROUTE, PROCESSES_ROUTE, Index
 from all_os_openedr.network_trace import MAX_ACCOUNT_EVENTS_PER_SECOND, MAX_ACTOR_EVENTS_PER_SECOND, ObservationBudget
@@ -2110,8 +2110,32 @@ with patch("all_os_openedr.launch_broker.receive_message", return_value={"health
     service(SimpleNamespace(getsockopt=lambda *_: PEER.pack(100, 0, 0)))
     assert send.call_args.args[1] == health_report
     probe.assert_called_once_with()
+with patch("all_os_openedr.launch_broker.receive_message", return_value={"intake_health": True}), \
+        patch("all_os_openedr.launch_broker.send_message") as send, patch("all_os_openedr.launch_broker.emit"), \
+        patch("all_os_openedr.launch_broker.probe_broker", return_value=health_report) as probe:
+    service(SimpleNamespace(getsockopt=lambda *_: PEER.pack(100, 1000, 1000)), intake_only=True)
+    assert send.call_args.args[1]["reason"] == "request_not_authorized"
+    probe.assert_not_called()
+    service(SimpleNamespace(getsockopt=lambda *_: PEER.pack(100, 0, 0)), intake_only=True)
+    assert send.call_args.args[1] == health_report
+    probe.assert_called_once_with(intake_only=True)
+with patch("all_os_openedr.launch_broker.read_policy", return_value=(
+            "/srv/execution", "uuid", None, {}, {"intakes": {"1000": "intake-1000", "1001": "intake-1001"}})), \
+        patch("all_os_openedr.launch_broker.select_filesystem", return_value=(Path("/srv/execution"), 2, "uuid")), \
+        patch("all_os_openedr.launch_broker.intake_mount_flags", side_effect=(os.ST_NOEXEC, 0)) as flags, \
+        patch("all_os_openedr.launch_broker.read_catalog", return_value=("digest", {})), \
+        patch("all_os_openedr.launch_broker.sandbox", return_value=(37, "isolated", 99)) as canary:
+    assert probe_broker(intake_only=True)["broker"] == "intake_executable"
+    canary.assert_not_called()
+    flags.side_effect = OSError
+    assert probe_broker(intake_only=True)["broker"] == "intake_unavailable"
+    flags.side_effect = None
+    flags.return_value = os.ST_NOEXEC
+    assert probe_broker(intake_only=True)["broker"] == "ready"
+    canary.assert_called_once()
 with patch("all_os_openedr.endpoint_health.socket.socket") as client, \
-        patch("all_os_openedr.endpoint_health.receive_message") as receive:
+        patch("all_os_openedr.endpoint_health.receive_message") as receive, \
+        patch("all_os_openedr.endpoint_health.send_message") as send:
     connection = client.return_value.__enter__.return_value
     connection.getsockopt.return_value = PEER.pack(1, 1000, 1000)
     assert broker_health() == ("broker_peer_untrusted", "unknown")
@@ -2119,6 +2143,14 @@ with patch("all_os_openedr.endpoint_health.socket.socket") as client, \
     connection.getsockopt.return_value = PEER.pack(1, 0, 0)
     receive.return_value = {"broker": [], "ima": "enforcing"}
     assert broker_health() == ("broker_protocol_error", "unknown")
+    receive.return_value = {"broker": "ready", "ima": "unknown"}
+    assert broker_health(intake=True) == ("ready", "unknown")
+    connection.connect.assert_called_with(INTAKE_SOCKET_PATH)
+    send.assert_called_with(connection, {"intake_health": True})
+with patch("all_os_openedr.endpoint_health.read_policy", return_value=(None, "None", None, {}, {})), \
+        patch("all_os_openedr.endpoint_health.broker_health") as broker:
+    assert intake_broker_health() == "not_configured"
+    broker.assert_not_called()
 with TemporaryDirectory() as temporary:
     state_file = Path(temporary) / "wazuh-agentd.state"
     state_file.write_bytes(b"status='connected'\n")
@@ -2131,6 +2163,7 @@ with TemporaryDirectory() as temporary:
         state_file.chmod(0o666)
         assert forwarder_health() == "state_invalid"
 with patch("all_os_openedr.endpoint_health.broker_health", return_value=("ready", "enforcing")), \
+        patch("all_os_openedr.endpoint_health.intake_broker_health", return_value="not_configured"), \
         patch("all_os_openedr.endpoint_health.forwarder_health", return_value="connected"), \
         patch("all_os_openedr.endpoint_health.sensor_health",
               side_effect=({"tcp": "active"}, {"tcp": "active", "dns": "disabled"},
@@ -2146,6 +2179,15 @@ with patch("all_os_openedr.endpoint_health.broker_health", return_value=("ready"
     missing_sensor = sample()
     assert missing_sensor["openedr_health_sensors"] == "degraded"
     assert missing_sensor["openedr_health_sensor_tcp"] == "not_installed"
+with patch("all_os_openedr.endpoint_health.broker_health", return_value=("ready", "enforcing")), \
+        patch("all_os_openedr.endpoint_health.intake_broker_health", side_effect=("broker_unavailable", "ready")), \
+        patch("all_os_openedr.endpoint_health.forwarder_health", return_value="connected"), \
+        patch("all_os_openedr.endpoint_health.sensor_health", return_value={"process": "active"}):
+    intake_failure = sample()
+    assert intake_failure["openedr_health_status"] == "degraded"
+    assert intake_failure["openedr_health_broker"] == "ready"
+    assert intake_failure["openedr_health_intake"] == "broker_unavailable"
+    assert sample()["openedr_health_status"] == "ready"
 sensor_cases = {
     "process": ("loaded", "disabled", "inactive", "dead"),
     "tcp": ("loaded", "enabled", "active", "running"),
@@ -2243,6 +2285,7 @@ assert template["template"]["mappings"]["dynamic"] is False
 assert template["version"] >= 2
 fields = template["template"]["mappings"]["properties"]["data"]["properties"]
 assert fields["openedr_health_sensors"]["type"] == "keyword"
+assert fields["openedr_health_intake"]["type"] == "keyword"
 assert all(fields[f"openedr_health_sensor_{name}"]["type"] == "keyword" for name in SENSORS)
 for key, field_type in (
     ("openedr_network_socket_id", "keyword"),
