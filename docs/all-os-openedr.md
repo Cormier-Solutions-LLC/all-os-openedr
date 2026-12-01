@@ -53,6 +53,8 @@ sudo systemctl status all-os-openedr-tcp.service
 sudo tail /var/log/all-os-openedr-tcp/events.jsonl
 ~~~
 
+On Debian 13, the package installs a dedicated AppArmor profile for the TCP service. The service and its tracing helper share the profile while the systemd capability limits and `NoNewPrivileges` apply. This supports using the TCP collector alongside workspace enforcement.
+
 The sensor records IPv4 and IPv6 TCP connect attempts that reach the kernel transmit path, outbound establishment, inbound acceptance, listening sockets, and TCP closure. It records local and remote addresses and ports where applicable. Direction describes the process's socket operation. Asynchronous events retain the identity of the connecting, accepting, or listening process. An outbound attempt followed by closure without establishment can also occur on connection refusal.
 
 Use the Wazuh agent ID, boot ID, and `openedr_network_socket_id` to reconstruct a socket's timeline. Use `openedr_network_monotonic_ns` for event ordering and `openedr_network_namespace` to distinguish network namespaces. Match `openedr_file_actor_id` within the same agent and boot to join socket activity to file provenance. The process name is the group leader's kernel task name at capture time.

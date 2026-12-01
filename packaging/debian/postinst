@@ -11,6 +11,19 @@ if [ "$1" = configure ]; then
         all-os-openedr-tcp.service all-os-openedr-dns.service all-os-openedr-protocol.service >/dev/null
 fi
 if [ "$1" = configure ] && [ -d /run/systemd/system ]; then
+    if [ -r /sys/kernel/security/apparmor/profiles ] &&
+        [ -x /usr/sbin/apparmor_parser ] &&
+        [ ! -e /etc/apparmor.d/disable/all-os-openedr-tcp-sensor ] &&
+        [ ! -L /etc/apparmor.d/disable/all-os-openedr-tcp-sensor ] &&
+        [ -f /etc/apparmor.d/all-os-openedr-tcp-sensor ]; then
+        profile_mode=
+        if [ -e /etc/apparmor.d/force-complain/all-os-openedr-tcp-sensor ] ||
+            [ -L /etc/apparmor.d/force-complain/all-os-openedr-tcp-sensor ]; then
+            profile_mode=-C
+        fi
+        /usr/sbin/apparmor_parser -r -K ${profile_mode:+"$profile_mode"} /etc/apparmor.d/all-os-openedr-tcp-sensor ||
+            printf '%s\n' 'OpenEDR could not load the optional TCP AppArmor profile.' >&2
+    fi
     systemctl daemon-reload
     if [ -n "${2:-}" ]; then
         deb-systemd-invoke try-restart all-os-openedr.service all-os-openedr-lifecycle.service \
