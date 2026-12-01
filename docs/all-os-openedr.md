@@ -766,7 +766,7 @@ To roll back, remove the installed `71-openedr.conf`, reload systemd, and restar
 
 #### Protect cron jobs
 
-On Debian 13 amd64, the stock `cron` service starts jobs through PAM. An administrator can require jobs for selected local accounts to enter an enforcing AppArmor profile before the job shell starts. This covers personal crontabs and `/etc/cron.d` jobs that name a selected account. Other accounts, including system jobs that run as root, retain their normal behavior. [Debian cron source](https://sources.debian.org/src/cron/3.0pl1-197/do_command.c)
+On Debian 13 amd64, the stock `cron` service starts jobs through PAM. An administrator can require jobs for selected local accounts to enter an enforcing AppArmor profile before the job shell starts. This covers personal crontabs and `/etc/cron.d` jobs that name a selected account. Other accounts, including system jobs that run as root, retain their normal behavior. This procedure assumes the packaged cron unit and no existing AppArmor profile for the cron daemon. [Debian cron source](https://sources.debian.org/src/cron/3.0pl1-197/do_command.c)
 
 Install Debian's `cron`, `apparmor`, and `libpam-apparmor` packages. Pick the protected directory trees and the approved commands required by each selected account's schedule. Debian's default cron shell, Dash, runs inside the policy so its built-ins and redirections face the same write restrictions. Other executables must be explicitly approved. Each approved command must be a root-controlled executable ELF file that grants no additional privileges. Add `--allow-library` for a root-controlled library outside Debian's amd64 runtime directory. [Debian AppArmor PAM module](https://packages.debian.org/trixie/libpam-apparmor)
 
