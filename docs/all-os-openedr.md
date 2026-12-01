@@ -348,7 +348,7 @@ Use the offline qualification fixture on a disposable Debian 13 amd64 VM with th
 sudo sh scripts/qualify-debian-offline-containment.sh workload-user /srv/local-fixture /mnt/smb-fixture
 ```
 
-The test uses the same executable in a managed systemd service for each verdict. An unknown executable must complete a private scratch write while its local and SMB write attempts fail and both protected files stay unchanged. An explicit deny, a missing catalog, and an inaccessible sandbox backend must block execution. An approved run must change both files, confirming the test account's underlying write permissions. The fixture checks the local decisions and requires Wazuh to stay offline. [Offline qualification fixture](../scripts/qualify-debian-offline-containment.sh)
+The share directory can be on a disposable SMB or NFSv4.2 mount. The test uses the same executable in a managed systemd service for each verdict. If per-account IMA appraisal is active, use a dedicated workload UID outside the appraised account list for this standalone launcher test. Test appraised users through the enrolled broker launch path. An unknown executable must complete a private scratch write while its local and mounted-share write attempts fail and both protected files stay unchanged. An explicit deny, a missing catalog, and an inaccessible sandbox backend must block execution. An approved run must change both files, confirming the test account's underlying write permissions. The fixture checks the local decisions and requires Wazuh to stay offline. [Offline qualification fixture](../scripts/qualify-debian-offline-containment.sh)
 
 For a managed shell service, pass the script path directly as the launcher program, followed by its arguments. The launcher supports fixed dash and Bash shebangs or `env` aliases for `sh`, `dash`, and `bash`, with one optional `-e`, `-u`, `-eu`, or `-ue` option. Use `env -S` when specifying an option with an `env` shebang. The selected shell reads a non-executable copy inside the sandbox. The runtime supplies the selected shell and the Debian `/bin/sh` alias, with scratch storage for shell built-ins and child shells. Scripts requiring other commands, profile files, or other interpreters need additional runtime support. Launch records identify the selected interpreter. Direct interpreter commands outside the launcher remain outside this control.
 
@@ -1016,6 +1016,8 @@ AssertPathIsMountPoint=/srv/smb
 ```
 
 Keep writable directories and files distinct from protected data at the storage layer. Check for alternate exports, bind mounts, and hard links that expose the same data through write-approved paths. Enforce server-side access controls for clients and processes outside the OpenEDR profile. Verify the workload's allowed outputs and blocked mutations against a disposable share before applying the policy to live data.
+
+The same client-side AppArmor rules worked on a Debian 13 NFSv4.2 mount over TCP with `sec=sys`. The profile blocked appends to protected paths and allowed a write to a separate outbox on the export. Use the actual NFS mount path for the profile and service dependencies. Confirm the workload account can edit the chosen test files before applying the profile. [NFSv4.2 qualification evidence](https://github.com/Cormier-Solutions-LLC/all-os-openedr/issues/221#issuecomment-7305007277)
 
 ### Enforce writer authorization on a Samba server
 
