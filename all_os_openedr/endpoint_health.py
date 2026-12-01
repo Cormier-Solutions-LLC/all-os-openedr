@@ -16,9 +16,16 @@ from pathlib import Path
 
 from .download_intake import intake_mount_flags
 from .evidence_log import exclusive_log, rotate_evidence
-from .ima_policy import select_filesystem
-from .ima_probe import IMA_RESULTS, check_native, observe_read, prepare_probes, verify_probes
-from .launch_broker import HEALTH_RESULTS, INTAKE_SOCKET_PATH, PEER, SOCKET_PATH, read_policy, receive_message, send_message
+from .apparmor_policy import trusted_file
+from .ima_policy import BOOT_POLICY, boot_policy_bytes, select_filesystem
+from .ima_probe import (
+    IMA_RESULTS, NATIVE_ALLOWED, NATIVE_DENIED, check_native, native_canaries, observe_native, observe_read,
+    prepare_probes, verify_probes,
+)
+from .launch_broker import (
+    HEALTH_RESULTS, INTAKE_SOCKET_PATH, MAX_POLICY, PEER, SOCKET_PATH, read_local_file, read_policy, receive_message,
+    send_message,
+)
 
 
 WAZUH_STATE = "/var/ossec/var/run/wazuh-agentd.state"
@@ -29,6 +36,8 @@ STATE_MAX_AGE = 30
 STATE_MAX_BYTES = 16 * 1024
 WAZUH_STATUSES = {b"'connected'": "connected", b"'disconnected'": "disconnected", b"'pending'": "pending"}
 BOOT_ID = Path("/proc/sys/kernel/random/boot_id")
+NATIVE_PROBE_DIRECTORY = Path("/var/lib/all-os-openedr-health-probes")
+NATIVE_CHECK_SECONDS = 12
 SENSORS = {
     "process": "all-os-openedr.service",
     "lifecycle": "all-os-openedr-lifecycle.service",
@@ -73,6 +82,83 @@ def intake_broker_health():
     if not downloads.get("intakes"):
         return "not_configured"
     return broker_health(intake=True)[0]
+
+
+def native_health():
+    try:
+        _, volume, _, _, downloads = read_policy()
+        uids = sorted(map(int, downloads.get("intakes", {})))
+        if not uids:
+            return "not_configured"
+        if downloads.get("pending_uids"):
+            return "pending_activation"
+        broker = pwd.getpwnam("openedr-broker")
+        if not broker.pw_uid or broker.pw_uid in uids:
+            return "policy_unverified"
+        if BOOT_POLICY.is_symlink():
+            return "policy_unverified"
+        trusted_file(BOOT_POLICY)
+        boot = read_local_file(BOOT_POLICY, MAX_POLICY)
+        native = boot_policy_bytes(volume, broker.pw_uid, uids)
+        if boot != native and not (downloads.get("native") or downloads.get("folders")):
+            return "not_configured" if boot == boot_policy_bytes(volume, broker.pw_uid) else "policy_unverified"
+    except (KeyError, OSError, ValueError, RuntimeError):
+        return "policy_unverified"
+
+    try:
+        deadline = time.monotonic() + NATIVE_CHECK_SECONDS
+        parent = NATIVE_PROBE_DIRECTORY if NATIVE_PROBE_DIRECTORY.is_dir() else Path("/var/lib")
+        with native_canaries(broker, parent) as (approved, unsigned):
+            if observe_native(unsigned, broker, deadline=deadline) != NATIVE_ALLOWED:
+                return "probe_failed"
+            for uid in uids:
+                account = pwd.getpwuid(uid)
+                if observe_native(approved, account, deadline=deadline) != NATIVE_ALLOWED:
+                    return "probe_failed"
+                result = observe_native(unsigned, account, deadline=deadline)
+                if result["exec"] == "allowed" or result["mmap"] == "allowed":
+                    return "not_enforced"
+                if result != NATIVE_DENIED:
+                    return "probe_failed"
+    except (TimeoutError, subprocess.TimeoutExpired):
+        return "checks_incomplete"
+    except (KeyError, OSError, ValueError, RuntimeError, subprocess.SubprocessError):
+        return "probe_failed"
+    return "enforcing" if boot == native else "boot_policy_mismatch"
+
+
+def intake_read_health():
+    deadline = time.monotonic() + NATIVE_CHECK_SECONDS
+    try:
+        filesystem, volume, _, _, downloads = read_policy()
+        intakes = downloads.get("intakes", {})
+        if not intakes:
+            return "intake_read_unverified"
+        root, device, identity = select_filesystem(filesystem, require_filesystem_root=True)
+        if str(root) != filesystem or str(identity) != volume:
+            return "intake_read_unverified"
+        directory = verify_probes(root, device, plain_permissions=True)
+        broker = pwd.getpwnam("openedr-broker")
+        if not broker.pw_uid or str(broker.pw_uid) in intakes:
+            return "intake_read_unverified"
+        if observe_read(directory / "unsigned", broker) != "allowed":
+            return "intake_read_probe_failed"
+        for uid, intake in intakes.items():
+            if time.monotonic() >= deadline:
+                return "intake_read_checks_incomplete"
+            if not intake_mount_flags(root, device, intake) & os.ST_NOEXEC:
+                return "intake_read_unverified"
+            account = pwd.getpwuid(int(uid))
+            if observe_read(directory / "approved", account) != "allowed":
+                return "intake_read_probe_failed"
+            unsigned = observe_read(directory / "unsigned", account)
+            if unsigned == "allowed":
+                return "intake_read_not_enforced"
+            if unsigned != "denied":
+                return "intake_read_probe_failed"
+    except (KeyError, OSError, ValueError, RuntimeError, subprocess.SubprocessError):
+        return "intake_read_unverified"
+    return "intake_read_enforcing"
 
 
 def forwarder_health():
@@ -137,10 +223,14 @@ def sensor_health():
 def sample():
     broker, ima = broker_health()
     intake = intake_broker_health()
+    if ima == "intake_read_required" and intake == "ready":
+        ima = intake_read_health()
+    native = native_health()
     forwarder = forwarder_health()
     sensors = sensor_health()
     sensors_ready = all(state in HEALTHY_SENSOR_STATES for state in sensors.values())
-    ready = (broker == "ready" and intake in {"ready", "not_configured"} and ima == "enforcing"
+    ready = (broker == "ready" and intake in {"ready", "not_configured"} and ima in {"enforcing", "intake_read_enforcing"}
+             and native in {"enforcing", "not_configured"}
              and forwarder == "connected" and sensors_ready)
     report = {
         "openedr_source": "all-os-openedr",
@@ -153,6 +243,7 @@ def sample():
         "openedr_health_broker": broker,
         "openedr_health_intake": intake,
         "openedr_health_ima": ima,
+        "openedr_health_native": native,
         "openedr_health_forwarder": forwarder,
         "openedr_health_sensors": "ready" if sensors_ready else "degraded",
         **{f"openedr_health_sensor_{name}": state for name, state in sensors.items()},

@@ -25,7 +25,7 @@ from .containment import node_runtime_bindings, perl_runtime_bindings, python_ru
 from .download_intake import file_identity, intake_mount_flags
 from .endpoint_health import broker_health, intake_health
 from .executable import read_catalog, unique_fields
-from .ima_policy import device_number, policy_rules, select_filesystem
+from .ima_policy import BOOT_POLICY, boot_policy_bytes, device_number, select_filesystem
 from .ima_probe import PROBE_DIR, check_native, prepare_probes, verify_probes
 from .launch_broker import (
     DOWNLOAD_FILE_OPTIONS, INTAKE_CATALOG_PATH, MANAGED_BASH, MANAGED_BASH_PATHS, MAX_POLICY, POLICY_PATH,
@@ -33,7 +33,6 @@ from .launch_broker import (
 )
 
 
-BOOT_POLICY = Path("/etc/ima/ima-policy")
 NATIVE_WITHDRAWAL_REBOOT = Path("/run/all-os-openedr-native-withdrawal-reboot")
 CATALOG = INTAKE_CATALOG_PATH
 LOG_DIR = Path("/var/log/all-os-openedr-containment")
@@ -252,8 +251,7 @@ def directory(path, uid, gid, mode):
 
 
 def boot_contents(identity, broker, native_uids=()):
-    rules = policy_rules(identity, broker.pw_uid, appraise_uids=native_uids)
-    return ("\n".join(rules) + "\n").encode("ascii")
+    return boot_policy_bytes(identity, broker.pw_uid, native_uids)
 
 
 def stage(account, mount, graphical, libraries, *, protect_native=False, additional_accounts=()):
@@ -302,6 +300,11 @@ def stage(account, mount, graphical, libraries, *, protect_native=False, additio
             policy["download_uids"] = uids
             policy["download_intakes"] = managed_intakes(uids)
             policy["download_pending_uids"] = sorted(set(downloads.get("pending_uids", ())) | (set(uids) - set(previous_uids)))
+    record_native = protect_native and not policy.get("download_native")
+    if protect_native:
+        policy["download_native"] = True
+    elif policy.get("download_native"):
+        raise ValueError("Existing enrollment requires native execution protection. Restage with --protect-native.")
     parse_policy(policy)
     updated = (json.dumps(policy, indent=2) + "\n").encode("utf-8")
     if len(updated) > MAX_POLICY:
@@ -345,7 +348,7 @@ def stage(account, mount, graphical, libraries, *, protect_native=False, additio
             run("/usr/sbin/usermod", "-aG", LAUNCH_GROUP, "--", user.pw_name)
     if not boot_exists or replace_boot is not None:
         published_file(BOOT_POLICY, 0o600, contents=boot, replace_contents=replace_boot)
-    if previous_uids != uids:
+    if previous_uids != uids or record_native:
         published_file(POLICY_PATH, 0o640, gid=broker.pw_gid, read_group=group,
                        contents=updated, replace_contents=launch_contents)
     publish_terminal_scope(policy)
@@ -375,8 +378,8 @@ def activate(account):
     boot = read_contents(BOOT_POLICY, len(native_policy))
     if boot not in (boot_contents(volume, broker), native_policy):
         raise ValueError(f"Existing {BOOT_POLICY} differs from the staged account policy")
-    if downloads.get("folders") and boot != native_policy:
-        raise ValueError("Ordinary managed folders require the native execution boot policy")
+    if (downloads.get("native") or downloads.get("folders")) and boot != native_policy:
+        raise ValueError("This enrollment requires the native execution boot policy")
     reports = {}
     for user in accounts:
         if group not in os.getgrouplist(user.pw_name, user.pw_gid):
@@ -430,8 +433,10 @@ def withdraw(account):
     boot = read_contents(BOOT_POLICY, len(native))
     if boot not in (baseline, native) and not (withdrawing == uid and boot == reduced):
         raise ValueError(f"Existing {BOOT_POLICY} differs from the managed enrollment")
-    if boot == baseline and downloads.get("folders") and not (withdrawing == uid and not remaining):
-        raise ValueError("Ordinary graphical downloads require the managed native execution boot policy")
+    if boot == baseline and (downloads.get("native") or downloads.get("folders")) and not (
+        withdrawing == uid and not remaining
+    ):
+        raise ValueError("This enrollment requires the native execution boot policy")
 
     pending = [user for user in downloads.get("pending_uids", ()) if user != uid]
     if withdrawing is None:
@@ -454,6 +459,8 @@ def withdraw(account):
     else:
         policy.pop("download_pending_uids")
     policy["download_uids"] = remaining
+    if not remaining:
+        policy.pop("download_native", None)
     intake = policy["download_intakes"].pop(str(uid))
     for key in ("download_graphical_folders", "download_workspace_folders", "download_node_project_folders"):
         if key in policy:
