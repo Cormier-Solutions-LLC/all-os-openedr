@@ -133,11 +133,11 @@ def render_workspace_interpreters(folders, *, include_node=False, include_perl=F
     return "\n".join(lines)
 
 
-def workspace_interpreter_options(profile):
+def parse_workspace_interpreters(profile):
     folders = re.findall(r'^  deny "([^"\n]+)/\*\*" r,$', profile, re.MULTILINE)
     for node, perl in ((False, False), (True, False), (False, True), (True, True)):
         if folders and profile == render_workspace_interpreters(folders, include_node=node, include_perl=perl):
-            return node, perl
+            return folders, node, perl
     raise ValueError("Existing workspace AppArmor policy differs from the generated policy")
 
 
