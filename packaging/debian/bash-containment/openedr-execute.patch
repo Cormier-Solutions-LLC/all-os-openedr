@@ -10,7 +10,7 @@
 +#include <sys/wait.h>
 
  #if !defined (errno)
-@@ -5948,4 +5953,678 @@
+@@ -5948,4 +5953,691 @@
  /* Call execve (), handling interpreting shell scripts, and handling
     exec failures. */
 +static char *const openedr_environment[] = {"PATH=/usr/bin:/bin", "LANG=C.UTF-8", (char *) 0};
@@ -446,14 +446,26 @@
 +openedr_node_operand (int interpreter, char **args)
 +{
 +  char identity[66] = {0};
-+  int index, selected, duplicate, route;
++  int index, module, separator, selected, duplicate, route;
 +  const char *source, *mode, *expression;
 +  char **arguments;
 +
-+  index = args[1] && STREQ (args[1], "--") ? 2 : 1;
++  index = 1;
++  module = args[index] && STREQ (args[index], "--input-type=module");
++  if (module)
++    index++;
++  else if (args[index] && STREQ (args[index], "--input-type") && args[index + 1] &&
++           STREQ (args[index + 1], "module"))
++    {
++      module = 1;
++      index += 2;
++    }
++  separator = args[index] && STREQ (args[index], "--");
++  if (separator)
++    index++;
 +  source = args[index];
-+  if (source == 0 || STREQ (source, "-") ||
-+      (index == 1 && (source[0] == '-' || STREQ (source, "inspect"))))
++  if (module || source == 0 || STREQ (source, "-") ||
++      (!separator && (source[0] == '-' || STREQ (source, "inspect"))))
 +    {
 +      route = openedr_selection ("", -1, "--match-shell-command", identity);
 +      if (route == OPENEDR_UNENROLLED)
@@ -463,23 +475,24 @@
 +          if (source == 0 || STREQ (source, "-"))
 +            {
 +              if (!isatty (STDIN_FILENO))
-+                return openedr_client_launch ("--run-node-stdin", source ? source : "", identity,
++                return openedr_client_launch (module ? "--run-node-module-stdin" : "--run-node-stdin",
++                                              source ? source : "", identity,
 +                                              args + index + (source != 0));
 +            }
-+          else if (index == 1)
++          else if (!separator)
 +            {
-+              arguments = args + 2;
++              arguments = args + index + 1;
 +              mode = 0;
 +              expression = 0;
 +              if (STREQ (source, "-e") || STREQ (source, "--eval"))
-+                mode = "--run-node-eval";
-+              else if (STREQ (source, "-p") || STREQ (source, "--print"))
++                mode = module ? "--run-node-module-eval" : "--run-node-eval";
++              else if (!module && (STREQ (source, "-p") || STREQ (source, "--print")))
 +                mode = "--run-node-print";
 +              if (mode)
 +                expression = *arguments ? *arguments++ : 0;
 +              else if (STREQN (source, "--eval=", sizeof "--eval=" - 1))
 +                {
-+                  mode = "--run-node-eval";
++                  mode = module ? "--run-node-module-eval" : "--run-node-eval";
 +                  expression = source + sizeof "--eval=" - 1;
 +                }
 +              if (expression)
@@ -492,7 +505,7 @@
 +                }
 +            }
 +        }
-+      if (route == OPENEDR_CONTAINED && source && args[2] == 0 &&
++      if (route == OPENEDR_CONTAINED && !module && !separator && source && args[2] == 0 &&
 +          (STREQ (source, "-v") || STREQ (source, "--version") ||
 +           STREQ (source, "-h") || STREQ (source, "--help")))
 +        execveat (interpreter, "", args, openedr_environment, AT_EMPTY_PATH);
@@ -689,7 +702,7 @@
 +
  int
  shell_execve (command, args, env)
-@@ -5956,4 +6626,14 @@
+@@ -5956,4 +6639,14 @@
    char sample[HASH_BANG_BUFSIZ];
    int sample_len;
 +
@@ -704,7 +717,7 @@
 +    return i;
 
    SETOSTYPE (0);		/* Some systems use for USG/POSIX semantics */
-@@ -5962,4 +6651,11 @@
+@@ -5962,4 +6664,11 @@
    CHECK_TERMSIG;
    SETOSTYPE (1);
 +

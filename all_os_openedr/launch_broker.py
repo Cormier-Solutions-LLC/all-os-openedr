@@ -861,7 +861,7 @@ def valid_shell_name(name):
 
 
 def run_interpreter_source(command, arguments, *, stdin_operand=None, console=False, module_archive=None, shell=None,
-                           node_mode=None):
+                           node_mode=None, node_module=False):
     interpreter = "Node.js" if node_mode is not None else "Shell" if shell is not None else "Python"
     shell_stdin = shell is not None and stdin_operand is not None
     if console and (sys.stdin is None or not sys.stdin.isatty()):
@@ -894,6 +894,8 @@ def run_interpreter_source(command, arguments, *, stdin_operand=None, console=Fa
             request["node_command"] = node_mode
         else:
             request["node_stdin"] = stdin_operand
+        if node_module:
+            request["node_module"] = True
     elif module_archive is not None:
         request["python_module"] = command
     elif stdin_operand is None:
@@ -1009,7 +1011,7 @@ def open_account_download(path, *, route=None, identity=None):
         yield directory, stream, file_identity(before)
 
 
-def ordinary_selection_chunks(directory, fd, folder, uid, identity, kind):
+def ordinary_selection_chunks(directory, fd, folder, uid, identity, kind, path):
     before = os.fstat(fd)
     access = fcntl.fcntl(fd, fcntl.F_GETFL) & (os.O_PATH | os.O_ACCMODE)
     descriptor = f"/proc/self/fd/{fd}"
@@ -1024,7 +1026,6 @@ def ordinary_selection_chunks(directory, fd, folder, uid, identity, kind):
     if (not stat.S_ISDIR(root.st_mode) or root.st_uid != uid or os.readlink(directory_descriptor) != folder
             or not mount or fd_field(fd, "mnt_id") != mount):
         raise ValueError("Invalid script operand directory or mount")
-    path = os.readlink(descriptor)
     if path.endswith(" (deleted)"):
         raise ValueError("The script operand file was deleted")
     relative_intake_path(folder, ".", path)
@@ -1046,13 +1047,14 @@ def receive_ordinary_selection(connection, *, folders, uid, identity, kind=None)
         folder = os.readlink(f"/proc/self/fd/{directory}")
         if folder not in folders:
             raise ValueError("The selected directory is outside the account's managed folders")
-        chunks = ordinary_selection_chunks(directory, fd, folder, uid, identity, kind)
+        path = os.readlink(f"/proc/self/fd/{fd}")
+        chunks = ordinary_selection_chunks(directory, fd, folder, uid, identity, kind, path)
         with sealed_snapshot("openedr-ordinary-selection", chunks) as snapshot:
             if kind is not None:
                 header = os.pread(snapshot.fileno(), 32, 0)
                 if not (header.startswith(b"#!") if kind == "script" else graphical_elf(header)):
                     raise ValueError("The selected executable does not match the launch type")
-            yield snapshot
+            yield snapshot, path
 
 
 SCRIPT_OPERANDS = {"bash_operand": "bash", "dash_operand": "dash", "python_operand": "python3.13",
@@ -1156,9 +1158,11 @@ def service(connection, *, intake_only=False):
         required = ("download", "interactive", "split_output")
         source_field = "node_stdin" if node_stdin else "node_command"
         source_mode = request[source_field]
-        valid = (not intake_only and request.keys() <= {*required, "arguments", source_field}
+        valid = (not intake_only and request.keys() <= {*required, "arguments", source_field, "node_module"}
                  and all(request.get(field) is True for field in required)
                  and source_mode in (("", "-") if node_stdin else ("eval", "print"))
+                 and ("node_module" not in request or request["node_module"] is True
+                      and (node_stdin or source_mode == "eval"))
                  and (not node_stdin or source_mode == "-" or not request.get("arguments")))
     elif intake_viewer:
         valid = (request.keys() <= {"application", "intake_document", "document_selection", "document", "interactive",
@@ -1235,7 +1239,10 @@ def service(connection, *, intake_only=False):
         event["openedr_containment_application"] = "Node.js standard input" if node_stdin else "Node.js command"
         event["openedr_containment_interpreter"] = "node"
         script_operand = "node"
-        script_input = ("stdin", request["node_stdin"]) if node_stdin else ("command", request["node_command"])
+        input_type = "module" if request.get("node_module") else "commonjs"
+        script_input = ("stdin", request["node_stdin"], input_type) if node_stdin else (
+            "command", request["node_command"], input_type,
+        )
     requested = request.keys() & set(IO_OPTIONS)
     for key in IO_OPTIONS:
         if key in requested and not (app.get(key, False) or uid in app.get(f"{key}_uids", ())):
@@ -1285,6 +1292,8 @@ def service(connection, *, intake_only=False):
             except (OSError, ValueError, RuntimeError, subprocess.SubprocessError):
                 block("invalid_download_intake")
                 return
+            if operand_field == "node_operand" and Path(intake_path).suffix == ".mjs":
+                options.script_input = ("esm-file",)
         if os.environ.get("OPENEDR_CONTAINMENT_AUDIT") == "1":
             session_id = start_audit_session(os.getuid())
             if session_id is not None:
@@ -1304,10 +1313,12 @@ def service(connection, *, intake_only=False):
                 if python_console:
                     snapshot = stack.enter_context(sealed_snapshot("openedr-python-console", (PYTHON_CONSOLE_SOURCE,)))
                 elif operand_field is not None or ordinary_kind is not None:
-                    snapshot = stack.enter_context(receive_ordinary_selection(
+                    snapshot, path = stack.enter_context(receive_ordinary_selection(
                         connection, folders=app.get("folders", {}).get(str(uid), ()), uid=uid,
                         identity=identity, kind=ordinary_kind,
                     ))
+                    if operand_field == "node_operand" and Path(path).suffix == ".mjs":
+                        options.script_input = ("esm-file",)
                 else:
                     limit = MAX_EXECUTABLE_SIZE
                     if python_module:
@@ -1588,8 +1599,12 @@ def client_main(args=None, *, input_enabled=True, expected_document=None, report
         return run_interpreter_source(args[2], args[4:])
     if len(args) >= 4 and args[0] in ("--run-node-eval", "--run-node-print") and args[1] == "" and args[3] == "--":
         return run_interpreter_source(args[2], args[4:], node_mode=args[0].removeprefix("--run-node-"))
-    if len(args) >= 4 and args[0] == "--run-node-stdin" and args[1] == "" and args[3] == "--" and args[2] in ("", "-"):
-        return run_interpreter_source(None, args[4:], stdin_operand=args[2], node_mode="stdin")
+    if len(args) >= 4 and args[1] == "" and args[3] == "--":
+        if args[0] == "--run-node-module-eval":
+            return run_interpreter_source(args[2], args[4:], node_mode="eval", node_module=True)
+        if args[0] in ("--run-node-stdin", "--run-node-module-stdin") and args[2] in ("", "-"):
+            return run_interpreter_source(None, args[4:], stdin_operand=args[2], node_mode="stdin",
+                                          node_module=args[0] == "--run-node-module-stdin")
     if len(args) >= 5 and args[0] in SHELL_COMMANDS and args[1] == "" and args[3] == "--":
         return run_interpreter_source(args[2], args[4:], shell=SHELL_COMMANDS[args[0]])
     if len(args) >= 4 and args[0] in SHELL_STDIN and args[1] == "" and args[3] == "--":

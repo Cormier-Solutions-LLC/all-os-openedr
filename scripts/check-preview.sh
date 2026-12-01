@@ -1478,6 +1478,7 @@ with TemporaryDirectory() as temporary:
         for mode, selection, source in (
             ("--run-python-command", {"python_command": True}, "print('café')\nprint('line two')"),
             ("--run-node-eval", {"node_command": "eval"}, "console.log('café');\n\n"),
+            ("--run-node-module-eval", {"node_command": "eval", "node_module": True}, "import 'node:fs';\n"),
             ("--run-node-print", {"node_command": "print"}, "process.argv.slice(1)\n"),
         ):
             with patch("all_os_openedr.launch_broker.socket.socket") as client_socket, \
@@ -1501,6 +1502,8 @@ with TemporaryDirectory() as temporary:
             ("--run-python-stdin", "", [], {"python_stdin": ""}),
             ("--run-node-stdin", "-", ["a b", ""], {"node_stdin": "-"}),
             ("--run-node-stdin", "", [], {"node_stdin": ""}),
+            ("--run-node-module-stdin", "-", ["a b", ""], {"node_stdin": "-", "node_module": True}),
+            ("--run-node-module-stdin", "", [], {"node_stdin": "", "node_module": True}),
             ("--run-bash-stdin", "/usr/bin/bash", [], {"shell_stdin": "bash", "shell_name": "/usr/bin/bash"}),
             ("--run-dash-stdin", "sh", ["a b", ""], {"shell_stdin": "dash", "shell_name": "sh"}),
         ):
@@ -1841,6 +1844,8 @@ for request in ({"download": "path"}, {"download": True, "application": "fixture
                 {"download": True, "interactive": True, "split_output": True, "node_command": True},
                 {"download": True, "interactive": True, "split_output": True, "node_stdin": "", "arguments": ["extra"]},
                 {"download": True, "interactive": True, "split_output": True, "node_stdin": "-", "node_command": "eval"},
+                {"download": True, "interactive": True, "split_output": True, "node_command": "print", "node_module": True},
+                {"download": True, "interactive": True, "split_output": True, "node_command": "eval", "node_module": 1},
                 {"download": True, "interactive": True, "split_output": True, "node_operand": True,
                  "python_operand": True, "terminal_selection": "a" * 64},
                 {"download": True, "interactive": True, "split_output": True, "python_operand": True,
@@ -2502,8 +2507,9 @@ with TemporaryDirectory() as directory:
         sender, receiver = socket.socketpair()
         with sender, receiver:
             send_descriptors(sender, b"B", folder_fd, operand.fileno())
-            with receive_ordinary_selection(receiver, folders=(directory,), uid=os.getuid(), identity=identity) as snapshot:
+            with receive_ordinary_selection(receiver, folders=(directory,), uid=os.getuid(), identity=identity) as (snapshot, path):
                 assert snapshot.read() == b"exit 0\n"
+                assert path == f"{directory}/script"
                 assert fcntl.fcntl(snapshot, fcntl.F_GET_SEALS) & IMMUTABLE_SEALS == IMMUTABLE_SEALS
         for folder, expected in ((directory, "0" * 64), (f"{directory}/elsewhere", identity)):
             sender, receiver = socket.socketpair()
