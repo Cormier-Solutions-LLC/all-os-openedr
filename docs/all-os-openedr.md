@@ -1033,6 +1033,18 @@ all-os-openedr-samba-policy \
 
 Review the section, install it as a root-owned fragment under `/etc/samba/`, and add `include = /etc/samba/protected-archive.conf` to the base Samba configuration. Use an unused share name and review the full effective configuration with `testparm -s` before loading it. This share requires SMB encryption and uses the `full_audit` VFS module. For updates or rollback, validate the replacement configuration and ensure clients reconnect to the share. Existing SMB connections can retain the permissions in effect when they connected. [Samba share configuration](https://www.samba.org/samba/docs/current/man-html/smb.conf.5.html)
 
+To revoke both read and write access for a local Samba account, regenerate the fragment with `--deny-user account-name`. Repeat the option for each account. Samba's share-level `invalid users` overrides membership in the writer group and replaces any inherited `invalid users` value. Preserve existing exclusions in the replacement and check the effective list. Use the Unix account name Samba sees on the standalone server. Review before replacing the root-owned fragment, then run these commands on that server. [Samba share access controls](https://www.samba.org/samba/docs/current/man-html/smb.conf.5.html#INVALIDUSERS)
+
+```sh
+sudo testparm -s
+sudo testparm -s --section-name=protected-archive --parameter-name='invalid users'
+sudo smbcontrol smbd reload-config
+sudo smbcontrol smbd close-denied-share protected-archive
+sudo smbstatus --json
+```
+
+Reload alone can leave an existing write handle usable. Confirm the denied account has no remaining connections to the protected share and a fresh connection is denied. If a denied connection remains, recheck the loaded configuration and repeat the share-specific eviction before recording success. Connections for allowed accounts and unrelated shares can stay open. Roll back by restoring the previous validated fragment, reloading, and having the reinstated account reconnect. The policy takes effect on the SMB server with Wazuh offline. This control uses account identity. Unenrolled clients do not provide OpenEDR with the executable identity behind a write. [Debian Samba control commands](https://manpages.debian.org/trixie/samba-common-bin/smbcontrol.1.en.html) · [Offline revocation qualification](https://github.com/Cormier-Solutions-LLC/all-os-openedr/issues/223)
+
 Install `/usr/share/all-os-openedr/samba/rsyslog.conf` as a root-owned file under `/etc/rsyslog.d/`, validate with `rsyslogd -N1`, and reload the service. Merge the packaged `samba-localfile.xml` into the Wazuh agent on the Samba server. On the Wazuh manager, install `openedr-samba_decoders.xml` in the local decoders directory and `110114-openedr-samba_rules.xml` in the local rules directory. These files are under `/usr/share/all-os-openedr/wazuh/`. Confirm rule IDs 110114 through 110117 are available, validate the configuration, and restart the affected Wazuh components.
 
 Rsyslog routes the share's original VFS audit payloads under the dedicated `openedr_smb_audit` tag. Wazuh alerts on failed file mutation calls and failed opens that requested mutation access. It retains the captured operation, share, account, client address, and audit line. The VFS log reports operation failures and their intent. It can differ from the SMB status returned to the client, so use client or server protocol evidence when an exact denial reason matters. Protect access to these logs and apply the retention policy for your environment. [Samba full-audit format](https://manpages.debian.org/trixie/samba/vfs_full_audit.8.en.html)

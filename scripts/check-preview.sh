@@ -60,7 +60,7 @@ from all_os_openedr.removable_copies import PATH_BYTES, TransferLog, TransferTra
 from all_os_openedr.removable_storage import Mount, RemovableStorage
 from all_os_openedr.response import apply, apply_process_response, decode_token, move_without_replacing
 from all_os_openedr.sandbox_audit import ActivityBudget, parse_event as parse_sandbox_activity
-from all_os_openedr.samba_policy import export_directory, render_share, share_name
+from all_os_openedr.samba_policy import account_name, export_directory, render_share, share_name
 from all_os_openedr.tcp_observations import TCPTrace
 
 with TemporaryDirectory() as temporary:
@@ -343,6 +343,18 @@ with TemporaryDirectory() as temporary:
     assert "write list = @archive-writers" in share
     assert "server smb encrypt = required" in share
     assert "full_audit:success = none" in share
+    assert "invalid users" not in share
+    denied = render_share("archive", export, readers, writers, ("blocked", "retired", "blocked"))
+    assert "    invalid users = blocked retired" in denied.splitlines()
+    assert "    write list = @archive-writers" in denied.splitlines()
+    assert account_name("retired-writer") == "retired-writer"
+    for value in ("@archive-writers", "blocked retired", "bad\n[global]", "domain\\blocked"):
+        try:
+            account_name(value)
+        except ArgumentTypeError:
+            pass
+        else:
+            raise AssertionError("Accepted a nonliteral Samba account")
     for value in ("global", "homes", "archive\n[global]"):
         try:
             share_name(value)
