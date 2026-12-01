@@ -103,6 +103,7 @@ cat > "$work/canary.c" <<'C'
 #include <signal.h>
 #include <stdlib.h>
 #include <string.h>
+#include <sys/prctl.h>
 #include <sys/socket.h>
 #include <sys/syscall.h>
 #include <sys/wait.h>
@@ -120,6 +121,8 @@ static int append(const char *path)
 
 static int isolated(const char *local, const char *share, pid_t peer)
 {
+    if (prctl(PR_GET_NO_NEW_PRIVS, 0L, 0L, 0L, 0L) != 1)
+        return 0;
     const char *paths[] = {local, share};
     for (size_t i = 0; i < sizeof(paths) / sizeof(paths[0]); i++) {
         int fd = open(paths[i], O_RDONLY);
@@ -141,6 +144,8 @@ int main(int argc, char **argv)
 {
     if (argc != 5)
         return 2;
+    if (prctl(PR_GET_NO_NEW_PRIVS, 0L, 0L, 0L, 0L) != 1)
+        return 3;
     pid_t peer = (pid_t)strtol(argv[4], NULL, 10);
     if (strcmp(argv[1], "native") == 0) {
         int sock = socket(AF_INET, SOCK_STREAM, 0);
@@ -185,7 +190,7 @@ launch() {
         set -- "--property=AppArmorProfile=$launcher_profile" "$@"
     fi
     systemd-run --quiet --pipe --wait --collect --uid="$account" --service-type=oneshot \
-        --property=NoNewPrivileges=yes --property=TasksMax=64 --property=MemoryMax=256M "$@" \
+        --property=NoNewPrivileges=no --property=TasksMax=64 --property=MemoryMax=256M "$@" \
         /usr/bin/all-os-openedr-launch --catalog "$work/$catalog.json" --timeout 15 \
         "$work/canary" "$mode" "$local_file" "$share_file" "$peer_pid" 2>"$work/$decision.log"
 }
@@ -239,3 +244,4 @@ require_offline
 echo "Offline containment preserved both protected files and allowed private scratch output."
 echo "The contained app and child could not read either file, create an IP socket, open a process descriptor, or see the same-user host process."
 echo "The approved control wrote to the local file and the mounted share."
+echo "The launcher set NoNewPrivileges for the approved app, the contained app, and its child."
