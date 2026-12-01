@@ -29,6 +29,9 @@ PY
                 done
             fi
         fi
+        if ! "$root/usr/lib/all-os-openedr/clean-python-cache" "$root"; then
+            printf '%s\n' 'OpenEDR could not clean generated Python bytecode before removal.' >&2
+        fi
         deb-systemd-helper disable all-os-openedr.service all-os-openedr-lifecycle.service \
             all-os-openedr-file-provenance.service all-os-openedr-executable.service \
             all-os-openedr-launch.socket all-os-openedr-intake.socket all-os-openedr-containment-audit.service all-os-openedr-health.timer \

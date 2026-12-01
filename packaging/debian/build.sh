@@ -71,7 +71,8 @@ install -m 0644 "$root/packaging/debian/all-os-openedr-nautilus.py" "$stage/usr/
 install -m 0755 "$root/packaging/debian/all-os-openedr-ima-audit" \
     "$root/packaging/debian/all-os-openedr-containment-audit" \
     "$root/packaging/debian/all-os-openedr-launch-broker" \
-    "$root/packaging/debian/all-os-openedr-desktop-download" "$stage/usr/lib/all-os-openedr/"
+    "$root/packaging/debian/all-os-openedr-desktop-download" \
+    "$root/packaging/debian/clean-python-cache" "$stage/usr/lib/all-os-openedr/"
 install -m 0644 "$root/packaging/debian/containment-decisions.bt" \
     "$stage/usr/share/all-os-openedr/containment/decisions.bt"
 install -m 0644 "$root/packaging/debian/removable-copies.bt" "$stage/usr/share/all-os-openedr/storage/"
@@ -131,6 +132,23 @@ done
 install -m 0755 "$root/packaging/debian/prerm" "$stage/DEBIAN/prerm"
 install -m 0755 "$root/packaging/debian/postinst" "$stage/DEBIAN/postinst"
 install -m 0755 "$root/packaging/debian/postrm" "$stage/DEBIAN/postrm"
+# Use the old package's file list before unpack replaces it. The new helper
+# may not be installed yet when upgrading from an older release.
+cat > "$stage/DEBIAN/preinst" <<'SH'
+#!/bin/sh
+set -eu
+if [ "$1" = upgrade ] && [ -x /usr/bin/python3 ]; then
+    if ! /usr/bin/python3 -IB - "${DPKG_ROOT:-/}" <<'PY'
+SH
+cat "$root/packaging/debian/clean-python-cache" >> "$stage/DEBIAN/preinst"
+cat >> "$stage/DEBIAN/preinst" <<'SH'
+PY
+    then
+        printf '%s\n' 'OpenEDR could not clean generated Python bytecode before upgrade.' >&2
+    fi
+fi
+SH
+chmod 0755 "$stage/DEBIAN/preinst"
 install -m 0644 "$root/LICENSE.md" "$stage/usr/share/doc/all-os-openedr/copyright"
 install -m 0644 "$root/NOTICE.md" "$stage/usr/share/doc/all-os-openedr/NOTICE.md"
 install -m 0644 "$root/packaging/debian/protocol-bpf-license.txt" "$stage/usr/share/doc/all-os-openedr/"
