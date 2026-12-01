@@ -345,6 +345,8 @@ Install `bubblewrap` and `python3-seccomp` on Debian 13 amd64. Configure a dedic
 
 Keep the service arguments and native environment under administrator control. Approve native execution only for applications that load administrator-controlled code. Keep interpreters and programs that accept user-supplied code out of the native approval catalog for this service.
 
+For an endpoint using [signed executable policy](#apply-a-signed-executable-verdict-policy), point the standalone service at `/etc/all-os-openedr-executable-verdicts.json`. The launcher reads the endpoint target published by the signed policy installer. An enrolled service blocks launch if the target is unavailable, the active catalog targets another endpoint, or the catalog reverts to the unsigned format. A separate administrator-owned local catalog can still use schema 1. Use the signed policy installer and the shared path for signed catalogs.
+
 Use a dedicated service cgroup to bound the resources of the application and its descendants. Create the root-owned log directory with `sudo install -d -m 0750 -o root -g root /var/log/all-os-openedr-containment`. Customize this example before installing and starting the unit. Stop the managed service before restoring a prior catalog or entry point.
 
 ```ini
