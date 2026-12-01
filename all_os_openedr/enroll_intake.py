@@ -608,7 +608,7 @@ def withdraw(account):
     policy.pop("download_python_uids", None)
     if grants:
         policy["download_python_uids"] = grants
-    for key in ("node_uids", "perl_uids"):
+    for key in ("node_uids", "perl_uids", "x11_uids"):
         scoped_grants = [user for user in downloads.get(key, ()) if user != uid]
         if scoped_grants:
             policy[f"download_{key}"] = scoped_grants

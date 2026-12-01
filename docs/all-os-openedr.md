@@ -545,6 +545,8 @@ For normal file manager opens in an enrolled Wayland session, choose **Open Grap
 
 For an X11 executable in an enrolled ordinary Downloads folder or workspace, select **Open as X11 in All OS OpenEDR Containment** from the file manager's application chooser. For a file in the protected intake, select the action with the same name from the Nautilus context menu provided by `python3-nautilus`. The intake action can select an executable when IMA prevents Nautilus from inspecting its contents.
 
+To make X11 the default for contained graphical downloads on selected accounts, set `"download_graphical": true` and include their enrolled numeric user IDs in `"download_x11_uids"` in the launch policy. The normal graphical open uses a private Xwayland display for those accounts. Choose this setting for accounts that use X11 downloads. Other accounts continue to use native Wayland by default. Remove an ID from the list to restore its Wayland default.
+
 ```sh
 gio mime application/x-executable all-os-openedr-contain-graphical-download.desktop
 gio mime application/x-pie-executable all-os-openedr-contain-graphical-download.desktop

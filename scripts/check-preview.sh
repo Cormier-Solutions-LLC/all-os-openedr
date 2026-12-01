@@ -2171,6 +2171,18 @@ with patch("all_os_openedr.launch_broker.PEER", SimpleNamespace(size=struct.calc
         snapshot.assert_called_once_with(policy["filesystem"], policy["uuid"], "downloads/alex", intake_path, 1000,
                                          identity=None)
         assert run_download.call_args.args[0] == "sealed"
+    for grants, graphical, expected in (([1000], True, True), ([1001], True, False), ([1000], False, False)):
+        configured = parse_policy({**intake_policy, "download_uids": [1000, 1001],
+                                   "download_graphical": True, "download_x11_uids": grants})
+        peer, worker = socket.socketpair()
+        with peer, worker, patch("all_os_openedr.launch_broker.read_policy", return_value=configured), \
+                patch("all_os_openedr.launch_broker.receive_descriptors", return_value=nullcontext((3,))), \
+                patch("all_os_openedr.launch_broker.validate_host_display"):
+            send_message(peer, {**intake_request, **({"graphical": True} if graphical else {})})
+            service(worker, intake_only=True)
+            assert receive_message(peer, 1) == {"ready_for_io": True}
+            assert receive_message(peer, 1)["exit_code"] == 0
+            assert run_download.call_args.args[1].x11 is expected
     for source in (b"printf hello\0\n", b"printf '\xe9'\n"):
         peer, worker = socket.socketpair()
         def upload_shell_source(connection, **options):
