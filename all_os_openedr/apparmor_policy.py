@@ -9,6 +9,7 @@ from pathlib import Path
 
 
 WORKSPACE_STOCK = "all-os-openedr-workspace-stock"
+WORKSPACE_STANDALONE = "all-os-openedr-workspace-standalone"
 WORKSPACE_LAUNCHERS = (
     ("all-os-openedr-workspace-client", "/usr/bin/all-os-openedr-run", "enforce"),
     ("all-os-openedr-workspace-desktop", "/usr/lib/all-os-openedr/all-os-openedr-desktop-download", "enforce"),
@@ -103,7 +104,7 @@ def render_profile(name, executables, libraries, reads, writes, protected_trees=
     return "\n".join(lines)
 
 
-def render_workspace_interpreters(folders, *, include_node=False, include_perl=False):
+def render_workspace_interpreters(folders, *, include_node=False, include_perl=False, standalone=True):
     node = ",node,nodejs" if include_node else ""
     perl = ",perl,perl5.40.1,perl5.40-x86_64-linux-gnu" if include_perl else ""
     lines = [
@@ -116,11 +117,15 @@ def render_workspace_interpreters(folders, *, include_node=False, include_perl=F
     # A profiled parent must enter the same package launcher profile as an unconfined parent.
     for name, path, _ in WORKSPACE_LAUNCHERS:
         lines.append(f"  priority=10 {path} Px -> {name},")
+    restrictions = []
     for folder in sorted(set(folders)):
         # The folder goes into a quoted AppArmor glob. Keep expansion characters out.
         if not re.fullmatch(r"/[A-Za-z0-9_./ +%-]+", folder):
             raise ValueError(f"Use a literal AppArmor workspace path: {folder}")
-        lines.append(f'  deny "{folder}/**" r,')
+        restrictions.append(f'  deny "{folder}/**" r,')
+    if standalone:
+        lines.append(f"  deny change_profile -> {WORKSPACE_STANDALONE},")
+    lines.extend(restrictions)
     lines.append("}")
     for name, path, flags in WORKSPACE_LAUNCHERS:
         lines.extend((
@@ -130,16 +135,29 @@ def render_workspace_interpreters(folders, *, include_node=False, include_perl=F
             f"  /{{usr/,}}bin/{{sh,dash,python3,python3.13{node}}} ix,",
             "}",
         ))
+    if standalone:
+        # The system unit selects this named profile before it executes the
+        # launcher. There is no attachment to a general-purpose interpreter.
+        lines.extend((
+            "",
+            f"profile {WORKSPACE_STANDALONE} flags=(enforce,attach_disconnected,mediate_deleted) {{",
+            "  allow all,",
+            "  /** ix,",
+            "  deny change_profile,",
+            *restrictions,
+            "}",
+        ))
     return "\n".join(lines)
 
 
 def parse_workspace_interpreters(profile):
-    folders = re.findall(r'^  deny "([^"\n]+)/\*\*" r,$', profile, re.MULTILINE)
+    folders = sorted(set(re.findall(r'^  deny "([^"\n]+)/\*\*" r,$', profile, re.MULTILINE)))
     for node, perl in ((False, False), (True, False), (False, True), (True, True)):
-        generated = render_workspace_interpreters(folders, include_node=node, include_perl=perl)
-        # Earlier generated profiles lacked mediation for sealed ELF snapshots.
-        legacy = generated.replace(",attach_disconnected,mediate_deleted)", ",attach_disconnected)", 1)
-        if folders and profile in (generated, legacy):
+        current = render_workspace_interpreters(folders, include_node=node, include_perl=perl)
+        prior = render_workspace_interpreters(folders, include_node=node, include_perl=perl, standalone=False)
+        # The oldest generated profile lacked mediation for sealed ELF snapshots.
+        legacy = prior.replace(",attach_disconnected,mediate_deleted)", ",attach_disconnected)", 1)
+        if folders and profile in (current, prior, legacy):
             return folders, node, perl
     raise ValueError("Existing workspace AppArmor policy differs from the generated policy")
 

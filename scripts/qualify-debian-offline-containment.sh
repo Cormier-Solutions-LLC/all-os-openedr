@@ -41,9 +41,14 @@ require_offline() {
 }
 require_offline
 test -x /usr/bin/all-os-openedr-launch
-if grep -q '^all-os-openedr-workspace-stock ' /sys/kernel/security/apparmor/profiles 2>/dev/null; then
-    echo "Use a fresh Debian 13 VM for the standalone launcher test. Use the enrolled broker for workspace policy tests." >&2
-    exit 2
+profiles=/sys/kernel/security/apparmor/profiles
+launcher_profile=
+if grep -q '^all-os-openedr-workspace-stock ' "$profiles" 2>/dev/null; then
+    launcher_profile=all-os-openedr-workspace-standalone
+    if ! grep -Fqx "$launcher_profile (enforce)" "$profiles"; then
+        echo "Refresh the generated OpenEDR workspace AppArmor policy before testing the standalone service." >&2
+        exit 2
+    fi
 fi
 
 work=$(mktemp -d /srv/openedr-offline.XXXXXXXX)
@@ -176,6 +181,9 @@ launch() {
     shift 2
     catalog=$decision
     if [ "$decision" = backend ]; then catalog=unknown; fi
+    if [ -n "$launcher_profile" ]; then
+        set -- "--property=AppArmorProfile=$launcher_profile" "$@"
+    fi
     systemd-run --quiet --pipe --wait --collect --uid="$account" --service-type=oneshot \
         --property=NoNewPrivileges=yes --property=TasksMax=64 --property=MemoryMax=256M "$@" \
         /usr/bin/all-os-openedr-launch --catalog "$work/$catalog.json" --timeout 15 \

@@ -3302,13 +3302,20 @@ with tempfile.TemporaryDirectory() as directory:
     assert not backup.exists()
 
 profile = enrollment.render_workspace_interpreters(("/home/alex/Project ws", "/home/alex/Apps", "/home/alex/Apps"))
-assert profile.splitlines().count('  deny "/home/alex/Apps/**" r,') == 1
+assert profile.splitlines().count('  deny "/home/alex/Apps/**" r,') == 2
 assert '  deny "/home/alex/Project ws/**" r,' in profile.splitlines()
 assert "/{usr/,}bin/{bash,dash,python3.13} flags=(enforce)" in profile
 assert "  /** pux," in profile.splitlines()
 assert "  priority=10 /usr/bin/all-os-openedr-run Px -> all-os-openedr-workspace-client," in profile.splitlines()
 assert "/usr/lib/all-os-openedr/all-os-openedr-launch-broker flags=(enforce,attach_disconnected,mediate_deleted)" in profile
-assert enrollment.parse_workspace_interpreters(profile.replace(",mediate_deleted)", ")", 1)) == (
+standalone_profile = enrollment.WORKSPACE_STANDALONE
+assert f"  deny change_profile -> {standalone_profile}," in profile.splitlines()
+standalone_rules = profile.split(f"profile {standalone_profile} ", 1)[1]
+assert "  /** ix," in standalone_rules and "  deny change_profile," in standalone_rules
+assert '  deny "/home/alex/Apps/**" r,' in standalone_rules
+prior_profile = enrollment.render_workspace_interpreters(("/home/alex/Project ws", "/home/alex/Apps"), standalone=False)
+assert enrollment.parse_workspace_interpreters(prior_profile) == (["/home/alex/Apps", "/home/alex/Project ws"], False, False)
+assert enrollment.parse_workspace_interpreters(prior_profile.replace(",mediate_deleted)", ")", 1)) == (
     ["/home/alex/Apps", "/home/alex/Project ws"], False, False,
 )
 node_profile = enrollment.render_workspace_interpreters(("/home/alex/Apps",), include_node=True)
@@ -3327,7 +3334,7 @@ with tempfile.TemporaryDirectory() as directory:
     previous = (perl_profile + "\n").encode("ascii")
     installed.write_bytes(previous)
     enforcing = {f"{name} (enforce)" for name in
-                 (enrollment.WORKSPACE_STOCK, *(entry[0] for entry in enrollment.WORKSPACE_LAUNCHERS))}
+                 (enrollment.WORKSPACE_STOCK, standalone_profile, *(entry[0] for entry in enrollment.WORKSPACE_LAUNCHERS))}
     updated = (enrollment.render_workspace_interpreters(
         ("/home/alex/New",), include_node=True, include_perl=True) + "\n").encode("ascii")
     for stage, interruption in (("replace", KeyboardInterrupt()), ("before_publish", OSError("interrupted")),
@@ -3357,6 +3364,25 @@ with tempfile.TemporaryDirectory() as directory:
             assert [entry.args for entry in load.call_args_list] == [
                 ("--skip-kernel-load", updated), ("--replace", updated), ("--replace", previous)]
             assert installed.read_bytes() == previous
+
+    previous = (prior_profile + "\n").encode("ascii")
+    installed.write_bytes(previous)
+    old_kernel = enforcing - {f"{standalone_profile} (enforce)"}
+    installed_labels = [old_kernel, enforcing, enforcing, old_kernel]
+    with patch.object(enrollment, "WORKSPACE_POLICY", installed), patch.object(enrollment, "trusted_file"), \
+            patch.object(enrollment, "run"), \
+            patch.object(enrollment, "active_workspace_profiles", side_effect=installed_labels), \
+            patch.object(enrollment, "load_workspace_policy") as load, \
+            patch.object(enrollment, "published_file", side_effect=[None, OSError("publish failed")]):
+        try:
+            enrollment.install_workspace_apparmor(("/home/alex/New",))
+        except OSError as error:
+            assert str(error) == "publish failed"
+        else:
+            raise AssertionError("Interrupted migration from four workspace profiles succeeded")
+        assert [entry.args[0] for entry in load.call_args_list] == ["--skip-kernel-load", "--replace", "--replace", "--remove"]
+        assert load.call_args_list[-1].args[1] == f"abi <abi/4.0>,\nprofile {standalone_profile} {{}}\n".encode()
+        assert installed.read_bytes() == previous
 
 for path in ('/home/alex/{scope}', '/home/alex/bad"name', '/home/alex/\nname', '/home/alex/*'):
     try:
