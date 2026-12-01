@@ -21,9 +21,14 @@ LOG = Path("/var/log/all-os-openedr-containment-audit/events.jsonl")
 SCRIPT = "/usr/share/all-os-openedr/containment/decisions.bt"
 RECORD = re.compile(
     rb"(\d{1,10}) (\d{1,10}) (\d{1,19}) "
-    rb"(2|41|85|257|437|limit) (-?\d{1,10})\n"
+    rb"(2|41|85|257|437|limit) (-?\d{1,10})(?: ([0-3]))?\n"
 )
 OPERATIONS = {b"2": "open", b"41": "socket", b"85": "creat", b"257": "openat", b"437": "openat2"}
+FILE_ACCESS = {
+    b"2": {b"1": "read_only", b"2": "write", b"3": "path_only"},
+    b"85": {b"2": "write"},
+    b"257": {b"1": "read_only", b"2": "write", b"3": "path_only"},
+}
 MAX_RECORDS = 128
 LOG_MAX_BYTES = 16 * 1024 * 1024
 LOG_BACKUPS = 3
@@ -53,7 +58,7 @@ def parse_event(line, host, boot_id, uid):
     match = RECORD.fullmatch(line)
     if match is None:
         return None
-    session, pid, stamp, probe, outcome = match.groups()
+    session, pid, stamp, probe, outcome, access = match.groups()
     session, pid, stamp, outcome = map(int, (session, pid, stamp, outcome))
     if session >= UNSET or not 0 < pid < 2**31 or not 0 < stamp < 2**63 or not -4095 <= outcome < 2**31:
         return None
@@ -77,6 +82,8 @@ def parse_event(line, host, boot_id, uid):
     record["openedr_containment_activity_operation"] = operation
     record["openedr_containment_activity_class"] = "network" if operation == "socket" else "file"
     record["openedr_containment_activity_result"] = "failed" if outcome < 0 else "succeeded"
+    if mode := FILE_ACCESS.get(probe, {}).get(access):
+        record["openedr_containment_activity_file_access"] = mode
     if outcome < 0:
         record["openedr_containment_activity_errno"] = -outcome
     return record
@@ -117,7 +124,7 @@ class ActivityBudget:
                 **record, "openedr_containment_activity_result": "limit_reached",
             }.items() if key not in (
                 "openedr_containment_activity_class", "openedr_containment_activity_operation",
-                "openedr_containment_activity_errno",
+                "openedr_containment_activity_errno", "openedr_containment_activity_file_access",
             )}
         self.sessions[session] = first_seen, seen + 1, reported
         return record

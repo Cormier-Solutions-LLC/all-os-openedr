@@ -28,7 +28,8 @@ rawtracepoint:sys_exit
     return;
   }
   // Linux amd64 syscall numbers. Keep the whitelist aligned with sandbox_audit.py.
-  $operation = (int32)((struct pt_regs *)arg0)->orig_ax;
+  $regs = (struct pt_regs *)arg0;
+  $operation = (int32)$regs->orig_ax;
   if ($operation != 2 && $operation != 41 && $operation != 85 &&
       $operation != 257 && $operation != 437) {
     return;
@@ -37,7 +38,22 @@ rawtracepoint:sys_exit
   $count = @samples[$session];
   // Limit traffic to the collector. Its single writer owns the exact event cap.
   if ($count < 256) {
-    printf("%u %u %llu %u %ld\n", $session, pid, nsecs(monotonic), $operation, (int64)arg1);
+    // Report only an access category. openat2's flags live in user memory.
+    $access = 0;
+    if ($operation == 85) {
+      $access = 2;
+    } else if ($operation == 2 || $operation == 257) {
+      $flags = (uint32)($operation == 2 ? $regs->si : $regs->dx);
+      $mode = $flags & 3; // O_ACCMODE
+      if ($flags & 0x200000) { // O_PATH
+        $access = 3;
+      } else if ($mode == 1 || $mode == 2 || ($flags & 0x400240)) { // __O_TMPFILE, O_TRUNC, O_CREAT
+        $access = 2;
+      } else if ($mode == 0) {
+        $access = 1;
+      }
+    }
+    printf("%u %u %llu %u %ld %u\n", $session, pid, nsecs(monotonic), $operation, (int64)arg1, $access);
   } else if ($count == 256) {
     printf("%u %u %llu limit 0\n", $session, pid, nsecs(monotonic));
   }
