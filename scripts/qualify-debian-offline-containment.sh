@@ -174,4 +174,4 @@ for fixture, decision in expected.items():
 PY
 require_offline
 echo "Offline containment preserved both protected files and allowed private scratch output."
-echo "The approved control wrote to the local file and the mounted SMB share."
+echo "The approved control wrote to the local file and the mounted share."
