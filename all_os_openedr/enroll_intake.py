@@ -21,7 +21,7 @@ from .apparmor_policy import (
     render_scheduler_pam, render_user_manager_dropin, render_user_manager_profile, render_workspace_interpreters,
     trusted_file,
 )
-from .containment import node_runtime_bindings, python_runtime_bindings, runtime_library_bindings
+from .containment import node_runtime_bindings, perl_runtime_bindings, python_runtime_bindings, runtime_library_bindings
 from .download_intake import file_identity, intake_mount_flags
 from .endpoint_health import broker_health, intake_health
 from .executable import read_catalog, unique_fields
@@ -462,11 +462,12 @@ def withdraw(account):
     policy.pop("download_python_uids", None)
     if grants:
         policy["download_python_uids"] = grants
-    node_grants = [user for user in downloads.get("node_uids", ()) if user != uid]
-    if node_grants:
-        policy["download_node_uids"] = node_grants
-    else:
-        policy.pop("download_node_uids", None)
+    for key in ("node_uids", "perl_uids"):
+        scoped_grants = [user for user in downloads.get(key, ()) if user != uid]
+        if scoped_grants:
+            policy[f"download_{key}"] = scoped_grants
+        else:
+            policy.pop(f"download_{key}", None)
     set_file_grants(policy, uid, document=False, export=False)
     for viewer in applications.values():
         viewer["uids"] = [allowed for allowed in viewer["uids"] if allowed != uid]
@@ -476,7 +477,7 @@ def withdraw(account):
 
 
 def configure_ordinary_folder(account, folder, *, allow_python=False, allow_node=None, allow_node_project=None,
-                              workspace=False, remove=False):
+                              allow_perl=None, workspace=False, remove=False):
     broker, group = broker_ids([account])
     published_file(POLICY_PATH, 0o640, gid=broker.pw_gid, read_group=group)
     contents, policy = stored_policy()
@@ -541,6 +542,18 @@ def configure_ordinary_folder(account, folder, *, allow_python=False, allow_node
             policy["download_node_uids"] = sorted(node_grants)
         else:
             policy.pop("download_node_uids", None)
+    perl_grants = set(downloads.get("perl_uids", ()))
+    update_perl = allow_perl is not None and allow_perl != (account.pw_uid in perl_grants)
+    if update_perl:
+        if allow_perl:
+            perl_runtime_bindings()
+            perl_grants.add(account.pw_uid)
+        else:
+            perl_grants.remove(account.pw_uid)
+        if perl_grants:
+            policy["download_perl_uids"] = sorted(perl_grants)
+        else:
+            policy.pop("download_perl_uids", None)
     projects = policy.get("download_node_project_folders", {})
     old_projects = projects.get(uid, [])
     paths = list(old_projects)
@@ -558,11 +571,12 @@ def configure_ordinary_folder(account, folder, *, allow_python=False, allow_node
         policy["download_node_project_folders"] = projects
     else:
         policy.pop("download_node_project_folders", None)
-    if before != folders.get(uid) or enable_python or update_node or paths != old_projects:
+    if before != folders.get(uid) or enable_python or update_node or update_perl or paths != old_projects:
         write_launch_policy(policy, broker, group, previous=contents)
     print(json.dumps({"status": "removed" if remove else "ready", "workspace" if workspace else "desktop_downloads": folder,
                       "download_python": enable_python or account.pw_uid in grants,
-                      "download_node": account.pw_uid in node_grants, "node_project": folder in paths}))
+                      "download_node": account.pw_uid in node_grants, "node_project": folder in paths,
+                      "download_perl": account.pw_uid in perl_grants}))
 
 
 def use_signed_catalog():
@@ -590,7 +604,7 @@ def use_signed_catalog():
                       "revision": signed["revision"], "sha256": digest}))
 
 
-def workspace_apparmor_profile(*, include_node=False):
+def workspace_apparmor_profile(*, include_node=False, include_perl=False):
     _, policy = stored_policy()
     _, volume, _, _, downloads = parse_policy(policy)
     workspaces = policy.get("download_workspace_folders", {})
@@ -617,7 +631,7 @@ def workspace_apparmor_profile(*, include_node=False):
                     or not path.is_dir() or path.stat().st_uid != account.pw_uid):
                 raise ValueError(f"Workspace ownership or path changed: {folder}")
             folders.append(folder)
-    print(render_workspace_interpreters(folders, include_node=include_node))
+    print(render_workspace_interpreters(folders, include_node=include_node, include_perl=include_perl))
 
 
 def download_files(account, *, document, export):
@@ -884,6 +898,7 @@ def main():
         "workspace-apparmor-profile", help="Render stock interpreter protection for enrolled workspaces",
     )
     workspace_apparmor.add_argument("--include-node", action="store_true", help="also restrict reads by Debian Node.js")
+    workspace_apparmor.add_argument("--include-perl", action="store_true", help="also restrict reads by Debian Perl")
     services = commands.add_parser("user-service-policy", help="Render per-account systemd user service execution policy")
     services.add_argument("user")
     services.add_argument("--allow-executable", action="append", default=[], help="allow an approved root-controlled ELF program")
@@ -923,6 +938,10 @@ def main():
                               help="allow automatic Node.js project snapshots from this workspace root")
     scope_action.add_argument("--deny-node-project", dest="allow_node_project", action="store_false",
                               help="withdraw Node.js project snapshot permission for this workspace")
+    scope_action.add_argument("--allow-perl", action="store_true", default=None,
+                              help="allow sandboxed base Perl for this enrolled account")
+    scope_action.add_argument("--deny-perl", dest="allow_perl", action="store_false",
+                              help="withdraw this account's sandboxed Perl permission")
     args = parser.parse_args()
     if args.command == "ssh-login-policy" and args.config is not None and args.check is None:
         parser.error("--config requires --check")
@@ -950,7 +969,7 @@ def main():
                 use_signed_catalog()
                 return 0
             if args.command == "workspace-apparmor-profile":
-                workspace_apparmor_profile(include_node=args.include_node)
+                workspace_apparmor_profile(include_node=args.include_node, include_perl=args.include_perl)
                 return 0
             account = enrolled_account(args.user)
             if args.command == "stage":
@@ -988,7 +1007,8 @@ def main():
                 configure_ordinary_folder(account, args.folder, allow_python=args.allow_python)
             else:
                 configure_ordinary_folder(account, args.folder, allow_python=args.allow_python, allow_node=args.allow_node,
-                                          allow_node_project=args.allow_node_project, workspace=True, remove=args.remove)
+                                          allow_node_project=args.allow_node_project, allow_perl=args.allow_perl,
+                                          workspace=True, remove=args.remove)
     except (argparse.ArgumentTypeError, KeyError, OSError, ValueError, RuntimeError, subprocess.SubprocessError) as error:
         parser.exit(1, f"all-os-openedr-enroll-intake: {error}\n")
     return 0

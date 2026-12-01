@@ -1200,6 +1200,13 @@ for header, expected in (
     (b"#!/usr/bin/python3 -m\n", None),
     (b"#!/usr/local/bin/python3\n", None),
     (b"#!/usr/bin/python3.12\n", None),
+    (b"#!/usr/bin/perl\n", ("perl", ())),
+    (b"#!/bin/perl -w\n", ("perl", ("-w",))),
+    (b"#!/usr/bin/env perl\n", ("perl", ())),
+    (b"#!/usr/bin/env -S perl -w\n", ("perl", ("-w",))),
+    (b"#!/usr/bin/env perl -w\n", None),
+    (b"#!/usr/bin/perl -I.\n", None),
+    (b"#!/usr/local/bin/perl\n", None),
     (b"#!/usr/bin/node\n", ("node", ())),
     (b"#!/usr/bin/env nodejs\n", ("node", ())),
     (b"#!/usr/bin/node --require\n", None),
@@ -1223,13 +1230,16 @@ download_policy = {"schema": 1, "catalog": "/etc/verdicts.json", "download_uids"
 assert parse_policy(download_policy) == (None, None, "/etc/verdicts.json", {}, {**empty_download, "uids": [1000]})
 assert parse_policy({**download_policy, "download_node_uids": [1000]})[-1]["node_uids"] == [1000]
 assert parse_policy({**policy, "applications": {"fixture": {**policy["applications"]["fixture"], "node": True}}})[3]["fixture"]["node"]
-for invalid in (True, [0], [1001], [1000, 1000]):
-    try:
-        parse_policy({**download_policy, "download_node_uids": invalid})
-    except ValueError:
-        pass
-    else:
-        raise AssertionError("Accepted an invalid Node.js grant")
+assert parse_policy({**download_policy, "download_perl_uids": [1000]})[-1]["perl_uids"] == [1000]
+assert parse_policy({**policy, "applications": {"fixture": {**policy["applications"]["fixture"], "perl": True}}})[3]["fixture"]["perl"]
+for key in ("download_node_uids", "download_perl_uids"):
+    for invalid in (True, [0], [1001], [1000, 1000]):
+        try:
+            parse_policy({**download_policy, key: invalid})
+        except ValueError:
+            pass
+        else:
+            raise AssertionError(f"Accepted an invalid {key} grant")
 library = "/usr/lib/x86_64-linux-gnu/libjq.so.1"
 assert parse_policy({**download_policy, "download_libraries": [library], "download_python": True})[-1] == {
     **empty_download, "uids": [1000], "libraries": [library], "python": True,
@@ -2955,6 +2965,10 @@ assert "/usr/lib/all-os-openedr/all-os-openedr-launch-broker flags=(enforce,atta
 node_profile = enrollment.render_workspace_interpreters(("/home/alex/Apps",), include_node=True)
 assert "/{usr/,}bin/{bash,dash,python3.13,node,nodejs} flags=(enforce)" in node_profile
 assert "  /{usr/,}bin/{sh,dash,python3,python3.13,node,nodejs} ix," in node_profile
+perl_profile = enrollment.render_workspace_interpreters(("/home/alex/Apps",), include_node=True, include_perl=True)
+assert "/{usr/,}bin/{bash,dash,python3.13,node,nodejs,perl,perl5.40.1,perl5.40-x86_64-linux-gnu}" in perl_profile
+assert '  deny "/home/alex/Apps/**" r,' in perl_profile
+assert not any("perl" in line and line.endswith(" ix,") for line in perl_profile.splitlines())
 for path in ('/home/alex/{scope}', '/home/alex/bad"name', '/home/alex/\nname', '/home/alex/*'):
     try:
         enrollment.render_workspace_interpreters((path,))

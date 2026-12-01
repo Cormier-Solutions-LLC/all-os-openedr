@@ -54,6 +54,9 @@ PYTHON_LIBRARIES = (
     str(DEBIAN_AMD64_LIBRARIES / "libexpat.so.1"),
     str(DEBIAN_AMD64_LIBRARIES / "libz.so.1"),
 )
+PERL_EXECUTABLE = Path("/usr/bin/perl")
+PERL_BASE = DEBIAN_AMD64_LIBRARIES / "perl-base"
+PERL_LIBCRYPT = str(DEBIAN_AMD64_LIBRARIES / "libcrypt.so.1")
 NODE_EXECUTABLE = Path("/usr/bin/node")
 NODE_LIBRARIES = tuple(str(DEBIAN_AMD64_LIBRARIES / name) for name in (
     "libnode.so.115", "libz.so.1", "libuv.so.1", "libbrotlidec.so.1", "libbrotlienc.so.1",
@@ -76,6 +79,8 @@ SCRIPT_PATHS = {
     b"/usr/bin/python3": "python3.13",
     b"/bin/python3.13": "python3.13",
     b"/usr/bin/python3.13": "python3.13",
+    b"/usr/bin/perl": "perl",
+    b"/bin/perl": "perl",
     b"/bin/node": "node",
     b"/usr/bin/node": "node",
     b"/bin/nodejs": "node",
@@ -83,12 +88,13 @@ SCRIPT_PATHS = {
 }
 SCRIPT_NAMES = {
     b"sh": "dash", b"dash": "dash", b"bash": "bash", b"python3": "python3.13", b"python3.13": "python3.13",
-    b"node": "node", b"nodejs": "node",
+    b"node": "node", b"nodejs": "node", b"perl": "perl",
 }
 SCRIPT_OPTIONS = {
     "dash": (b"-e", b"-u", b"-eu", b"-ue"),
     "bash": (b"-e", b"-u", b"-eu", b"-ue"),
     "python3.13": (b"-u",),
+    "perl": (b"-w",),
     "node": (),
 }
 
@@ -285,10 +291,35 @@ def node_runtime_bindings():
     return [*bindings, *runtime_library_bindings(NODE_LIBRARIES)]
 
 
+def perl_runtime_bindings():
+    if platform.machine() != "x86_64":
+        raise ValueError("The base Debian Perl runtime requires amd64")
+    for path in (PERL_EXECUTABLE, PERL_BASE):
+        if path.resolve(strict=True) != path:
+            raise ValueError("The Debian Perl runtime must use canonical paths")
+        trusted_file(path)
+    if not PERL_EXECUTABLE.is_file() or not os.access(PERL_EXECUTABLE, os.X_OK) or not PERL_BASE.is_dir():
+        raise ValueError("The Debian Perl runtime requires an interpreter and base modules")
+
+    def walk_error(error):
+        raise error
+
+    for folder, directories, files in os.walk(PERL_BASE, onerror=walk_error):
+        for name in (*directories, *files):
+            module = Path(folder) / name
+            metadata = module.lstat()
+            if (metadata.st_uid != 0 or metadata.st_mode & 0o022
+                    or not (stat.S_ISDIR(metadata.st_mode) or stat.S_ISREG(metadata.st_mode))):
+                raise ValueError(f"Expected a root-controlled Debian Perl base file: {module}")
+    return ["--ro-bind", str(PERL_EXECUTABLE), str(PERL_EXECUTABLE),
+            "--ro-bind", str(PERL_BASE), str(PERL_BASE), *runtime_library_bindings((PERL_LIBCRYPT,))]
+
+
 def sandbox(snapshot, arguments, timeout, script, on_created, *, streams=None, document=None, export=None, cancelled=None,
             libraries=(), display=None):
     bindings = []
     python = script is not None and script[0] == "python3.13"
+    perl = script is not None and script[0] == "perl"
     node = script is not None and script[0] == "node"
     if python:
         try:
@@ -302,6 +333,12 @@ def sandbox(snapshot, arguments, timeout, script, on_created, *, streams=None, d
         except (OSError, ValueError, RuntimeError):
             return LAUNCH_FAILED, "node_runtime_unavailable", None
         libraries = tuple(library for library in libraries if library not in NODE_LIBRARIES)
+    if perl:
+        try:
+            bindings = perl_runtime_bindings()
+        except (OSError, ValueError, RuntimeError):
+            return LAUNCH_FAILED, "perl_runtime_unavailable", None
+        libraries = tuple(library for library in libraries if library != PERL_LIBCRYPT)
     if libraries:
         try:
             bindings.extend(runtime_library_bindings(libraries))
@@ -348,6 +385,9 @@ def sandbox(snapshot, arguments, timeout, script, on_created, *, streams=None, d
                     entrypoint.append(script[1][1])
             else:
                 entrypoint.extend(("--", PROGRAM))
+        elif perl:
+            permissions = "0444"
+            entrypoint = [str(PERL_EXECUTABLE), "-f", *script[1], "--", PROGRAM]
         elif node:
             permissions = "0444"
             entrypoint = [str(NODE_EXECUTABLE), "--jitless", "--no-expose-wasm", "--no-addons",
@@ -561,6 +601,9 @@ def contain_snapshot(snapshot, options, event, report, *, delegated, streams=Non
         if script[0] == "node" and not getattr(options, "allow_node", False):
             report(event, "blocked", "interpreter_not_allowed")
             return LAUNCH_FAILED
+        if script[0] == "perl" and not getattr(options, "allow_perl", False):
+            report(event, "blocked", "interpreter_not_allowed")
+            return LAUNCH_FAILED
     creation = {}
 
     def on_created(identity):
@@ -736,6 +779,7 @@ def main():
     parser.add_argument("--timeout", type=int, metavar="SECONDS", default=30)
     parser.add_argument("--allow-python", action="store_true", help="allow contained Debian Python 3.13 scripts")
     parser.add_argument("--allow-node", action="store_true", help="allow contained Debian Node.js scripts")
+    parser.add_argument("--allow-perl", action="store_true", help="allow contained Debian base Perl scripts")
     parser.add_argument("program", type=Path)
     parser.add_argument("arguments", nargs=argparse.REMAINDER)
     options = parser.parse_args()
