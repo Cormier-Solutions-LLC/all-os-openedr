@@ -291,7 +291,7 @@ def parse_policy(value):
     download_settings = {"download_uids", "download_libraries", "download_python", "download_python_uids", "download_node_uids",
                          "download_node_project_folders", "download_perl_uids",
                          "download_intakes", "download_pending_uids", "download_withdrawing_uid", "download_native",
-                         "download_graphical", "download_graphical_folders", "download_workspace_folders",
+                         "download_graphical", "download_x11_uids", "download_graphical_folders", "download_workspace_folders",
                          *(f"download_{key}_uids" for key in DOWNLOAD_FILE_OPTIONS)}
     if (not isinstance(value, dict) or not base <= value.keys() <= base | staged | download_settings | {"catalog_target"}
             or type(value["schema"]) is not int or value["schema"] != 1):
@@ -340,6 +340,12 @@ def parse_policy(value):
         if type(value["download_graphical"]) is not bool:
             raise ValueError("Invalid download graphical permission")
         download_app["graphical"] = value["download_graphical"]
+    if "download_x11_uids" in value:
+        x11_uids = value["download_x11_uids"]
+        if (not download_app.get("graphical") or not valid_uids(x11_uids)
+                or len(set(x11_uids)) != len(x11_uids) or not set(x11_uids) <= set(download_uids)):
+            raise ValueError("Default X11 launches require enrolled UIDs and graphical download permission")
+        download_app["x11_uids"] = x11_uids
     intakes = value.get("download_intakes", {})
     if not isinstance(intakes, dict) or len(intakes) > 256:
         raise ValueError("Invalid download intake mapping")
@@ -1408,7 +1414,8 @@ def service(connection, *, intake_only=False):
         catalog=catalog, arguments=request.get("arguments", app["arguments"]),
         timeout=app.get("viewer_session_seconds", LAUNCH_TIMEOUT) if graphical_viewer else LAUNCH_TIMEOUT,
         catalog_target=download_app.get("catalog_target"),
-        x11=request.get("x11", False) or ("graphical" in requested and app.get("x11", False)),
+        x11=("graphical" in requested and (request.get("x11", False) or app.get("x11", False)
+                                         or uid in app.get("x11_uids", ()))),
         script_operand=script_operand, script_input=script_input,
         allow_python=app.get("python", False) or uid in app.get("python_uids", ()),
         allow_node=app.get("node", False) or uid in app.get("node_uids", ()),
