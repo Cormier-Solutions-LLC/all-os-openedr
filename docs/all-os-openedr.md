@@ -1217,7 +1217,7 @@ Run `sh packaging/macos/install.sh` for the installer stub. The native plan cove
 
 ## GitHub delivery
 
-The project moves work from Backlog to Open, In Process, Pending Merge, Merged, and Released. Move an issue to Released when the published version contains it and the target's delivery checks pass. Daily upstream reconciliation imports clean changes from the corresponding upstream branch. A conflict, rewritten upstream history, or changes to licensing or workflow files requires maintainer review.
+The project moves work from Backlog to Open, In Process, Pending Merge, Merged, and Released. Move an issue to Released when the published version contains it and the target's delivery checks pass. Daily upstream reconciliation imports clean changes from the corresponding upstream branch. Each import records the upstream commit as the merge's second parent. A conflict, a history rewrite that drops the previously imported commit, or changes to licensing or workflow files requires maintainer review.
 
 Nightly filenames and tags use `<version>-nightly.<UTC date>.r.<workflow run number>.g<commit>`. The run number orders builds from the same day, including when the commit hashes sort in reverse order. Rerunning the workflow keeps its original date, run number, and tag. Publication validates an existing tag against the build commit and verifies the published checksums before leaving the assets in place.
 
