@@ -327,6 +327,7 @@ def sandbox(snapshot, arguments, timeout, script, on_created, *, streams=None, d
         program = PROGRAM
         working_directory = "/tmp"
         project_files = None
+        node_console = node and script[1] == ("console",)
         entrypoint = [program]
         source_stdin = script is not None and script[1][:1] == ("stdin",)
         if python:
@@ -351,7 +352,10 @@ def sandbox(snapshot, arguments, timeout, script, on_created, *, streams=None, d
             permissions = "0444"
             entrypoint = [str(NODE_EXECUTABLE), "--jitless", "--no-expose-wasm", "--no-addons",
                           "--no-global-search-paths"]
-            if script[1][:1] == ("project",):
+            if node_console:
+                shell_setup = ["--setenv", "TERM", "xterm", "--setenv", "NODE_REPL_HISTORY", ""]
+                entrypoint.append("--interactive")
+            elif script[1][:1] == ("project",):
                 _, entry, project_files = script[1]
                 working_directory = NODE_PROJECT
                 entrypoint.extend(("--", f"{NODE_PROJECT}/{entry}"))
@@ -418,6 +422,9 @@ def sandbox(snapshot, arguments, timeout, script, on_created, *, streams=None, d
                 fcntl.fcntl(member_fd, fcntl.F_ADD_SEALS, IMMUTABLE_SEALS)
                 descriptors += (member_fd,)
                 program_binding.extend(("--perms", "0444", "--ro-bind-data", str(member_fd), f"{NODE_PROJECT}/{path}"))
+        elif node_console:
+            descriptors = (status_fd, filter_fd)
+            program_binding = []
         elif source_stdin:
             outputs = streams[1:] if streams is not None else (subprocess.DEVNULL,)
             streams = (fd, *outputs)
@@ -567,9 +574,12 @@ def contain_snapshot(snapshot, options, event, report, *, delegated, streams=Non
         if announce_ready is not None:
             announce_ready()
 
-    exit_code, outcome, pid = sandbox(snapshot, options.arguments, options.timeout, script, on_created,
-                                      streams=streams, document=document, export=export, cancelled=cancelled,
-                                      libraries=libraries, display=display)
+    with ExitStack() as resources:
+        if hasattr(options, "console_streams"):
+            streams = resources.enter_context(options.console_streams())
+        exit_code, outcome, pid = sandbox(snapshot, options.arguments, options.timeout, script, on_created,
+                                          streams=streams, document=document, export=export, cancelled=cancelled,
+                                          libraries=libraries, display=display)
     details = {**creation, "openedr_containment_exit_code": exit_code}
     if pid is not None:
         details["openedr_containment_pid"] = pid
