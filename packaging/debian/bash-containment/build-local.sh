@@ -8,6 +8,7 @@ case ${1-} in
     --source-policy-version) printf '%s\n' 1; exit ;;
     --startup-policy-version) printf '%s\n' 1; exit ;;
     --python-operand-version) printf '%s\n' 2; exit ;;
+    --node-operand-version) printf '%s\n' 1; exit ;;
     --python-command-version) printf '%s\n' 1; exit ;;
     --python-stdin-version) printf '%s\n' 1; exit ;;
     --python-console-version) printf '%s\n' 1; exit ;;

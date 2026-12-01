@@ -10,12 +10,13 @@
 +#include <sys/wait.h>
 
  #if !defined (errno)
-@@ -5948,4 +5953,583 @@
+@@ -5948,4 +5953,641 @@
  /* Call execve (), handling interpreting shell scripts, and handling
     exec failures. */
 +static char *const openedr_environment[] = {"PATH=/usr/bin:/bin", "LANG=C.UTF-8", (char *) 0};
 +static const char openedr_client[] = "/usr/bin/all-os-openedr-run";
 +static const char openedr_python[] = "/usr/bin/python3.13";
++static const char openedr_node[] = "/usr/bin/node";
 +static const char openedr_bash[] = "/usr/bin/bash";
 +static const char openedr_dash[] = "/usr/bin/dash";
 +enum { OPENEDR_CONTAINED = 0, OPENEDR_NATIVE = 3, OPENEDR_UNENROLLED = 7 };
@@ -442,6 +443,57 @@
 +}
 +
 +static int
++openedr_node_operand (int interpreter, char **args)
++{
++  char identity[66] = {0};
++  int index, selected, duplicate, route;
++  const char *source;
++
++  index = args[1] && STREQ (args[1], "--") ? 2 : 1;
++  source = args[index];
++  if (source == 0 || STREQ (source, "-") ||
++      (index == 1 && (source[0] == '-' || STREQ (source, "inspect"))))
++    {
++      route = openedr_selection ("", -1, "--match-shell-command", identity);
++      if (route == OPENEDR_UNENROLLED)
++        return 0;
++      if (route == OPENEDR_CONTAINED && source && args[2] == 0 &&
++          (STREQ (source, "-v") || STREQ (source, "--version") ||
++           STREQ (source, "-h") || STREQ (source, "--help")))
++        execveat (interpreter, "", args, openedr_environment, AT_EMPTY_PATH);
++      fprintf (stderr, "%s\n", _("OpenEDR: Node.js requires a managed script file without runtime options"));
++      return EX_NOEXEC;
++    }
++
++  selected = open (source, O_PATH | O_CLOEXEC);
++  if (selected < 0)
++    {
++      if (openedr_selection (source, -1, "--match-node-operand", identity) == OPENEDR_UNENROLLED)
++        return 0;
++      fprintf (stderr, "%s\n", _("OpenEDR could not open the selected Node.js script"));
++      return EX_NOEXEC;
++    }
++  if (selected < 3)
++    {
++      duplicate = fcntl (selected, F_DUPFD_CLOEXEC, 3);
++      close (selected);
++      selected = duplicate;
++    }
++  if (selected < 0)
++    return EX_NOEXEC;
++  route = openedr_selection (source, selected, "--match-node-operand", identity);
++  close (selected);
++  if (route == OPENEDR_UNENROLLED)
++    return 0;
++  if (route != OPENEDR_CONTAINED)
++    {
++      fprintf (stderr, "%s\n", _("OpenEDR refused the Node.js script outside the managed launch scope"));
++      return EX_NOEXEC;
++    }
++  return openedr_client_launch ("--run-node-operand", source, identity, args + index + 1);
++}
++
++static int
 +openedr_same_executable (const struct stat *selected, const char *path)
 +{
 +  struct stat installed;
@@ -474,6 +526,12 @@
 +        {
 +          close (selected);
 +          return openedr_python_operand (command, args, env);
++        }
++      if (!privileged_mode && !restricted && openedr_same_executable (&metadata, openedr_node))
++        {
++          route = openedr_node_operand (selected, args);
++          close (selected);
++          return route;
 +        }
 +      bash = openedr_same_executable (&metadata, openedr_bash);
 +      if (bash || openedr_same_executable (&metadata, openedr_dash))
@@ -594,7 +652,7 @@
 +
  int
  shell_execve (command, args, env)
-@@ -5956,4 +6531,14 @@
+@@ -5956,4 +6589,14 @@
    char sample[HASH_BANG_BUFSIZ];
    int sample_len;
 +
@@ -609,7 +667,7 @@
 +    return i;
 
    SETOSTYPE (0);		/* Some systems use for USG/POSIX semantics */
-@@ -5962,4 +6556,11 @@
+@@ -5962,4 +6614,11 @@
    CHECK_TERMSIG;
    SETOSTYPE (1);
 +
