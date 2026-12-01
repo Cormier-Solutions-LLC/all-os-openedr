@@ -1,0 +1,7 @@
+[Desktop Entry]
+Type=Application
+Name=Open as X11 in All OS OpenEDR Containment
+Exec=/usr/lib/all-os-openedr/all-os-openedr-desktop-download --graphical-x11 --ordinary-download %f
+Terminal=false
+NoDisplay=true
+MimeType=application/x-executable;application/x-pie-executable;

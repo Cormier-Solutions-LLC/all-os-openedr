@@ -8,7 +8,9 @@ if [ "${1-}" = --graphical ] && [ "${2-}" = --ordinary-script ]; then
     exec /usr/bin/python3 -IB -X utf8 -c 'import sys; sys.path.insert(0, "/usr/lib/all-os-openedr"); from all_os_openedr.desktop_script import main; raise SystemExit(main(sys.argv[-1], sys.argv[1] if len(sys.argv) == 3 else None))' "$@"
 fi
 
-if [ "${1-}" = --graphical ]; then
+if [ "${1-}" = --graphical ] || [ "${1-}" = --graphical-x11 ]; then
+    x11=
+    if [ "$1" = --graphical-x11 ]; then x11=--x11; fi
     shift
     source=
     identity=
@@ -22,7 +24,7 @@ if [ "${1-}" = --graphical ]; then
     if [ "$#" -ne 1 ]; then
         result='Select one file to open in All OS OpenEDR containment.'
         status=2
-    elif result=$(/usr/bin/all-os-openedr-run --graphical ${source:+"$source"} ${identity:+--terminal-selection="$identity"} --download "$1" 2>&1); then
+    elif result=$(/usr/bin/all-os-openedr-run --graphical ${x11:+"$x11"} ${source:+"$source"} ${identity:+--terminal-selection="$identity"} --download "$1" 2>&1); then
         exit 0
     else
         status=$?
