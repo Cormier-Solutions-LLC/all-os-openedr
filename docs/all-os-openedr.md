@@ -543,6 +543,8 @@ For a software-rendered X11 executable in a local Wayland session, install Debia
 
 For normal file manager opens in an enrolled Wayland session, choose **Open Graphically in All OS OpenEDR Containment** as the default application for the supported ELF types. Set the defaults from the enrolled user's desktop session after setting up the managed `noexec` Downloads mount and the graphical launch policy. Use the default for downloads that use the configured graphical runtime. Install `zenity` to show policy denials and backend errors in the desktop session.
 
+For an X11 executable in an enrolled ordinary Downloads folder or workspace, select **Open as X11 in All OS OpenEDR Containment** from the file manager's application chooser. For a file in the protected intake, select the action with the same name from the Nautilus context menu provided by `python3-nautilus`. The intake action can select an executable when IMA prevents Nautilus from inspecting its contents.
+
 ```sh
 gio mime application/x-executable all-os-openedr-contain-graphical-download.desktop
 gio mime application/x-pie-executable all-os-openedr-contain-graphical-download.desktop

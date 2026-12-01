@@ -67,14 +67,20 @@ class OpenEDRIntakeMenu(GObject.GObject, Nautilus.MenuProvider):
         self.refresh_directory()
         if self.directory is None or self.directory not in path.parents or ".." in path.parts:
             return []
-        action = Nautilus.MenuItem(
-            name="AllOSOpenEDR::open_intake", label="Open in All OS OpenEDR Containment",
-            tip="Open this file in the protected application launcher",
-        )
-        action.connect("activate", self.open_intake, str(path))
-        return [action]
+        actions = []
+        for name, label, mode in (
+            ("open_intake", "Open in All OS OpenEDR Containment", "--graphical"),
+            ("open_x11_intake", "Open as X11 in All OS OpenEDR Containment", "--graphical-x11"),
+        ):
+            action = Nautilus.MenuItem(
+                name=f"AllOSOpenEDR::{name}", label=label,
+                tip="Open this file in the protected application launcher",
+            )
+            action.connect("activate", self.open_intake, str(path), mode)
+            actions.append(action)
+        return actions
 
-    def open_intake(self, _action, filename):
+    def open_intake(self, _action, filename, mode):
         Gio.Subprocess.new([
-            "/usr/lib/all-os-openedr/all-os-openedr-desktop-download", "--graphical", "--intake-only", filename,
+            "/usr/lib/all-os-openedr/all-os-openedr-desktop-download", mode, "--intake-only", filename,
         ], Gio.SubprocessFlags.NONE)

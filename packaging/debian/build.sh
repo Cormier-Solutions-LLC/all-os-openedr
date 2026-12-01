@@ -65,7 +65,8 @@ install -m 0755 "$root/packaging/debian/all-os-openedr-audit-rules" \
     "$root/packaging/debian/all-os-openedr-samba-policy" "$stage/usr/bin/"
 install -m 0750 "$root/integrations/wazuh/all-os-openedr-response" "$stage/usr/share/all-os-openedr/wazuh/"
 install -m 0644 "$root/packaging/debian/all-os-openedr-contain-download.desktop" \
-    "$root/packaging/debian/all-os-openedr-contain-graphical-download.desktop" "$stage/usr/share/applications/"
+    "$root/packaging/debian/all-os-openedr-contain-graphical-download.desktop" \
+    "$root/packaging/debian/all-os-openedr-contain-x11-download.desktop" "$stage/usr/share/applications/"
 install -m 0644 "$root/packaging/debian/all-os-openedr-nautilus.py" "$stage/usr/share/nautilus-python/extensions/"
 install -m 0755 "$root/packaging/debian/all-os-openedr-ima-audit" \
     "$root/packaging/debian/all-os-openedr-containment-audit" \
