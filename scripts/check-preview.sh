@@ -60,8 +60,65 @@ from all_os_openedr.removable_copies import PATH_BYTES, TransferLog, TransferTra
 from all_os_openedr.removable_storage import Mount, RemovableStorage
 from all_os_openedr.response import apply, apply_process_response, decode_token, move_without_replacing
 from all_os_openedr.sandbox_audit import ActivityBudget, parse_event as parse_sandbox_activity
+from all_os_openedr.removal_guard import changed_since_boot, removal_blockers, workspace_profile_loaded
 from all_os_openedr.samba_policy import account_name, export_directory, render_share, share_name
 from all_os_openedr.tcp_observations import TCPTrace
+
+with TemporaryDirectory() as work:
+    root = Path(work)
+    assert not list(removal_blockers(root))
+    policy = root / "etc/all-os-openedr-launch.json"
+    policy.parent.mkdir()
+    policy.write_text('{"download_intakes": {"1000": "intake-1000"}}', encoding="utf-8")
+    assert "withdraw for each managed account" in list(removal_blockers(root))[0]
+    policy.write_text('{"download_intakes": {}, "download_withdrawing_uid": 1000}', encoding="utf-8")
+    assert "withdraw for each managed account" in list(removal_blockers(root))[0]
+    policy.write_text('{"download_intakes": {}}', encoding="utf-8")
+    assert not list(removal_blockers(root))
+    marker = root / "run/all-os-openedr-native-withdrawal-reboot"
+    marker.parent.mkdir()
+    marker.touch()
+    assert "Reboot" in list(removal_blockers(root))[0]
+    profile = root / "etc/apparmor.d/all-os-openedr-workspace"
+    profile.parent.mkdir()
+    profile.touch()
+    assert "AppArmor" in list(removal_blockers(root))[-1]
+    marker.unlink()
+    profile.unlink()
+    assert not list(removal_blockers(root))
+    policy.unlink()
+    boot = root / "etc/ima/ima-policy"
+    boot.parent.mkdir()
+    boot.write_bytes(
+        b"dont_appraise func=FILE_CHECK mask=^MAY_READ fsuuid=dead-beef uid=995\n"
+        b"appraise func=BPRM_CHECK uid=1000 fowner>0 appraise_type=imasig\n"
+    )
+    assert "remaining managed native IMA rules" in list(removal_blockers(root))[0]
+    boot.unlink()
+    assert not list(removal_blockers(root))
+    boot.touch()
+    stats = root / "stat"
+    with patch("all_os_openedr.removal_guard.BOOT_STAT", stats):
+        stats.write_text(f"btime {int(boot.stat().st_mtime) - 10}\n", encoding="ascii")
+        assert changed_since_boot(boot)
+        stats.write_text(f"btime {int(boot.stat().st_mtime) + 10}\n", encoding="ascii")
+        assert not changed_since_boot(boot)
+    enabled = root / "enabled"
+    loaded = root / "profiles"
+    with patch("all_os_openedr.removal_guard.LOADED_PROFILES", loaded), \
+            patch("all_os_openedr.removal_guard.APPARMOR_ENABLED", enabled):
+        enabled.write_bytes(b"Y\n")
+        assert not workspace_profile_loaded(False)
+        try:
+            workspace_profile_loaded(True)
+        except ValueError as error:
+            assert "securityfs" in str(error)
+        else:
+            raise AssertionError("An enrolled host requires an available AppArmor profile list")
+        enabled.write_bytes(b"N\n")
+        assert not workspace_profile_loaded(True)
+        loaded.write_text("all-os-openedr-workspace-stock (enforce)\n", encoding="ascii")
+        assert workspace_profile_loaded(True)
 
 for content, expected in (
     (b"use strict;\n", ("perl", ())),
