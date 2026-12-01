@@ -3,7 +3,7 @@
 set -eu
 
 if [ "$#" -ne 3 ] || [ "$(id -u)" -ne 0 ]; then
-    echo "Usage: sudo sh $0 TEST_USER LOCAL_DIRECTORY MOUNTED_SMB_DIRECTORY" >&2
+    echo "Usage: sudo sh $0 TEST_USER LOCAL_DIRECTORY MOUNTED_SHARE_DIRECTORY" >&2
     exit 2
 fi
 . /etc/os-release
@@ -23,7 +23,12 @@ case "$(findmnt -n -T "$local_dir" -o FSTYPE)" in
 esac
 case "$(findmnt -n -T "$share_dir" -o FSTYPE)" in
     cifs|smb3) ;;
-    *) echo "MOUNTED_SMB_DIRECTORY must be on an SMB mount" >&2; exit 2 ;;
+    nfs|nfs4)
+        case ",$(findmnt -n -T "$share_dir" -o OPTIONS)," in
+            *,vers=4.2,*) ;;
+            *) echo "Use an NFS mount negotiated with NFSv4.2" >&2; exit 2 ;;
+        esac ;;
+    *) echo "MOUNTED_SHARE_DIRECTORY must be on an SMB or NFSv4.2 mount" >&2; exit 2 ;;
 esac
 require_offline() {
     for unit in wazuh-agent.service wazuh-manager.service; do
