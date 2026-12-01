@@ -1,0 +1,22 @@
+abi <abi/3.0>,
+#include <tunables/global>
+
+profile all-os-openedr-removable-copies-sensor flags=(enforce,attach_disconnected) {
+  #include <abstractions/all-os-openedr-bpftrace>
+  signal (send, receive) peer=all-os-openedr-removable-copies-sensor,
+  /usr/share/all-os-openedr/storage/removable-copies.bt r,
+  @{PROC}/@{pid}/mountinfo r,
+  /mnt r,
+  /usr/lib/python3/dist-packages/pyudev/** r,
+  /run/udev/data/b* r,
+  /sys/dev/block/** r,
+  /sys/devices/**/uevent r,
+  /sys/devices/**/removable r,
+  /sys/{block,bus,class,devices}/**/ r,
+  /{media,mnt,srv}/{,**/} r,
+  # Operators with other mount locations can grant directory reads for their paths.
+  include if exists <local/all-os-openedr-removable-copies-sensor>
+  /var/log/all-os-openedr-removable-copies/ r,
+  /var/log/all-os-openedr-removable-copies/events.lock rwk,
+  /var/log/all-os-openedr-removable-copies/events.jsonl{,.[1-3]} rw,
+}

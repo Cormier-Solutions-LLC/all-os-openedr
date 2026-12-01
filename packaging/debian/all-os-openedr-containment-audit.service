@@ -1,5 +1,6 @@
 [Unit]
 Description=All OS OpenEDR contained syscall evidence
+After=apparmor.service
 
 [Service]
 Type=simple
@@ -8,6 +9,7 @@ LogsDirectory=all-os-openedr-containment-audit
 LogsDirectoryMode=0750
 UMask=0077
 NoNewPrivileges=yes
+AppArmorProfile=all-os-openedr-containment-audit-sensor
 CapabilityBoundingSet=CAP_BPF CAP_PERFMON
 LimitMEMLOCK=infinity
 ProtectSystem=strict

@@ -1,0 +1,12 @@
+abi <abi/3.0>,
+#include <tunables/global>
+
+profile all-os-openedr-containment-audit-sensor flags=(enforce,attach_disconnected) {
+  #include <abstractions/all-os-openedr-bpftrace>
+  signal (send, receive) peer=all-os-openedr-containment-audit-sensor,
+  /usr/share/all-os-openedr/containment/decisions.bt r,
+  /usr/lib/all-os-openedr/all-os-openedr-containment-audit rix,
+
+  /var/log/all-os-openedr-containment-audit/ r,
+  /var/log/all-os-openedr-containment-audit/events.jsonl rw,
+}

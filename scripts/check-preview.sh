@@ -2896,8 +2896,12 @@ cmp packaging/debian/all-os-openedr-launch@.service \
 grep -Fxq 'RuntimeMaxSec=180s' "$work/package/usr/lib/systemd/system/all-os-openedr-launch@.service"
 test -x "$work/package/usr/lib/all-os-openedr/all-os-openedr-ima-audit"
 test -x "$work/package/usr/bin/all-os-openedr-apparmor-policy"
-cmp packaging/debian/all-os-openedr-tcp-sensor "$work/package/etc/apparmor.d/all-os-openedr-tcp-sensor"
-grep -Fx 'AppArmorProfile=-all-os-openedr-tcp-sensor' "$work/package/usr/lib/systemd/system/all-os-openedr-tcp.service"
+cmp packaging/debian/all-os-openedr-bpftrace "$work/package/etc/apparmor.d/abstractions/all-os-openedr-bpftrace"
+for sensor in tcp dns containment-audit removable-copies; do
+    profile="all-os-openedr-$sensor-sensor"
+    cmp "packaging/debian/$profile" "$work/package/etc/apparmor.d/$profile"
+    grep -Fx "AppArmorProfile=$profile" "$work/package/usr/lib/systemd/system/all-os-openedr-$sensor.service"
+done
 test -x "$work/package/usr/bin/all-os-openedr-samba-policy"
 test -x "$work/package/usr/bin/all-os-openedr-response"
 test -x "$work/package/usr/bin/all-os-openedr-executable-policy"
