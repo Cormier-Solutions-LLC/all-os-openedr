@@ -411,7 +411,7 @@ def parse_policy(value):
     if not isinstance(applications, dict):
         raise ValueError("Invalid launch policy applications")
     required = {"program", "uids", "arguments"}
-    boolean_options = (*IO_OPTIONS, "python", "node", "perl", "contain_only", "desktop_default")
+    boolean_options = (*IO_OPTIONS, "python", "node", "perl", "contain_only", "desktop_default", "x11")
     desktop_defaults = set()
     for name, app in applications.items():
         if (not APPLICATION.fullmatch(name) or not isinstance(app, dict)
@@ -428,6 +428,8 @@ def parse_policy(value):
             raise ValueError("Application paths must be relative to the execution volume")
         if not valid_uids(uids):
             raise ValueError("Invalid application caller UIDs")
+        if app.get("x11") and not app.get("graphical"):
+            raise ValueError("An X11 application needs graphical permission")
         if "intake_document" in app and (app["intake_document"] not in INTAKE_DOCUMENT_FORMATS.values() or not app.get("document")
                                          or not app.get("contain_only") or any(str(uid) not in intakes for uid in uids)):
             raise ValueError("An intake viewer needs containment, a supported document format, and enrolled callers")
@@ -725,7 +727,8 @@ def desktop_document_selection(path, policy):
                     raise ValueError("Invalid desktop document selection")
                 identity = file_identity(metadata)
             mode = "--graphical" if viewer.get("graphical") else "--interactive"
-            token = hashlib.sha256(f"{name}\n{mode}\n{identity}".encode("ascii")).hexdigest()
+            backend = "\nx11" if viewer.get("x11") else ""
+            token = hashlib.sha256(f"{name}\n{mode}\n{identity}{backend}".encode("ascii")).hexdigest()
             return name, mode, identity, token
     return None
 
@@ -1405,7 +1408,7 @@ def service(connection, *, intake_only=False):
         catalog=catalog, arguments=request.get("arguments", app["arguments"]),
         timeout=app.get("viewer_session_seconds", LAUNCH_TIMEOUT) if graphical_viewer else LAUNCH_TIMEOUT,
         catalog_target=download_app.get("catalog_target"),
-        x11=request.get("x11", False),
+        x11=request.get("x11", False) or ("graphical" in requested and app.get("x11", False)),
         script_operand=script_operand, script_input=script_input,
         allow_python=app.get("python", False) or uid in app.get("python_uids", ()),
         allow_node=app.get("node", False) or uid in app.get("node_uids", ()),
