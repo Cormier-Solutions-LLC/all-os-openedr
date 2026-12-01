@@ -64,6 +64,7 @@ from all_os_openedr.protocol_observations import CLOSED_SOCKET, HEADER_BYTES, SY
 from all_os_openedr.removable_copies import PATH_BYTES, TransferLog, TransferTrace, Volume
 from all_os_openedr.removable_storage import Mount, RemovableStorage
 from all_os_openedr.response import apply, apply_process_response, decode_token, move_without_replacing
+from all_os_openedr import sandbox_audit
 from all_os_openedr.sandbox_audit import ActivityBudget, parse_event as parse_sandbox_activity
 from all_os_openedr.removal_guard import changed_since_boot, removal_blockers, workspace_profile_loaded
 from all_os_openedr.samba_policy import account_name, export_directory, render_share, share_name
@@ -1236,6 +1237,26 @@ opened = parse_sandbox_activity(b"17 302 1067000 257 3\n", "endpoint", boot, 999
 assert opened["openedr_containment_activity_class"] == "file"
 assert opened["openedr_containment_activity_result"] == "succeeded"
 assert "openedr_containment_activity_errno" not in opened
+with TemporaryDirectory() as directory:
+    path = Path(directory) / "events.jsonl"
+
+    def append_activity_record(event, *, log):
+        with log.open("a", encoding="utf-8") as output:
+            output.write(json.dumps(event, separators=(",", ":")) + "\n")
+
+    records = [{**opened, "openedr_pid": 310 + index} for index in range(10)]
+    limit = 2 * (len(json.dumps(records[0], separators=(",", ":"))) + 1)
+    with patch.object(sandbox_audit, "LOG", path), patch.object(sandbox_audit, "LOG_MAX_BYTES", limit), \
+            patch.object(sandbox_audit, "append", side_effect=append_activity_record):
+        for record in records:
+            sandbox_audit.write_activity(record)
+    for backup in range(4):
+        log = path if not backup else path.with_name(f"{path.name}.{backup}")
+        end = 10 - 2 * backup
+        assert log.stat().st_size == limit
+        assert [json.loads(line) for line in log.read_text().splitlines()] == records[end - 2:end]
+    assert not path.with_name(f"{path.name}.4").exists()
+
 assert parse_sandbox_activity(b"17 302 1067000 59 3\n", "endpoint", boot, 999) is None
 cap = parse_sandbox_activity(b"17 302 1068000 limit 0\n", "endpoint", boot, 999)
 clock = [2000000]

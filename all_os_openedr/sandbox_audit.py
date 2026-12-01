@@ -1,17 +1,18 @@
 """Translate scoped kernel syscall exit events into containment evidence."""
 
 import hashlib
+import json
 import os
 import platform
 import pwd
 import re
 import socket
-import stat
 import subprocess
 import time
 from datetime import datetime, timezone
 from pathlib import Path
 
+from .evidence_log import exclusive_log, rotate_evidence
 from .ima_audit import append
 
 
@@ -25,6 +26,8 @@ RECORD = re.compile(
 OPERATIONS = {b"2": "open", b"41": "socket", b"85": "creat", b"257": "openat", b"437": "openat2"}
 MAX_RECORDS = 128
 MAX_SESSIONS = 4096
+LOG_MAX_BYTES = 16 * 1024 * 1024
+LOG_BACKUPS = 3
 MAX_DELIVERY_NS = 90 * 10**9
 # Keep the budget longer than the 45-second broker lifetime plus delivery allowance.
 SESSION_EXPIRY_NS = 150 * 10**9
@@ -117,27 +120,31 @@ class ActivityBudget:
         return record
 
 
+def write_activity(event):
+    size = len(json.dumps(event, separators=(",", ":"))) + 1
+    rotate_evidence(LOG, size, LOG_MAX_BYTES, LOG_BACKUPS)
+    append(event, log=LOG)
+
+
 def main():
     if os.geteuid() != 0 or platform.machine() != "x86_64":
         raise ValueError("Containment activity collection requires root on Linux amd64")
     uid = pwd.getpwnam("openedr-broker").pw_uid
     if uid == 0:
         raise ValueError("Containment activity requires an unprivileged broker account")
-    metadata = LOG.parent.stat(follow_symlinks=False)
-    if not stat.S_ISDIR(metadata.st_mode) or metadata.st_uid != 0 or metadata.st_mode & 0o022:
-        raise ValueError("Containment activity requires a root-owned log directory")
+    os.umask(0o077)
     host = socket.gethostname()
     boot_id = Path("/proc/sys/kernel/random/boot_id").read_text().strip()
     command = ["/usr/bin/bpftrace", "-q", "-B", "line", SCRIPT, str(uid)]
     budget = ActivityBudget()
-    with subprocess.Popen(command, stdout=subprocess.PIPE) as tracer:
+    with exclusive_log(LOG), subprocess.Popen(command, stdout=subprocess.PIPE) as tracer:
         try:
             for line in tracer.stdout:
                 record = parse_event(line, host, boot_id, uid)
                 if record is not None:
                     admitted = budget.admit(record)
                     if admitted is not None:
-                        append(admitted, log=LOG)
+                        write_activity(admitted)
         finally:
             if tracer.poll() is None:
                 tracer.terminate()
