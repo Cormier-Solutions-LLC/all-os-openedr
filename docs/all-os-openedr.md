@@ -386,7 +386,7 @@ Use the same bearer token with `GET /v1/containment/<launch-id>/processes`. The 
 
 #### Inspect file and socket results from a contained application
 
-On Debian 13 amd64 with kernel Audit, BTF, and syscall tracepoints, install `bpftrace` and enable `all-os-openedr-containment-audit.service` before starting new application requests. Use `systemctl edit all-os-openedr-launch@.service` and add the following broker opt-in.
+On Debian 13 amd64 with kernel Audit, BTF, and syscall tracepoints, install `bpftrace` and enable `all-os-openedr-containment-audit.service` before starting new application requests. Use `systemctl edit all-os-openedr-launch@.service` for ordinary launches and `systemctl edit all-os-openedr-intake@.service` for protected intake files and viewers. Add the following opt-in to the broker units you use.
 
 ```ini
 [Service]

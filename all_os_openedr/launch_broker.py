@@ -1442,6 +1442,12 @@ def service(connection, *, intake_only=False):
         options.contain_only = app.get("contain_only", False)
         options.program = Path(filesystem) / app["program"]
         options.require_trusted = intake_viewer
+    # Intake snapshots change filesystem credentials. Establish the session
+    # while the broker can still write its own kernel loginuid.
+    if os.environ.get("OPENEDR_CONTAINMENT_AUDIT") == "1":
+        session_id = start_audit_session(os.getuid())
+        if session_id is not None:
+            event["openedr_containment_audit_session"] = session_id
     exported = None
     with ExitStack() as stack:
         launch_io = {"libraries": app.get("libraries", ())}
@@ -1463,10 +1469,6 @@ def service(connection, *, intake_only=False):
                 return
             if operand_field == "node_operand" and Path(intake_path).suffix == ".mjs":
                 options.script_input = ("esm-file",)
-        if os.environ.get("OPENEDR_CONTAINMENT_AUDIT") == "1":
-            session_id = start_audit_session(os.getuid())
-            if session_id is not None:
-                event["openedr_containment_audit_session"] = session_id
         if download or requested:
             client_io = requested - {"document"} if intake_viewer else requested
             if not node_console and (client_io or not intake_only):

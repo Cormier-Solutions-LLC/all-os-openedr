@@ -2362,19 +2362,29 @@ with TemporaryDirectory() as temporary:
             upload.assert_not_called()
             snapshot.assert_called_with(policy["filesystem"], policy["uuid"], "downloads/alex", document_request["intake_document"],
                                         1000, identity="a" * 64, limit=DOCUMENT_LIMIT)
+
+            def establish_viewer_audit_session(uid):
+                snapshot.assert_not_called()
+                assert uid == 999
+                return 17
+
             for x11 in (False, True):
+                snapshot.reset_mock()
                 graphical_viewer = {**viewer, "graphical": True, "viewer_session_seconds": 120, "x11": x11}
                 configured = parse_policy({**viewer_policy, "applications": {"viewer": graphical_viewer}})
                 peer, worker = socket.socketpair()
                 with peer, worker, patch("all_os_openedr.launch_broker.read_policy", return_value=configured), \
                         patch("all_os_openedr.launch_broker.receive_descriptors", return_value=nullcontext((3,))), \
-                        patch("all_os_openedr.launch_broker.validate_host_display"):
+                        patch("all_os_openedr.launch_broker.validate_host_display"), \
+                        patch.dict(os.environ, {"OPENEDR_CONTAINMENT_AUDIT": "1"}), \
+                        patch("all_os_openedr.launch_broker.start_audit_session", side_effect=establish_viewer_audit_session):
                     send_message(peer, {**document_request, "graphical": True, "viewer_ready": True})
                     service(worker, intake_only=True)
                     assert peer.recv(len(b'{"ready_for_io":true}\n')) == b'{"ready_for_io":true}\n'
                     assert peer.recv(1) == b"R"
                     assert receive_message(peer, 1, prefix=peer.recv(1))["reason"] == "delegated_launch"
                     assert launch_viewer.call_args.args[0].x11 is x11
+                    assert launch_viewer.call_args.args[1]["openedr_containment_audit_session"] == 17
 for key in ("document", "export"):
     assert parse_policy({**download_policy, f"download_{key}_uids": [1000]})[-1][f"{key}_uids"] == [1000]
     for invalid in (True, [True], [1001], [1000, 1000]):
