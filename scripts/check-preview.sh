@@ -2263,6 +2263,8 @@ assert launch_rules.findtext("rule[@id='110128']/if_sid") == "110127"
 health_feed = ElementTree.parse(integration / "health-localfile.xml")
 assert health_feed.findtext("location") == "/var/log/all-os-openedr-health/checks.jsonl"
 assert health_feed.findtext("log_format") == "json"
+assert health_feed.findtext("only-future-events") == "no"
+assert health_feed.find("only-future-events").get("max-size") == "2MB"
 assert launch_rules.find("rule[@id='110120']/field").attrib["name"] == "openedr_event"
 assert launch_rules.findtext("rule[@id='110121']/if_sid") == "110120"
 assert launch_rules.findtext("rule[@id='110122']/if_sid") == "110120"
@@ -2651,6 +2653,38 @@ with patch.object(policy, "local_target", return_value=target), \
                                   call.activate(payload, target, new, hashlib.sha256(payload).hexdigest(), None)]
 PY
 test -x "$work/package/usr/bin/all-os-openedr-health"
+python3 - <<'PY'
+import io
+import json
+from contextlib import nullcontext, redirect_stderr
+from pathlib import Path
+from tempfile import TemporaryDirectory
+from unittest.mock import patch
+
+from all_os_openedr import endpoint_health as health
+
+lines = [json.dumps({"openedr_source": "all-os-openedr", "openedr_event": "endpoint.protection_health",
+                     "openedr_event_id": str(number)}) for number in range(5)]
+with TemporaryDirectory() as temporary:
+    active = Path(temporary) / "checks.jsonl"
+    with patch.object(health, "HEALTH_LOG", active), patch.object(health, "HEALTH_LOG_BYTES", len(lines[0]) + 1), \
+            patch.object(health, "exclusive_log", return_value=nullcontext()), patch.object(health, "check_health_log"):
+        for line in lines:
+            health.record_health(line)
+        assert len(list(active.parent.glob("checks.jsonl*"))) == 4
+        exported = io.BytesIO()
+        assert health.export_health(exported) == 0
+        assert exported.getvalue().decode().splitlines() == lines[1:]
+        active.write_bytes(b"{\n" + lines[-1].encode() + b"\n")
+        with redirect_stderr(io.StringIO()) as warning:
+            exported = io.BytesIO()
+            assert health.export_health(exported) == 2
+        assert "last" in warning.getvalue() and exported.getvalue().decode().splitlines() == lines[1:]
+        active.write_bytes(b"{incomplete")
+        with redirect_stderr(io.StringIO()) as warning:
+            assert health.export_health(io.BytesIO()) == 2
+        assert "incomplete or invalid" in warning.getvalue()
+PY
 test -x "$work/package/usr/bin/all-os-openedr-enroll-intake"
 sed "s|/usr/lib/all-os-openedr|$work/package/usr/lib/all-os-openedr|g" \
     "$work/package/usr/bin/all-os-openedr-enroll-intake" | sh -s -- stage --help >/dev/null

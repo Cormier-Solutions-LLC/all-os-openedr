@@ -2,6 +2,7 @@
 
 ## 0.6.0 preview
 
+- Resume Debian health collection after a Wazuh collector restart and keep bounded local evidence for recovery across rotation.
 - Report protected download intake outages independently of the launch broker and Wazuh forwarding.
 - Preserve a local signed verdict checkpoint for offline recovery and continue rejecting old revisions when the active catalog is missing.
 - Protect Debian 13 files and mounted shares from jobs started through `at` and `batch` while preserving standard job mail.

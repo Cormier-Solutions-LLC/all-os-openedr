@@ -7,19 +7,24 @@ import pwd
 import socket
 import stat
 import subprocess
+import sys
 import time
 import uuid
+from contextlib import suppress
 from datetime import datetime, timezone
 from pathlib import Path
 
 from .download_intake import intake_mount_flags
+from .evidence_log import exclusive_log, rotate_evidence
 from .ima_policy import select_filesystem
 from .ima_probe import IMA_RESULTS, check_native, observe_read, prepare_probes, verify_probes
 from .launch_broker import HEALTH_RESULTS, INTAKE_SOCKET_PATH, PEER, SOCKET_PATH, read_policy, receive_message, send_message
 
 
 WAZUH_STATE = "/var/ossec/var/run/wazuh-agentd.state"
-HEALTH_LOG = "/var/log/all-os-openedr-health/checks.jsonl"
+HEALTH_LOG = Path("/var/log/all-os-openedr-health/checks.jsonl")
+HEALTH_LOG_BYTES = 1024 * 1024
+HEALTH_LOG_BACKUPS = 3
 STATE_MAX_AGE = 30
 STATE_MAX_BYTES = 16 * 1024
 WAZUH_STATUSES = {b"'connected'": "connected", b"'disconnected'": "disconnected", b"'pending'": "pending"}
@@ -159,6 +164,72 @@ def sample():
     return report
 
 
+def check_health_log(metadata):
+    if (not stat.S_ISREG(metadata.st_mode) or metadata.st_uid != 0
+            or metadata.st_mode & 0o022 or metadata.st_nlink != 1):
+        raise ValueError("Health evidence requires a root-owned regular file with one link and root-only write access")
+
+
+def record_health(line):
+    with exclusive_log(HEALTH_LOG):
+        with suppress(FileNotFoundError):
+            check_health_log(HEALTH_LOG.lstat())
+        rotate_evidence(HEALTH_LOG, len(line) + 1, HEALTH_LOG_BYTES, HEALTH_LOG_BACKUPS)
+        flags = os.O_WRONLY | os.O_APPEND | os.O_CREAT | os.O_NOFOLLOW | os.O_NONBLOCK | os.O_CLOEXEC
+        with os.fdopen(os.open(HEALTH_LOG, flags, 0o640), "a", encoding="ascii") as log:
+            check_health_log(os.fstat(log.fileno()))
+            log.write(line + "\n")
+
+
+def retained_health_segments():
+    snapshot = []
+    with exclusive_log(HEALTH_LOG):
+        segments = [HEALTH_LOG.with_name(f"{HEALTH_LOG.name}.{index}") for index in range(HEALTH_LOG_BACKUPS, 0, -1)]
+        for path in (*segments, HEALTH_LOG):
+            flags = os.O_RDONLY | os.O_NOFOLLOW | os.O_NONBLOCK | os.O_CLOEXEC
+            try:
+                descriptor = os.open(path, flags)
+            except FileNotFoundError:
+                continue
+            with os.fdopen(descriptor, "rb") as source:
+                metadata = os.fstat(source.fileno())
+                check_health_log(metadata)
+                oversized = metadata.st_size > HEALTH_LOG_BYTES
+                if oversized:
+                    source.seek(metadata.st_size - HEALTH_LOG_BYTES - 1)
+                    source.readline(HEALTH_LOG_BYTES + 1)
+                data = source.read(HEALTH_LOG_BYTES + 1)
+            if len(data) > HEALTH_LOG_BYTES:
+                raise ValueError(f"Health segment changed while exporting: {path}")
+            snapshot.append((path, data, oversized))
+    return snapshot
+
+
+def export_health(output):
+    partial = False
+    for path, data, oversized in retained_health_segments():
+        if oversized:
+            print(f"{path}: exported only complete health records from the last {HEALTH_LOG_BYTES} bytes", file=sys.stderr)
+            partial = True
+        skipped = 0
+        for line in data.splitlines(keepends=True):
+            try:
+                event = json.loads(line)
+                if (line.endswith(b"\n") and isinstance(event, dict)
+                        and event.get("openedr_source") == "all-os-openedr"
+                        and event.get("openedr_event") == "endpoint.protection_health"
+                        and isinstance(event.get("openedr_event_id"), str) and event["openedr_event_id"]):
+                    output.write(line)
+                    continue
+            except (ValueError, RecursionError):
+                pass
+            skipped += 1
+        if skipped:
+            print(f"{path}: skipped {skipped} incomplete or invalid health records", file=sys.stderr)
+            partial = True
+    return 2 if partial else 0
+
+
 def intake_health(username):
     account = pwd.getpwnam(username)
     filesystem, volume, _, _, downloads = read_policy()
@@ -218,9 +289,15 @@ def main():
     action.add_argument("--check-intake", metavar="USER", help="Test noexec and the kernel read policy for an enrolled user")
     action.add_argument("--check-native", metavar="USER", help="Test kernel native execution and executable mapping protection")
     action.add_argument("--record", action="store_true", help="Append the sample to the systemd-managed health log")
+    action.add_argument("--export-retained", action="store_true", help="Export retained health records as JSON lines")
     args = parser.parse_args()
     if os.geteuid() != 0:
         parser.error("Endpoint health requires root")
+    if args.export_retained:
+        try:
+            return export_health(sys.stdout.buffer)
+        except (OSError, ValueError) as error:
+            parser.error(str(error))
     if args.prepare_ima is not None:
         try:
             prepare_probes(args.prepare_ima)
@@ -245,12 +322,7 @@ def main():
     line = json.dumps(report, separators=(",", ":"))
     if args.record:
         try:
-            flags = os.O_WRONLY | os.O_APPEND | os.O_CREAT | os.O_NOFOLLOW | os.O_NONBLOCK | os.O_CLOEXEC
-            with os.fdopen(os.open(HEALTH_LOG, flags, 0o640), "a", encoding="ascii") as log:
-                metadata = os.fstat(log.fileno())
-                if not stat.S_ISREG(metadata.st_mode) or metadata.st_uid != 0 or metadata.st_mode & 0o022:
-                    raise ValueError("The health log requires a root-owned regular file with root-only write access")
-                log.write(line + "\n")
+            record_health(line)
         except (OSError, ValueError) as error:
             parser.error(str(error))
     else:
