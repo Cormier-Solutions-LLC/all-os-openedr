@@ -2,6 +2,7 @@
 
 ## 0.6.0 preview
 
+- Contain Node.js eval, print, and noninteractive stdin source in the Debian 13 enrolled shell.
 - Contain direct Node.js file operands in the Debian 13 enrolled shell, including scripts without a shebang or execute permission.
 - Contain standalone Node.js scripts in enrolled Debian 13 workspaces and optionally block stock Node.js reads in those folders.
 - Resume Debian health collection after a Wazuh collector restart and keep bounded local evidence for recovery across rotation.

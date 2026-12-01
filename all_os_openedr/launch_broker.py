@@ -860,8 +860,9 @@ def valid_shell_name(name):
     return isinstance(name, str) and bool(name) and not name.startswith("-") and valid_arguments([name])
 
 
-def run_interpreter_source(command, arguments, *, stdin_operand=None, console=False, module_archive=None, shell=None):
-    interpreter = "Shell" if shell is not None else "Python"
+def run_interpreter_source(command, arguments, *, stdin_operand=None, console=False, module_archive=None, shell=None,
+                           node_mode=None):
+    interpreter = "Node.js" if node_mode is not None else "Shell" if shell is not None else "Python"
     shell_stdin = shell is not None and stdin_operand is not None
     if console and (sys.stdin is None or not sys.stdin.isatty()):
         print("Contained Python console requires a terminal", file=sys.stderr)
@@ -888,6 +889,11 @@ def run_interpreter_source(command, arguments, *, stdin_operand=None, console=Fa
         request.update(shell_stdin=shell, shell_name=stdin_operand)
     elif shell is not None:
         request["shell_command"] = shell
+    elif node_mode is not None:
+        if stdin_operand is None:
+            request["node_command"] = node_mode
+        else:
+            request["node_stdin"] = stdin_operand
     elif module_archive is not None:
         request["python_module"] = command
     elif stdin_operand is None:
@@ -1118,6 +1124,8 @@ def service(connection, *, intake_only=False):
     shell_stdin = "shell_stdin" in request
     shell_source = shell_stdin or "shell_command" in request
     shell = request.get("shell_stdin" if shell_stdin else "shell_command")
+    node_stdin = "node_stdin" in request
+    node_source = node_stdin or "node_command" in request
     operand_fields = request.keys() & SCRIPT_OPERANDS.keys()
     operand_field = next(iter(operand_fields), None)
     ordinary_kind = request.get("ordinary_kind")
@@ -1144,6 +1152,14 @@ def service(connection, *, intake_only=False):
         valid = (not intake_only and request.keys() <= {*required, "arguments", *fields}
                  and all(request.get(field) is True for field in required) and shell in ("bash", "dash")
                  and (valid_shell_name(request.get("shell_name")) if shell_stdin else bool(request.get("arguments"))))
+    elif node_source:
+        required = ("download", "interactive", "split_output")
+        source_field = "node_stdin" if node_stdin else "node_command"
+        source_mode = request[source_field]
+        valid = (not intake_only and request.keys() <= {*required, "arguments", source_field}
+                 and all(request.get(field) is True for field in required)
+                 and source_mode in (("", "-") if node_stdin else ("eval", "print"))
+                 and (not node_stdin or source_mode == "-" or not request.get("arguments")))
     elif intake_viewer:
         valid = (request.keys() <= {"application", "intake_document", "document_selection", "document", "interactive",
                                     "graphical", "viewer_ready"}
@@ -1215,6 +1231,11 @@ def service(connection, *, intake_only=False):
         event["openedr_containment_interpreter"] = shell
         script_operand = shell
         script_input = ("stdin", request["shell_name"]) if shell_stdin else ("command",)
+    elif node_source:
+        event["openedr_containment_application"] = "Node.js standard input" if node_stdin else "Node.js command"
+        event["openedr_containment_interpreter"] = "node"
+        script_operand = "node"
+        script_input = ("stdin", request["node_stdin"]) if node_stdin else ("command", request["node_command"])
     requested = request.keys() & set(IO_OPTIONS)
     for key in IO_OPTIONS:
         if key in requested and not (app.get(key, False) or uid in app.get(f"{key}_uids", ())):
@@ -1231,7 +1252,7 @@ def service(connection, *, intake_only=False):
     )
     if python_console:
         options.timeout = PYTHON_CONSOLE_TIMEOUT
-    if python_source and not options.allow_python:
+    if (python_source and not options.allow_python) or (node_source and not options.allow_node):
         block("interpreter_not_allowed")
         return
     if request.get("viewer_ready"):
@@ -1291,19 +1312,19 @@ def service(connection, *, intake_only=False):
                     limit = MAX_EXECUTABLE_SIZE
                     if python_module:
                         limit = MODULE_LIMIT
-                    elif python_source or shell_source:
-                        limit = STDIN_SOURCE_LIMIT if python_stdin or shell_stdin else COMMAND_SOURCE_LIMIT
+                    elif python_source or shell_source or node_source:
+                        limit = STDIN_SOURCE_LIMIT if python_stdin or shell_stdin or node_stdin else COMMAND_SOURCE_LIMIT
                     snapshot = stack.enter_context(receive_snapshot(
                         connection, limit=limit, name="openedr-download", timeout=DOWNLOAD_TIMEOUT,
                     ))
                     if python_module:
                         verify_workspace_module(snapshot, request["python_module"])
-                    elif shell_source:
+                    elif shell_source or node_source:
                         fd = snapshot.fileno()
                         size = os.fstat(fd).st_size
                         source = os.pread(fd, size, 0)
                         if len(source) != size or b"\0" in source:
-                            raise ValueError("Invalid sealed shell command source")
+                            raise ValueError("Invalid sealed command source")
                         source.decode("utf-8")
             except (OSError, ValueError):
                 block("invalid_download")
@@ -1565,6 +1586,10 @@ def client_main(args=None, *, input_enabled=True, expected_document=None, report
         return match_graphical_intake(None, ordinary=True, terminal=True, bash_operand=True)
     if len(args) >= 4 and args[0] == "--run-python-command" and args[1] == "" and args[3] == "--":
         return run_interpreter_source(args[2], args[4:])
+    if len(args) >= 4 and args[0] in ("--run-node-eval", "--run-node-print") and args[1] == "" and args[3] == "--":
+        return run_interpreter_source(args[2], args[4:], node_mode=args[0].removeprefix("--run-node-"))
+    if len(args) >= 4 and args[0] == "--run-node-stdin" and args[1] == "" and args[3] == "--" and args[2] in ("", "-"):
+        return run_interpreter_source(None, args[4:], stdin_operand=args[2], node_mode="stdin")
     if len(args) >= 5 and args[0] in SHELL_COMMANDS and args[1] == "" and args[3] == "--":
         return run_interpreter_source(args[2], args[4:], shell=SHELL_COMMANDS[args[0]])
     if len(args) >= 4 and args[0] in SHELL_STDIN and args[1] == "" and args[3] == "--":

@@ -1475,26 +1475,32 @@ with TemporaryDirectory() as temporary:
             scope.return_value = INTAKE_NOT_ENROLLED
             assert client_main(command) == LAUNCH_FAILED
             assert client_main(node_command) == LAUNCH_FAILED
-        with patch("all_os_openedr.launch_broker.socket.socket") as client_socket, \
-                patch("all_os_openedr.launch_broker.send_message") as send, \
-                patch("all_os_openedr.launch_broker.send_snapshot") as snapshot, \
-                patch("all_os_openedr.launch_broker.exchange_pipes", return_value=True) as streams, \
-                patch("all_os_openedr.launch_broker.receive_message", side_effect=[{"ready_for_io": True}, {
-                    "decision": "isolated", "reason": "catalog_unknown", "event_id": "a" * 32, "exit_code": 17,
-                }]), redirect_stderr(StringIO()):
-            source = "print('café')\nprint('line two')"
-            assert client_main(["--run-python-command", "", source, "--", "a b", ""]) == 17
-            connection = client_socket.return_value.__enter__.return_value
-            send.assert_called_once_with(connection, {"download": True, "interactive": True, "split_output": True,
-                                                      "python_command": True, "arguments": ["a b", ""]})
-            assert snapshot.call_args.args[:2] == (connection, source.encode("utf-8"))
-            streams.assert_called_once_with(connection, input_enabled=True, split_output=True)
-            client_socket.reset_mock()
-            assert client_main(["--run-python-command", "", " " * (128 * 1024), "--"]) == LAUNCH_FAILED
-            client_socket.assert_not_called()
+        for mode, selection, source in (
+            ("--run-python-command", {"python_command": True}, "print('café')\nprint('line two')"),
+            ("--run-node-eval", {"node_command": "eval"}, "console.log('café');\n\n"),
+            ("--run-node-print", {"node_command": "print"}, "process.argv.slice(1)\n"),
+        ):
+            with patch("all_os_openedr.launch_broker.socket.socket") as client_socket, \
+                    patch("all_os_openedr.launch_broker.send_message") as send, \
+                    patch("all_os_openedr.launch_broker.send_snapshot") as snapshot, \
+                    patch("all_os_openedr.launch_broker.exchange_pipes", return_value=True) as streams, \
+                    patch("all_os_openedr.launch_broker.receive_message", side_effect=[{"ready_for_io": True}, {
+                        "decision": "isolated", "reason": "catalog_unknown", "event_id": "a" * 32, "exit_code": 17,
+                    }]), redirect_stderr(StringIO()):
+                assert client_main([mode, "", source, "--", "a b", ""]) == 17
+                connection = client_socket.return_value.__enter__.return_value
+                send.assert_called_once_with(connection, {"download": True, "interactive": True, "split_output": True,
+                                                          "arguments": ["a b", ""], **selection})
+                assert snapshot.call_args.args[:2] == (connection, source.encode("utf-8"))
+                streams.assert_called_once_with(connection, input_enabled=True, split_output=True)
+                client_socket.reset_mock()
+                assert client_main([mode, "", " " * (128 * 1024), "--"]) == LAUNCH_FAILED
+                client_socket.assert_not_called()
         for mode, operand, arguments, selection in (
             ("--run-python-stdin", "-", ["a b", ""], {"python_stdin": "-"}),
             ("--run-python-stdin", "", [], {"python_stdin": ""}),
+            ("--run-node-stdin", "-", ["a b", ""], {"node_stdin": "-"}),
+            ("--run-node-stdin", "", [], {"node_stdin": ""}),
             ("--run-bash-stdin", "/usr/bin/bash", [], {"shell_stdin": "bash", "shell_name": "/usr/bin/bash"}),
             ("--run-dash-stdin", "sh", ["a b", ""], {"shell_stdin": "dash", "shell_name": "sh"}),
         ):
@@ -1832,6 +1838,9 @@ for request in ({"download": "path"}, {"download": True, "application": "fixture
                 {"download": True, "interactive": True, "split_output": True, "bash_operand": True},
                 {"download": True, "interactive": True, "split_output": True, "python_operand": True},
                 {"download": True, "interactive": True, "split_output": True, "node_operand": True},
+                {"download": True, "interactive": True, "split_output": True, "node_command": True},
+                {"download": True, "interactive": True, "split_output": True, "node_stdin": "", "arguments": ["extra"]},
+                {"download": True, "interactive": True, "split_output": True, "node_stdin": "-", "node_command": "eval"},
                 {"download": True, "interactive": True, "split_output": True, "node_operand": True,
                  "python_operand": True, "terminal_selection": "a" * 64},
                 {"download": True, "interactive": True, "split_output": True, "python_operand": True,
@@ -2412,6 +2421,7 @@ bash_source_policy_version=$(sh packaging/debian/bash-containment/build-local.sh
 bash_startup_policy_version=$(sh packaging/debian/bash-containment/build-local.sh --startup-policy-version)
 bash_python_operand_version=$(sh packaging/debian/bash-containment/build-local.sh --python-operand-version)
 bash_node_operand_version=$(sh packaging/debian/bash-containment/build-local.sh --node-operand-version)
+bash_node_source_version=$(sh packaging/debian/bash-containment/build-local.sh --node-source-version)
 bash_python_command_version=$(sh packaging/debian/bash-containment/build-local.sh --python-command-version)
 bash_python_stdin_version=$(sh packaging/debian/bash-containment/build-local.sh --python-stdin-version)
 bash_python_console_version=$(sh packaging/debian/bash-containment/build-local.sh --python-console-version)
@@ -2421,7 +2431,7 @@ bash_shell_stdin_version=$(sh packaging/debian/bash-containment/build-local.sh -
 stock_shell_operand_version=$(sh packaging/debian/bash-containment/build-local.sh --stock-shell-operand-version)
 login_shell_version=$(sh packaging/debian/bash-containment/build-local.sh --login-shell-version)
 test "$(dpkg-deb --field "$package" Provides)" = \
-    "all-os-openedr-graphical-intake-selector (= $selector_version), all-os-openedr-shell-selector (= $bash_selector_version), all-os-openedr-shell-operands (= $bash_operand_version), all-os-openedr-shell-source-policy (= $bash_source_policy_version), all-os-openedr-shell-startup-policy (= $bash_startup_policy_version), all-os-openedr-shell-python-operand (= $bash_python_operand_version), all-os-openedr-shell-node-operand (= $bash_node_operand_version), all-os-openedr-shell-python-command (= $bash_python_command_version), all-os-openedr-shell-python-stdin (= $bash_python_stdin_version), all-os-openedr-shell-python-console (= $bash_python_console_version), all-os-openedr-shell-python-module (= $bash_python_module_version), all-os-openedr-shell-command (= $bash_shell_command_version), all-os-openedr-shell-stdin (= $bash_shell_stdin_version), all-os-openedr-stock-shell-operand (= $stock_shell_operand_version), all-os-openedr-login-shell (= $login_shell_version)"
+    "all-os-openedr-graphical-intake-selector (= $selector_version), all-os-openedr-shell-selector (= $bash_selector_version), all-os-openedr-shell-operands (= $bash_operand_version), all-os-openedr-shell-source-policy (= $bash_source_policy_version), all-os-openedr-shell-startup-policy (= $bash_startup_policy_version), all-os-openedr-shell-python-operand (= $bash_python_operand_version), all-os-openedr-shell-node-operand (= $bash_node_operand_version), all-os-openedr-shell-node-source (= $bash_node_source_version), all-os-openedr-shell-python-command (= $bash_python_command_version), all-os-openedr-shell-python-stdin (= $bash_python_stdin_version), all-os-openedr-shell-python-console (= $bash_python_console_version), all-os-openedr-shell-python-module (= $bash_python_module_version), all-os-openedr-shell-command (= $bash_shell_command_version), all-os-openedr-shell-stdin (= $bash_shell_stdin_version), all-os-openedr-stock-shell-operand (= $stock_shell_operand_version), all-os-openedr-login-shell (= $login_shell_version)"
 previous=
 for version in 0.1.0-nightly.20260101.gffffffffffff 0.1.0-nightly.20260101.r.9.gffffffffffff \
     0.1.0-nightly.20260101.r.10.g000000000000 0.1.0; do

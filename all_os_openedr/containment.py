@@ -7,6 +7,7 @@ import json
 import os
 import platform
 import re
+import shlex
 import socket
 import stat
 import subprocess
@@ -344,7 +345,24 @@ def sandbox(snapshot, arguments, timeout, script, on_created, *, streams=None, d
         elif node:
             permissions = "0444"
             entrypoint = [str(NODE_EXECUTABLE), "--jitless", "--no-expose-wasm", "--no-addons",
-                          "--no-global-search-paths", "--", PROGRAM]
+                          "--no-global-search-paths"]
+            if script[1][:1] == ("command",):
+                runtime += BASH_AMD64
+                flag = {"eval": "--eval", "print": "--print"}[script[1][1]]
+                # Read only the sealed source and pass it as a single native Node operand.
+                bootstrap = (f'exec 3<{PROGRAM} || exit {LAUNCH_FAILED}; '
+                             'LC_ALL=C; IFS= read -r -d "" source <&3 || :; exec 3<&-; '
+                             f'test "${{#source}}" = "$1" || exit {LAUNCH_FAILED}; '
+                             f'mode=$2; shift 2; exec {shlex.join(entrypoint)} --input-type=commonjs '
+                             '"$mode" "$source" -- "$@"')
+                entrypoint = ["/bin/bash", "--noprofile", "--norc", "-c", bootstrap,
+                              "openedr-node", str(os.fstat(fd).st_size), flag]
+            elif source_stdin:
+                entrypoint.extend(("--input-type=commonjs",))
+                if script[1][1]:
+                    entrypoint.append(script[1][1])
+            else:
+                entrypoint.extend(("--", PROGRAM))
         elif script is not None:
             shell, options = script
             permissions = "0444"
