@@ -20,6 +20,7 @@ source_policy_version=$(sh "$recipe/build-local.sh" --source-policy-version)
 startup_policy_version=$(sh "$recipe/build-local.sh" --startup-policy-version)
 python_operand_version=$(sh "$recipe/build-local.sh" --python-operand-version)
 node_operand_version=$(sh "$recipe/build-local.sh" --node-operand-version)
+perl_operand_version=$(sh "$recipe/build-local.sh" --perl-operand-version)
 node_source_version=$(sh "$recipe/build-local.sh" --node-source-version)
 python_command_version=$(sh "$recipe/build-local.sh" --python-command-version)
 python_stdin_version=$(sh "$recipe/build-local.sh" --python-stdin-version)
@@ -91,7 +92,7 @@ Architecture: amd64
 Section: shells
 Priority: optional
 Maintainer: All OS OpenEDR maintainers <all-os-openedr@users.noreply.github.com>
-Depends: ${shlib_depends#shlibs:Depends=}, all-os-openedr-shell-selector (= $selector_version), all-os-openedr-shell-operands (= $operand_version), all-os-openedr-shell-source-policy (= $source_policy_version), all-os-openedr-shell-startup-policy (= $startup_policy_version), all-os-openedr-shell-python-operand (= $python_operand_version), all-os-openedr-shell-node-operand (= $node_operand_version), all-os-openedr-shell-node-source (= $node_source_version), all-os-openedr-shell-python-command (= $python_command_version), all-os-openedr-shell-python-stdin (= $python_stdin_version), all-os-openedr-shell-python-console (= $python_console_version), all-os-openedr-shell-python-module (= $python_module_version), all-os-openedr-shell-command (= $shell_command_version), all-os-openedr-shell-stdin (= $shell_stdin_version), all-os-openedr-stock-shell-operand (= $stock_shell_operand_version), all-os-openedr-login-shell (= $login_shell_version)
+Depends: ${shlib_depends#shlibs:Depends=}, all-os-openedr-shell-selector (= $selector_version), all-os-openedr-shell-operands (= $operand_version), all-os-openedr-shell-source-policy (= $source_policy_version), all-os-openedr-shell-startup-policy (= $startup_policy_version), all-os-openedr-shell-python-operand (= $python_operand_version), all-os-openedr-shell-node-operand (= $node_operand_version), all-os-openedr-shell-perl-operand (= $perl_operand_version), all-os-openedr-shell-node-source (= $node_source_version), all-os-openedr-shell-python-command (= $python_command_version), all-os-openedr-shell-python-stdin (= $python_stdin_version), all-os-openedr-shell-python-console (= $python_console_version), all-os-openedr-shell-python-module (= $python_module_version), all-os-openedr-shell-command (= $shell_command_version), all-os-openedr-shell-stdin (= $shell_stdin_version), all-os-openedr-stock-shell-operand (= $stock_shell_operand_version), all-os-openedr-login-shell (= $login_shell_version)
 Description: Opt-in Bash for Debian 13 application containment
  Use all-os-openedr-bash to route enrolled direct launches to All OS OpenEDR.
 EOF

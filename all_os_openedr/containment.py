@@ -589,6 +589,11 @@ def contain_snapshot(snapshot, options, event, report, *, delegated, streams=Non
             operand = getattr(options, "script_operand", None)
             if operand is None:
                 script = script_runtime(snapshot)
+            elif operand == "perl" and os.pread(snapshot.fileno(), 2, 0) == b"#!":
+                # Perl can interpret a script's shebang itself. Use only the supported Perl forms.
+                recorded = script_runtime(snapshot)
+                if recorded is not None and recorded[0] == operand:
+                    script = recorded
             else:
                 script = (operand, getattr(options, "script_input", ()))
         if script is None:

@@ -682,7 +682,9 @@ sudo all-os-openedr-enroll-intake workspace USER /home/USER/Apps --allow-perl
 
 Use a `#!/usr/bin/perl` or `#!/bin/perl` shebang, optionally with `-w`. Portable forms include `#!/usr/bin/env perl` and `#!/usr/bin/env -S perl -w`. The broker measures the sealed script, checks the local verdict before execution, and passes its arguments literally. Perl reads a read-only copy inside the sandbox. The runtime supplies the distro `perl-base` files, private scratch space, and a cleared environment. Perl's site startup customization is disabled. Script dependencies must be available in the base runtime or the selected input. [Debian Perl base files](https://packages.debian.org/trixie/amd64/perl-base/filelist) · [Perl startup options](https://perldoc.perl.org/perlrun)
 
-For a managed service, pass the executable script's absolute path to `all-os-openedr-launch --allow-perl` along with its existing catalog option. A named broker application can grant the same runtime with `"perl": true`. Direct `perl FILE` commands, inline source, stdin source, and third-party dependency trees have separate launch requirements and are outside this route.
+With the matching Debian core and Bash packages, `perl FILE ARG` and `perl -- FILE ARG` in the enrolled shell also send a selected workspace or intake file through the broker. The file may be non-executable and may omit its shebang. If present, the shebang must use one of the supported Perl forms above. The broker verifies the selected file's identity before taking the snapshot. `perl -v` and `perl -h` remain available for standalone version and help queries. Inline source, stdin used as the program, and third-party dependency trees have separate launch requirements.
+
+For a managed service, pass the executable script's absolute path to `all-os-openedr-launch --allow-perl` along with its existing catalog option. A named broker application can grant the same runtime with `"perl": true`.
 
 #### Deny stock interpreter reads in enrolled workspaces
 
