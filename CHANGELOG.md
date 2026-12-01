@@ -2,6 +2,7 @@
 
 ## 0.6.0 preview
 
+- Contain bounded Debian 13 Node.js projects and their local JavaScript and JSON dependencies through the enrolled shell.
 - Contain standalone Node.js ES module files, eval, and noninteractive stdin in the Debian 13 enrolled shell.
 - Contain Node.js eval, print, and noninteractive stdin source in the Debian 13 enrolled shell.
 - Contain direct Node.js file operands in the Debian 13 enrolled shell, including scripts without a shebang or execute permission.
