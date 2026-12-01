@@ -2213,7 +2213,7 @@ with patch("all_os_openedr.launch_broker.PEER", SimpleNamespace(size=struct.calc
                 run_download.assert_not_called()
 viewer = {**policy["applications"]["fixture"], "document": True, "contain_only": True, "intake_document": "text"}
 for overrides in ({"document": False}, {"contain_only": False}, {"intake_document": "html"}, {"uids": [1001]},
-                  {"viewer_session_seconds": 120},
+                  {"viewer_session_seconds": 120}, {"x11": True}, {"graphical": True, "x11": "true"},
                   *({"graphical": True, "viewer_session_seconds": value} for value in (True, 29, 601, "120"))):
     try:
         parse_policy({**intake_policy, "applications": {"viewer": {**viewer, **overrides}}})
@@ -2264,6 +2264,12 @@ with TemporaryDirectory() as temporary:
                                                         input_enabled=False, expected_document=file_identity(document.stat()),
                                                         report_success=False, announce_viewer=False)
                 launch_document.reset_mock()
+                if action == "--graphical":
+                    chosen_viewers[viewer_name]["x11"] = True
+                    with redirect_stderr(StringIO()):
+                        assert run_desktop_document(token, str(document)) == LAUNCH_FAILED
+                    launch_document.assert_not_called()
+                    chosen_viewers[viewer_name].pop("x11")
                 document.write_bytes(b"replacement selection")
                 with redirect_stderr(StringIO()) as diagnostic:
                     assert run_desktop_document(token, str(document)) == LAUNCH_FAILED
@@ -2315,17 +2321,19 @@ with TemporaryDirectory() as temporary:
             upload.assert_not_called()
             snapshot.assert_called_with(policy["filesystem"], policy["uuid"], "downloads/alex", document_request["intake_document"],
                                         1000, identity="a" * 64, limit=DOCUMENT_LIMIT)
-            graphical_viewer = {**viewer, "graphical": True, "viewer_session_seconds": 120}
-            configured = parse_policy({**viewer_policy, "applications": {"viewer": graphical_viewer}})
-            peer, worker = socket.socketpair()
-            with peer, worker, patch("all_os_openedr.launch_broker.read_policy", return_value=configured), \
-                    patch("all_os_openedr.launch_broker.receive_descriptors", return_value=nullcontext((3,))), \
-                    patch("all_os_openedr.launch_broker.validate_host_display"):
-                send_message(peer, {**document_request, "graphical": True, "viewer_ready": True})
-                service(worker, intake_only=True)
-                assert peer.recv(len(b'{"ready_for_io":true}\n')) == b'{"ready_for_io":true}\n'
-                assert peer.recv(1) == b"R"
-                assert receive_message(peer, 1, prefix=peer.recv(1))["reason"] == "delegated_launch"
+            for x11 in (False, True):
+                graphical_viewer = {**viewer, "graphical": True, "viewer_session_seconds": 120, "x11": x11}
+                configured = parse_policy({**viewer_policy, "applications": {"viewer": graphical_viewer}})
+                peer, worker = socket.socketpair()
+                with peer, worker, patch("all_os_openedr.launch_broker.read_policy", return_value=configured), \
+                        patch("all_os_openedr.launch_broker.receive_descriptors", return_value=nullcontext((3,))), \
+                        patch("all_os_openedr.launch_broker.validate_host_display"):
+                    send_message(peer, {**document_request, "graphical": True, "viewer_ready": True})
+                    service(worker, intake_only=True)
+                    assert peer.recv(len(b'{"ready_for_io":true}\n')) == b'{"ready_for_io":true}\n'
+                    assert peer.recv(1) == b"R"
+                    assert receive_message(peer, 1, prefix=peer.recv(1))["reason"] == "delegated_launch"
+                    assert launch_viewer.call_args.args[0].x11 is x11
 for key in ("document", "export"):
     assert parse_policy({**download_policy, f"download_{key}_uids": [1000]})[-1][f"{key}_uids"] == [1000]
     for invalid in (True, [True], [1001], [1000, 1000]):
