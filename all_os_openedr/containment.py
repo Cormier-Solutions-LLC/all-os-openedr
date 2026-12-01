@@ -1,6 +1,7 @@
 """Apply the local verdict before launching a managed Debian program."""
 
 import argparse
+import ctypes
 import errno
 import fcntl
 import hashlib
@@ -810,6 +811,14 @@ def launch_event(program=None):
     return event
 
 
+def prevent_privilege_gain():
+    prctl = ctypes.CDLL(None, use_errno=True).prctl
+    prctl.argtypes = (ctypes.c_int, ctypes.c_ulong, ctypes.c_ulong, ctypes.c_ulong, ctypes.c_ulong)
+    if prctl(38, 1, 0, 0, 0) != 0:  # PR_SET_NO_NEW_PRIVS
+        error = ctypes.get_errno()
+        raise OSError(error, os.strerror(error))
+
+
 def main():
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument("--catalog", required=True, help="administrator-owned SHA-256 verdict catalog")
@@ -841,6 +850,11 @@ def main():
     if not 1 <= options.timeout <= 300:
         parser.error("Use a timeout between 1 and 300 seconds")
     event = launch_event(options.program)
+    try:
+        prevent_privilege_gain()
+    except (AttributeError, OSError):
+        emit(event, "blocked", "no_new_privileges_unavailable")
+        return LAUNCH_FAILED
     try:
         return launch(options, event)
     except (OSError, RuntimeError, ValueError):

@@ -39,7 +39,7 @@ from all_os_openedr.console_terminal import TerminalOutput, valid_dimensions
 from all_os_openedr.application_protocols import FTPRequests, HTTPRequests, PATH_LIMIT
 from all_os_openedr.audit_rules import config_target, executable, login_uid, render_config_rules, render_rules
 from all_os_openedr.containment import IMMUTABLE_SEALS, LAUNCH_FAILED, has_volume_approval, launch, launch_download, namespace_status, run_backend, sandbox_identity, script_runtime
-from all_os_openedr.containment import load_launch_catalog
+from all_os_openedr.containment import load_launch_catalog, main as standalone_launch
 from all_os_openedr.dns_observations import DNSTrace, dns_name
 from all_os_openedr.endpoint_health import (
     SENSORS, broker_health, forwarder_health, intake_broker_health, intake_health, intake_read_health,
@@ -680,6 +680,16 @@ policy_feed = ElementTree.parse(integration / "policy-localfile.xml")
 assert policy_feed.findtext("location") == "/var/log/all-os-openedr-policy/changes.jsonl"
 policy_receipt = policy_event("applied", policy_catalog["target"], policy_catalog, hashlib.sha256(policy_payload).hexdigest())
 assert policy_receipt["openedr_policy_revision"] == 7 and policy_receipt["openedr_policy_signer"] == "fleet-policy"
+
+with patch.object(sys, "argv", ["launcher", "--catalog", "/etc/verdicts.json", "/srv/program"]), \
+        patch("all_os_openedr.containment.os.getuid", return_value=1000), \
+        patch("all_os_openedr.containment.os.geteuid", return_value=1000), \
+        patch("all_os_openedr.containment.launch_event", return_value={}), \
+        patch("all_os_openedr.containment.prevent_privilege_gain", side_effect=OSError(errno.EPERM, "denied")), \
+        patch("all_os_openedr.containment.emit") as report, patch("all_os_openedr.containment.launch") as start:
+    assert standalone_launch() == LAUNCH_FAILED
+    start.assert_not_called()
+    report.assert_called_once_with({}, "blocked", "no_new_privileges_unavailable")
 
 usb_disk = SimpleNamespace(device_type="disk", device_number=os.makedev(8, 0), sys_path="/sys/usb1/sda", sys_name="sda",
                            properties={"ID_BUS": "usb", "ID_SERIAL": "vendor_fixture", "ID_SERIAL_SHORT": "fixture"},
