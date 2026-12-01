@@ -2561,6 +2561,52 @@ test -x "$work/package/usr/bin/all-os-openedr-response"
 test -x "$work/package/usr/bin/all-os-openedr-executable-policy"
 sed "s|/usr/lib/all-os-openedr|$work/package/usr/lib/all-os-openedr|g" \
     "$work/package/usr/bin/all-os-openedr-executable-policy" | sh -s -- apply --help >/dev/null
+sed "s|/usr/lib/all-os-openedr|$work/package/usr/lib/all-os-openedr|g" \
+    "$work/package/usr/bin/all-os-openedr-executable-policy" | sh -s -- recover --help >/dev/null
+python3 - <<'PY'
+import hashlib
+import json
+from unittest.mock import Mock, call, patch
+
+from all_os_openedr import executable_policy as policy
+
+target = "1" * 32
+new = {"schema": 2, "target": target, "revision": 4, "signer": "lab", "verdicts": {}}
+old = {**new, "revision": 3}
+payload = json.dumps(new).encode()
+with patch.object(policy, "read_catalog_record", side_effect=FileNotFoundError), \
+        patch.object(policy, "read_catalog_target", return_value=target):
+    try:
+        policy.current_catalog(target)
+    except policy.Rejected as error:
+        assert str(error) == "active_catalog_missing"
+    else:
+        raise AssertionError("a missing enrolled catalog reset the revision floor")
+
+with patch.object(policy, "local_target", return_value=target), \
+        patch.object(policy, "read_input", side_effect=[payload, b"signature"]), \
+        patch.object(policy, "restricted_file"), patch.object(policy, "verify_ssh_signature", return_value=True), \
+        patch.object(policy, "read_checkpoint", return_value=(payload, new)), \
+        patch.object(policy, "current_catalog", return_value=(None, {"revision": 0})), \
+        patch.object(policy, "update_catalog") as write, patch.object(policy, "emit") as receipt:
+    assert policy.apply(None, None, None) == 1
+    write.assert_not_called()
+    assert receipt.call_args.args[0]["openedr_policy_reason"] == "stale_or_replayed_revision"
+
+with patch.object(policy, "local_target", return_value=target), \
+        patch.object(policy, "read_input", side_effect=[payload, b"signature"]), \
+        patch.object(policy, "restricted_file"), patch.object(policy, "verify_ssh_signature", return_value=True), \
+        patch.object(policy, "read_checkpoint", return_value=(None, None)), \
+        patch.object(policy, "current_catalog", return_value=(None, old)), patch.object(policy, "check_sensor_target"), \
+        patch.object(policy, "update_catalog") as write, patch.object(policy, "sync_directory") as sync, \
+        patch.object(policy, "activate_catalog", return_value=0) as activate:
+    order = Mock()
+    for name, method in (("write", write), ("sync", sync), ("activate", activate)):
+        order.attach_mock(method, name)
+    assert policy.apply(None, None, None) == 0
+    assert order.method_calls == [call.write(payload, destination=policy.CHECKPOINT), call.sync(policy.CHECKPOINT.parent),
+                                  call.activate(payload, target, new, hashlib.sha256(payload).hexdigest(), None)]
+PY
 test -x "$work/package/usr/bin/all-os-openedr-health"
 test -x "$work/package/usr/bin/all-os-openedr-enroll-intake"
 sed "s|/usr/lib/all-os-openedr|$work/package/usr/lib/all-os-openedr|g" \

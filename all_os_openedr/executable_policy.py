@@ -11,13 +11,14 @@ import subprocess
 import sys
 import tempfile
 import uuid
+from contextlib import contextmanager
 from datetime import datetime, timezone
 from pathlib import Path
 
 from .apparmor_policy import trusted_file
 from .executable import (
     MAX_CATALOG_SIZE, POLICY_TARGET, SIGNED_CATALOG, SIGNED_CATALOG_ENROLLMENT, SIGNED_CATALOG_TARGET,
-    file_version, parse_catalog, read_catalog_record, read_catalog_target, unique_fields,
+    file_version, parse_catalog, read_catalog_payload, read_catalog_record, read_catalog_target, unique_fields,
 )
 from .response import restricted_file, verify_ssh_signature
 
@@ -25,6 +26,7 @@ from .response import restricted_file, verify_ssh_signature
 CONFIG = SIGNED_CATALOG_ENROLLMENT
 SIGNERS = CONFIG.with_name("executable-policy-signers")
 CATALOG = SIGNED_CATALOG
+CHECKPOINT = CONFIG.with_name("executable-policy-checkpoint.json")
 LOG = Path("/var/log/all-os-openedr-policy/changes.jsonl")
 NAMESPACE = "all-os-openedr-executable-policy-v1"
 MAX_SIGNATURE = 16 * 1024
@@ -61,16 +63,33 @@ def read_input(path, limit):
     return data
 
 
-def current_catalog(target):
+def current_catalog(target, *, has_checkpoint=False, recover_invalid=False):
     try:
         digest, catalog = read_catalog_record(CATALOG)
     except FileNotFoundError:
+        if not has_checkpoint and (CHECKPOINT.exists() or read_catalog_target(SIGNED_CATALOG_TARGET) is not None):
+            raise Rejected("active_catalog_missing")
         return None, {"revision": 0}
     except (OSError, ValueError, RecursionError) as error:
+        if recover_invalid:
+            return None, {"revision": 0}
         raise Rejected("active_catalog_invalid") from error
     if catalog.get("target", target) != target:
         raise Rejected("active_catalog_target_mismatch")
     return digest, catalog
+
+
+def read_checkpoint(target):
+    try:
+        payload = read_catalog_payload(CHECKPOINT)
+        catalog = parse_catalog(payload)
+    except FileNotFoundError:
+        return None, None
+    except (OSError, ValueError, RecursionError) as error:
+        raise Rejected("checkpoint_invalid") from error
+    if catalog["schema"] != 2 or catalog["target"] != target:
+        raise Rejected("checkpoint_target_mismatch")
+    return payload, catalog
 
 
 def update_catalog(payload, *, destination=None):
@@ -87,17 +106,25 @@ def update_catalog(payload, *, destination=None):
             path.unlink(missing_ok=True)
 
 
-def publish_sensor_target(target):
+def sync_directory(path):
+    descriptor = os.open(path, os.O_RDONLY | os.O_CLOEXEC | os.O_DIRECTORY)
+    try:
+        os.fsync(descriptor)
+    finally:
+        os.close(descriptor)
+
+
+def check_sensor_target(target):
     previous = read_catalog_target(SIGNED_CATALOG_TARGET)
     if previous is not None and previous != target:
         raise Rejected("sensor_catalog_target_mismatch")
-    if previous is None:
+    return previous
+
+
+def publish_sensor_target(target):
+    if check_sensor_target(target) is None:
         update_catalog((target + "\n").encode("ascii"), destination=SIGNED_CATALOG_TARGET)
-        descriptor = os.open(SIGNED_CATALOG_TARGET.parent, os.O_RDONLY | os.O_CLOEXEC | os.O_DIRECTORY)
-        try:
-            os.fsync(descriptor)
-        finally:
-            os.close(descriptor)
+        sync_directory(SIGNED_CATALOG_TARGET.parent)
 
 
 def policy_event(result, target=None, catalog=None, digest=None, reason=None):
@@ -146,7 +173,8 @@ def emit(event, log=None):
     print(line)
 
 
-def apply(payload_path, signature_path, log):
+@contextmanager
+def catalog_lock():
     lock_path = CONFIG.with_name("executable-policy.lock")
     flags = os.O_RDWR | os.O_CREAT | os.O_CLOEXEC | os.O_NOFOLLOW | os.O_NONBLOCK
     with os.fdopen(os.open(lock_path, flags, 0o600), "r+b") as lock:
@@ -155,47 +183,74 @@ def apply(payload_path, signature_path, log):
                 or metadata.st_nlink != 1):
             raise OSError("Expected a private root-owned policy lock")
         fcntl.flock(lock.fileno(), fcntl.LOCK_EX)
-        target = local_target()
-        digest, verified = None, None
+        yield
+
+
+def activate_catalog(payload, target, catalog, digest, log, *, reason=None):
+    update_catalog(payload)
+    try:
+        sync_directory(CATALOG.parent)
+    except OSError:
+        emit(policy_event("applied", target, catalog, digest, "catalog_directory_sync_failed"), log)
+        return 2
+    try:
+        publish_sensor_target(target)
+    except (OSError, ValueError):
+        emit(policy_event("applied", target, catalog, digest, "sensor_target_publication_failed"), log)
+        return 2
+    try:
+        emit(policy_event("applied", target, catalog, digest, reason), log)
+    except OSError:
+        print("Policy is active. Run status --record to recover its receipt.", file=sys.stderr)
+        return 2
+    return 0
+
+
+def apply(payload_path, signature_path, log):
+    target = local_target()
+    digest, verified = None, None
+    try:
+        payload = read_input(payload_path, MAX_CATALOG_SIZE)
+        signature = read_input(signature_path, MAX_SIGNATURE)
         try:
-            payload = read_input(payload_path, MAX_CATALOG_SIZE)
-            signature = read_input(signature_path, MAX_SIGNATURE)
-            try:
-                catalog = parse_catalog(payload)
-            except (ValueError, RecursionError) as error:
-                raise Rejected("invalid_catalog") from error
-            if catalog["schema"] != 2:
-                raise Rejected("unsigned_catalog_schema")
-            keys = restricted_file(SIGNERS)
-            if not verify_ssh_signature(keys, catalog["signer"], NAMESPACE, payload, signature, CONFIG.parent):
-                raise Rejected("bad_signature")
-            verified = catalog
-            digest = hashlib.sha256(payload).hexdigest()
-            if catalog["target"] != target:
-                raise Rejected("wrong_target")
-            _, active = current_catalog(target)
-            if catalog["revision"] <= active.get("revision", 0):
-                raise Rejected("stale_or_replayed_revision")
-            publish_sensor_target(target)
-        except Rejected as error:
-            emit(policy_event("rejected", target, verified, digest, str(error)), log)
-            return 1
-        directory_fd = os.open(CATALOG.parent, os.O_RDONLY | os.O_CLOEXEC | os.O_DIRECTORY)
-        try:
-            update_catalog(payload)
-            try:
-                os.fsync(directory_fd)
-            except OSError:
-                emit(policy_event("applied", target, catalog, digest, "catalog_directory_sync_failed"), log)
-                return 2
-            try:
-                emit(policy_event("applied", target, catalog, digest), log)
-            except OSError:
-                print("Policy is active. Run status --record to recover its receipt.", file=sys.stderr)
-                return 2
-        finally:
-            os.close(directory_fd)
-        return 0
+            catalog = parse_catalog(payload)
+        except (ValueError, RecursionError) as error:
+            raise Rejected("invalid_catalog") from error
+        if catalog["schema"] != 2:
+            raise Rejected("unsigned_catalog_schema")
+        keys = restricted_file(SIGNERS)
+        if not verify_ssh_signature(keys, catalog["signer"], NAMESPACE, payload, signature, CONFIG.parent):
+            raise Rejected("bad_signature")
+        verified = catalog
+        digest = hashlib.sha256(payload).hexdigest()
+        if catalog["target"] != target:
+            raise Rejected("wrong_target")
+        _, checkpoint = read_checkpoint(target)
+        _, active = current_catalog(target, has_checkpoint=checkpoint is not None)
+        if catalog["revision"] <= max(active.get("revision", 0), (checkpoint or {}).get("revision", 0)):
+            raise Rejected("stale_or_replayed_revision")
+        if active.get("schema") == 1 and read_catalog_target(SIGNED_CATALOG_TARGET) is not None:
+            raise Rejected("active_catalog_invalid")
+        check_sensor_target(target)
+    except Rejected as error:
+        emit(policy_event("rejected", target, verified, digest, str(error)), log)
+        return 1
+    update_catalog(payload, destination=CHECKPOINT)
+    sync_directory(CHECKPOINT.parent)
+    return activate_catalog(payload, target, catalog, digest, log)
+
+
+def recover(log):
+    target = local_target()
+    payload, catalog = read_checkpoint(target)
+    if catalog is None:
+        raise Rejected("checkpoint_missing")
+    _, active = current_catalog(target, has_checkpoint=True, recover_invalid=True)
+    if active.get("revision", 0) > catalog["revision"]:
+        raise Rejected("checkpoint_older_than_active")
+    check_sensor_target(target)
+    return activate_catalog(payload, target, catalog, hashlib.sha256(payload).hexdigest(), log,
+                            reason="recovered_from_checkpoint")
 
 
 def main():
@@ -204,6 +259,7 @@ def main():
     install = commands.add_parser("apply", help="Verify and install a more recent catalog revision")
     install.add_argument("catalog", type=Path)
     install.add_argument("signature", type=Path)
+    commands.add_parser("recover", help="Restore the latest verified local checkpoint")
     status = commands.add_parser("status", help="Report the active catalog revision and digest")
     status.add_argument("--record", action="store_true", help="Write the current state to the audit log")
     commands.add_parser("prepare-sensor", help="Restore the public target for an already applied signed revision")
@@ -213,9 +269,9 @@ def main():
     try:
         protected_directory(CONFIG.parent)
         protected_directory(CATALOG.parent)
-        if args.action == "apply":
-            with open_log() as log:
-                return apply(args.catalog, args.signature, log)
+        if args.action in ("apply", "recover"):
+            with open_log() as log, catalog_lock():
+                return apply(args.catalog, args.signature, log) if args.action == "apply" else recover(log)
         target = local_target()
         digest, catalog = current_catalog(target)
         if args.action == "prepare-sensor":
