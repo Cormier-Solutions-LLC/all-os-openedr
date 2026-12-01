@@ -51,6 +51,17 @@ PYTHON_LIBRARIES = (
     str(DEBIAN_AMD64_LIBRARIES / "libexpat.so.1"),
     str(DEBIAN_AMD64_LIBRARIES / "libz.so.1"),
 )
+NODE_EXECUTABLE = Path("/usr/bin/node")
+NODE_LIBRARIES = tuple(str(DEBIAN_AMD64_LIBRARIES / name) for name in (
+    "libnode.so.115", "libz.so.1", "libuv.so.1", "libbrotlidec.so.1", "libbrotlienc.so.1",
+    "libcares.so.2", "libnghttp2.so.14", "libcrypto.so.3", "libssl.so.3", "libicui18n.so.76",
+    "libicuuc.so.76", "libstdc++.so.6", "libgcc_s.so.1", "libbrotlicommon.so.1", "libzstd.so.1",
+    "libicudata.so.76",
+))
+NODE_BUILTINS = tuple(Path("/usr/share/nodejs") / name for name in (
+    "cjs-module-lexer/lexer.js", "cjs-module-lexer/dist/lexer.js", "undici/undici-fetch.js",
+    "acorn/dist/acorn.js", "acorn-walk/dist/walk.js", "minimatch/dist/cjs/index.bundle.js",
+))
 SCRIPT_PATHS = {
     b"/bin/sh": "dash",
     b"/usr/bin/sh": "dash",
@@ -62,12 +73,20 @@ SCRIPT_PATHS = {
     b"/usr/bin/python3": "python3.13",
     b"/bin/python3.13": "python3.13",
     b"/usr/bin/python3.13": "python3.13",
+    b"/bin/node": "node",
+    b"/usr/bin/node": "node",
+    b"/bin/nodejs": "node",
+    b"/usr/bin/nodejs": "node",
 }
-SCRIPT_NAMES = {b"sh": "dash", b"dash": "dash", b"bash": "bash", b"python3": "python3.13", b"python3.13": "python3.13"}
+SCRIPT_NAMES = {
+    b"sh": "dash", b"dash": "dash", b"bash": "bash", b"python3": "python3.13", b"python3.13": "python3.13",
+    b"node": "node", b"nodejs": "node",
+}
 SCRIPT_OPTIONS = {
     "dash": (b"-e", b"-u", b"-eu", b"-ue"),
     "bash": (b"-e", b"-u", b"-eu", b"-ue"),
     "python3.13": (b"-u",),
+    "node": (),
 }
 
 
@@ -250,16 +269,36 @@ def python_runtime_bindings():
             "--ro-bind", str(PYTHON_STDLIB), str(PYTHON_STDLIB)]
 
 
+def node_runtime_bindings():
+    if not os.access(NODE_EXECUTABLE, os.X_OK):
+        raise ValueError("The Debian Node.js interpreter must be executable")
+    bindings = []
+    # Debian builds Node with these built-ins stored in individual package files.
+    for path in (NODE_EXECUTABLE, *NODE_BUILTINS):
+        if path.resolve(strict=True) != path or not path.is_file() or not os.access(path, os.R_OK):
+            raise ValueError(f"The Debian Node.js runtime requires a canonical regular file: {path}")
+        trusted_file(path)
+        bindings.extend(("--ro-bind", str(path), str(path)))
+    return [*bindings, *runtime_library_bindings(NODE_LIBRARIES)]
+
+
 def sandbox(snapshot, arguments, timeout, script, on_created, *, streams=None, document=None, export=None, cancelled=None,
             libraries=(), display=None):
     bindings = []
     python = script is not None and script[0] == "python3.13"
+    node = script is not None and script[0] == "node"
     if python:
         try:
             bindings = python_runtime_bindings()
         except (OSError, ValueError, RuntimeError):
             return LAUNCH_FAILED, "python_runtime_unavailable", None
         libraries = dict.fromkeys((*PYTHON_LIBRARIES, *libraries))
+    if node:
+        try:
+            bindings = node_runtime_bindings()
+        except (OSError, ValueError, RuntimeError):
+            return LAUNCH_FAILED, "node_runtime_unavailable", None
+        libraries = tuple(library for library in libraries if library not in NODE_LIBRARIES)
     if libraries:
         try:
             bindings.extend(runtime_library_bindings(libraries))
@@ -302,6 +341,10 @@ def sandbox(snapshot, arguments, timeout, script, on_created, *, streams=None, d
                     entrypoint.append(script[1][1])
             else:
                 entrypoint.extend(("--", PROGRAM))
+        elif node:
+            permissions = "0444"
+            entrypoint = [str(NODE_EXECUTABLE), "--jitless", "--no-expose-wasm", "--no-addons",
+                          "--no-global-search-paths", "--", PROGRAM]
         elif script is not None:
             shell, options = script
             permissions = "0444"
@@ -462,6 +505,9 @@ def contain_snapshot(snapshot, options, event, report, *, delegated, streams=Non
             return LAUNCH_FAILED
         event["openedr_containment_interpreter"] = script[0]
         if script[0] == "python3.13" and not options.allow_python:
+            report(event, "blocked", "interpreter_not_allowed")
+            return LAUNCH_FAILED
+        if script[0] == "node" and not getattr(options, "allow_node", False):
             report(event, "blocked", "interpreter_not_allowed")
             return LAUNCH_FAILED
     creation = {}
@@ -626,6 +672,7 @@ def main():
                         help="require containment for a staged program, including on a noexec execution volume")
     parser.add_argument("--timeout", type=int, metavar="SECONDS", default=30)
     parser.add_argument("--allow-python", action="store_true", help="allow contained Debian Python 3.13 scripts")
+    parser.add_argument("--allow-node", action="store_true", help="allow contained Debian Node.js scripts")
     parser.add_argument("program", type=Path)
     parser.add_argument("arguments", nargs=argparse.REMAINDER)
     options = parser.parse_args()

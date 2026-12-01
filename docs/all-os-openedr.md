@@ -641,9 +641,25 @@ Open a regular ELF or executable shebang script in Nautilus, or run it from the 
 
 Run the same workspace command with `--remove` to remove that directory from routing. The directory contents, other grants, and native IMA protection stay in place. Use the stock interpreter policy below to deny script reads by Debian's Bash, Dash, and Python in those workspaces. The read-protected intake applies kernel read protection to ordinary users. [Debian path resolution](https://manpages.debian.org/trixie/manpages-dev/openat2.2.en.html)
 
+#### Contain standalone Node.js scripts
+
+On Debian 13 amd64, install Debian's `nodejs` package and grant the enrolled account access to the isolated runtime.
+
+```sh
+sudo all-os-openedr-enroll-intake workspace alex /home/alex/Projects/example --allow-node
+```
+
+Launch an executable standalone CommonJS script from the enrolled shell or the managed Nautilus file action. Use `#!/usr/bin/node` or `#!/usr/bin/env node` without interpreter options. The broker checks the exact script bytes against the local catalog before launching the packaged runtime with a sealed copy. Arguments after the script are passed as data. The sandbox uses private scratch storage and the existing namespace and syscall restrictions. It disables the JIT, WebAssembly, native add-ons, and global module paths. Bundled Node modules such as `node:fs` are available. Project dependency trees, ES module entry points, and explicit `node script` commands through the stock runtime are outside the routed launch. [Debian Node.js package](https://packages.debian.org/trixie/nodejs)
+
+The grant applies to the account's enrolled download and workspace routes. Run the same workspace command with `--deny-node` to revoke it. For an administrator-managed staged application use `"node": true` in the application policy or `all-os-openedr-launch --allow-node` on the standalone launcher.
+
+The sandbox mounts the Debian interpreter, its shared libraries, and the six package files Debian uses for externalized built-ins. It refuses the launch when one of those runtime files is missing or fails the ownership checks. [Debian Node.js built-ins](https://sources.debian.org/src/nodejs/20.19.2%2Bdfsg-1%2Bdeb13u3/src/node_builtins.cc)
+
 #### Deny stock interpreter reads in enrolled workspaces
 
 On Debian 13 amd64 with AppArmor enabled, render a profile from the active workspace enrollment. Check for site profiles that already attach to Debian Bash, Dash, or Python 3.13 before installing it. The profile denies these interpreters all file reads under enrolled paths, including data or configuration opened by a script running from another directory. Other document readers retain their existing access. Run scripts in those folders through All OS OpenEDR Bash or Nautilus to use the local catalog and containment. AppArmor suppresses routine read denial messages to bound log traffic. Broker verdicts remain in the local event log.
+
+Add `--include-node` to the profile renderer to deny reads under those paths by new processes started from Debian's stock `node` and `nodejs` binaries. Check the stock Node.js mount paths for existing profiles before loading the rendered policy.
 
 ```sh
 (

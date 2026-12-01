@@ -2,6 +2,7 @@
 
 ## 0.6.0 preview
 
+- Contain standalone Node.js scripts in enrolled Debian 13 workspaces and optionally block stock Node.js reads in those folders.
 - Resume Debian health collection after a Wazuh collector restart and keep bounded local evidence for recovery across rotation.
 - Report protected download intake outages independently of the launch broker and Wazuh forwarding.
 - Preserve a local signed verdict checkpoint for offline recovery and continue rejecting old revisions when the active catalog is missing.
