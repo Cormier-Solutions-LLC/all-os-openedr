@@ -671,11 +671,26 @@ The grant applies to the account's enrolled download and workspace routes. Run t
 
 The sandbox mounts the Debian interpreter, its shared libraries, and the six package files Debian uses for externalized built-ins. It refuses the launch when one of those runtime files is missing or fails the ownership checks. [Debian Node.js built-ins](https://sources.debian.org/src/nodejs/20.19.2%2Bdfsg-1%2Bdeb13u3/src/node_builtins.cc)
 
+#### Run executable Perl scripts in containment
+
+On Debian 13 amd64, grant sandboxed base Perl for an already enrolled account and workspace. For ordinary workspace paths, render and load the stock interpreter policy below with `--include-perl` to enforce the broker route for file reads by Debian's Perl binaries. Run the executable script itself from the enrolled shell. The grant also applies to that account's managed download launches. Use `--deny-perl` with the same workspace command to withdraw the grant while keeping the workspace enrolled.
+
+```sh
+sudo all-os-openedr-enroll-intake workspace USER /home/USER/Apps --allow-perl
+./example.pl --literal-argument
+```
+
+Use a `#!/usr/bin/perl` or `#!/bin/perl` shebang, optionally with `-w`. Portable forms include `#!/usr/bin/env perl` and `#!/usr/bin/env -S perl -w`. The broker measures the sealed script, checks the local verdict before execution, and passes its arguments literally. Perl reads a read-only copy inside the sandbox. The runtime supplies the distro `perl-base` files, private scratch space, and a cleared environment. Perl's site startup customization is disabled. Script dependencies must be available in the base runtime or the selected input. [Debian Perl base files](https://packages.debian.org/trixie/amd64/perl-base/filelist) · [Perl startup options](https://perldoc.perl.org/perlrun)
+
+For a managed service, pass the executable script's absolute path to `all-os-openedr-launch --allow-perl` along with its existing catalog option. A named broker application can grant the same runtime with `"perl": true`. Direct `perl FILE` commands, inline source, stdin source, and third-party dependency trees have separate launch requirements and are outside this route.
+
 #### Deny stock interpreter reads in enrolled workspaces
 
 On Debian 13 amd64 with AppArmor enabled, render a profile from the active workspace enrollment. Check for site profiles that already attach to Debian Bash, Dash, or Python 3.13 before installing it. The profile denies these interpreters all file reads under enrolled paths, including data or configuration opened by a script running from another directory. Other document readers retain their existing access. Run scripts in those folders through All OS OpenEDR Bash or Nautilus to use the local catalog and containment. AppArmor suppresses routine read denial messages to bound log traffic. Broker verdicts remain in the local event log.
 
 Add `--include-node` to the profile renderer to deny reads under those paths by new processes started from Debian's stock `node` and `nodejs` binaries. Check the stock Node.js mount paths for existing profiles before loading the rendered policy.
+
+Add `--include-perl` to cover Debian 13's stock `perl` binary and packaged versioned aliases. Check for existing profiles before loading the policy. This option can be combined with `--include-node`.
 
 ```sh
 (

@@ -102,12 +102,13 @@ def render_profile(name, executables, libraries, reads, writes, protected_trees=
     return "\n".join(lines)
 
 
-def render_workspace_interpreters(folders, *, include_node=False):
+def render_workspace_interpreters(folders, *, include_node=False, include_perl=False):
     node = ",node,nodejs" if include_node else ""
+    perl = ",perl,perl5.40.1,perl5.40-x86_64-linux-gnu" if include_perl else ""
     lines = [
         "abi <abi/4.0>,",
         "",
-        f"profile all-os-openedr-workspace-stock /{{usr/,}}bin/{{bash,dash,python3.13{node}}} flags=(enforce) {{",
+        f"profile all-os-openedr-workspace-stock /{{usr/,}}bin/{{bash,dash,python3.13{node}{perl}}} flags=(enforce) {{",
         "  allow all,",
         "  /** pux,",
     ]
