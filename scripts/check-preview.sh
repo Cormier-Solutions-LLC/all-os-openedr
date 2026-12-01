@@ -2896,6 +2896,8 @@ cmp packaging/debian/all-os-openedr-launch@.service \
 grep -Fxq 'RuntimeMaxSec=180s' "$work/package/usr/lib/systemd/system/all-os-openedr-launch@.service"
 test -x "$work/package/usr/lib/all-os-openedr/all-os-openedr-ima-audit"
 test -x "$work/package/usr/bin/all-os-openedr-apparmor-policy"
+cmp packaging/debian/all-os-openedr-tcp-sensor "$work/package/etc/apparmor.d/all-os-openedr-tcp-sensor"
+grep -Fx 'AppArmorProfile=-all-os-openedr-tcp-sensor' "$work/package/usr/lib/systemd/system/all-os-openedr-tcp.service"
 test -x "$work/package/usr/bin/all-os-openedr-samba-policy"
 test -x "$work/package/usr/bin/all-os-openedr-response"
 test -x "$work/package/usr/bin/all-os-openedr-executable-policy"

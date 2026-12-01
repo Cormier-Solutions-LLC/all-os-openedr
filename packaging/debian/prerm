@@ -20,6 +20,10 @@ PY
                 all-os-openedr-launch.socket all-os-openedr-intake.socket all-os-openedr-containment-audit.service \
                 all-os-openedr-removable-storage.service all-os-openedr-removable-copies.service \
                 all-os-openedr-tcp.service all-os-openedr-dns.service all-os-openedr-protocol.service
+            if [ -x /usr/sbin/apparmor_parser ] && [ -r /sys/kernel/security/apparmor/profiles ] &&
+                grep -Eq '^all-os-openedr-tcp-sensor \((enforce|complain)\)$' /sys/kernel/security/apparmor/profiles; then
+                printf '%s\n' 'profile all-os-openedr-tcp-sensor {}' | /usr/sbin/apparmor_parser -R -K
+            fi
         fi
         deb-systemd-helper disable all-os-openedr.service all-os-openedr-lifecycle.service \
             all-os-openedr-file-provenance.service all-os-openedr-executable.service \
