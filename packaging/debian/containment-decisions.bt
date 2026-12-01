@@ -5,13 +5,16 @@ rawtracepoint:sched_process_fork
  !@owner[curtask->sessionid]/
 {
   @owner[curtask->sessionid] = pid;
+  @broker_mount[curtask->sessionid] = curtask->nsproxy->mnt_ns->ns.inum;
 }
 
 rawtracepoint:sched_process_exec
-/uid == $1 && @owner[curtask->sessionid] && !@mount_namespace[curtask->sessionid]/
+/uid == $1 && @owner[curtask->sessionid] && !@mount_namespace[curtask->sessionid] &&
+ curtask->nsproxy->mnt_ns->ns.inum != @broker_mount[curtask->sessionid]/
 {
   $program = str(((struct linux_binprm *)arg2)->filename);
-  if ($program == "/run/openedr/program" || $program == "/bin/dash" || $program == "/bin/bash") {
+  if ($program == "/run/openedr/program" || $program == "/bin/dash" || $program == "/bin/bash" ||
+      $program == "/usr/bin/python3.13" || $program == "/usr/bin/node" || $program == "/usr/bin/perl") {
     @mount_namespace[curtask->sessionid] = curtask->nsproxy->mnt_ns->ns.inum;
   }
 }
@@ -48,6 +51,7 @@ rawtracepoint:sched_process_exit
 {
   $session = curtask->sessionid;
   delete(@owner[$session]);
+  delete(@broker_mount[$session]);
   delete(@mount_namespace[$session]);
   delete(@samples[$session]);
 }
@@ -55,6 +59,7 @@ rawtracepoint:sched_process_exit
 END
 {
   clear(@owner);
+  clear(@broker_mount);
   clear(@mount_namespace);
   clear(@samples);
 }

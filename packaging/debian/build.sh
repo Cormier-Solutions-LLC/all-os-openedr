@@ -33,7 +33,7 @@ stock_shell_operand_version=$(sh "$root/packaging/debian/bash-containment/build-
 login_shell_version=$(sh "$root/packaging/debian/bash-containment/build-local.sh" --login-shell-version)
 stage=$(mktemp -d)
 trap 'rm -rf -- "$stage"' EXIT
-install -d "$stage/DEBIAN" "$stage/etc/apparmor.d" "$stage/usr/lib/all-os-openedr/all_os_openedr" \
+install -d "$stage/DEBIAN" "$stage/etc/apparmor.d/abstractions" "$stage/usr/lib/all-os-openedr/all_os_openedr" \
     "$stage/usr/lib/systemd/system" "$stage/usr/share/doc/all-os-openedr" \
     "$stage/usr/bin" "$stage/usr/share/all-os-openedr/wazuh" "$stage/usr/share/all-os-openedr/samba" \
     "$stage/usr/share/all-os-openedr/containment" "$stage/usr/share/all-os-openedr/storage" \
@@ -120,8 +120,13 @@ install -m 0644 "$root/packaging/debian/all-os-openedr.service" \
     "$root/packaging/debian/all-os-openedr-lifecycle.service" \
     "$root/packaging/debian/all-os-openedr-file-provenance.service" \
     "$root/packaging/debian/all-os-openedr-executable.service" "$stage/usr/lib/systemd/system/"
-install -m 0644 "$root/packaging/debian/all-os-openedr-tcp-sensor" "$stage/etc/apparmor.d/"
-printf '%s\n' /etc/apparmor.d/all-os-openedr-tcp-sensor > "$stage/DEBIAN/conffiles"
+install -m 0644 "$root/packaging/debian/all-os-openedr-bpftrace" "$stage/etc/apparmor.d/abstractions/"
+printf '%s\n' /etc/apparmor.d/abstractions/all-os-openedr-bpftrace > "$stage/DEBIAN/conffiles"
+for sensor in tcp dns containment-audit removable-copies; do
+    profile="all-os-openedr-$sensor-sensor"
+    install -m 0644 "$root/packaging/debian/$profile" "$stage/etc/apparmor.d/"
+    printf '%s\n' "/etc/apparmor.d/$profile" >> "$stage/DEBIAN/conffiles"
+done
 install -m 0755 "$root/packaging/debian/prerm" "$stage/DEBIAN/prerm"
 install -m 0755 "$root/packaging/debian/postinst" "$stage/DEBIAN/postinst"
 install -m 0755 "$root/packaging/debian/postrm" "$stage/DEBIAN/postrm"

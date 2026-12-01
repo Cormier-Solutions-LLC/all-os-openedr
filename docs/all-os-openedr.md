@@ -53,7 +53,7 @@ sudo systemctl status all-os-openedr-tcp.service
 sudo tail /var/log/all-os-openedr-tcp/events.jsonl
 ~~~
 
-On Debian 13, the package installs a dedicated AppArmor profile for the TCP service. The service and its tracing helper share the profile while the systemd capability limits and `NoNewPrivileges` apply. This supports using the TCP collector alongside workspace enforcement.
+On Debian 13, the package installs dedicated AppArmor profiles for TCP, DNS, containment activity and removable-copy tracing. On systems with AppArmor enabled, load the corresponding profile before starting a sensor. Each service and its tracing helper share their profile while the systemd capability limits and `NoNewPrivileges` apply.
 
 The sensor records IPv4 and IPv6 TCP connect attempts that reach the kernel transmit path, outbound establishment, inbound acceptance, listening sockets, and TCP closure. It records local and remote addresses and ports where applicable. Direction describes the process's socket operation. Asynchronous events retain the identity of the connecting, accepting, or listening process. An outbound attempt followed by closure without establishment can also occur on connection refusal.
 
@@ -136,6 +136,8 @@ Use file provenance on a mounted removable volume to trace its activity. Look fo
 #### Trace transfers to and from removable storage
 
 The opt-in transfer sensor uses bpftrace and kernel BTF on standard Debian 13 amd64. Mount a designated ext4 filesystem on a fixed disk and one on removable media. Give each filesystem a distinct UUID and use dedicated paths in the host mount namespace. Install `bpftrace` and `python3-pyudev`. Set `OPENEDR_FIXED_VOLUME` and `OPENEDR_REMOVABLE_VOLUME` to those mount paths in `/etc/default/all-os-openedr-removable-copies`, then start `all-os-openedr-removable-copies.service`. The sensor checks both mount identities and discards the tracing state when either mount changes.
+
+The shipped AppArmor profile grants directory access under `/media`, `/mnt`, and `/srv` so the sensor can check mount identities. For other locations, add directory read rules for the two canonical mount paths and their parent directories to `/etc/apparmor.d/local/all-os-openedr-removable-copies-sensor`, then reload `/etc/apparmor.d/all-os-openedr-removable-copies-sensor` before starting the service.
 
 `file.copy_observed` identifies a successful `sendfile` or supported kernel `copy_file_range` transfer between two files. `file.copy_inferred` identifies a successful buffered write that matched a recent read made by the same thread using the same buffer, byte count, and sampled prefix and suffix. The samples stay in the kernel tracer. A match describes a byte range and can be part of a larger copy. Short or all-zero samples, explicit pipes, vectored I/O, memory mapping, and other mount namespaces are outside this sensor's coverage. Protect access to the logs, which contain local paths.
 
@@ -391,7 +393,7 @@ On Debian 13 amd64 with kernel Audit, BTF, and syscall tracepoints, install `bpf
 Environment=OPENEDR_CONTAINMENT_AUDIT=1
 ```
 
-The delegated broker starts a fresh kernel Audit session under its dedicated account. The collector observes selected native amd64 file opens and socket creation after the sandboxed program starts. It scopes capture to that Audit session and the sandbox mount namespace. The Audit session identifies the managed launch, and the launch record preserves the authenticated requester UID. This works alongside the existing sandbox and seccomp filter. If a kernel security setting prevents tracing or Audit session creation, the launch policy still runs. [Debian bpftrace reference](https://manpages.debian.org/trixie/bpftrace/bpftrace.8.en.html)
+The delegated broker starts a fresh kernel Audit session under its dedicated account. The collector observes selected native amd64 file opens and socket creation when the binary or its supported shell, Python, Node.js, or Perl runtime starts inside the sandbox. It scopes capture to that Audit session and the sandbox mount namespace. The Audit session identifies the managed launch, and the launch record preserves the authenticated requester UID. This works alongside the existing sandbox and seccomp filter. If a kernel security setting prevents tracing or Audit session creation, the launch policy still runs. [Debian bpftrace reference](https://manpages.debian.org/trixie/bpftrace/bpftrace.8.en.html)
 
 Merge the packaged `containment-audit-localfile.xml` into the same Wazuh agent configuration as the launch log. Reserve Wazuh rule 110124. Configure retention for the local audit output and index these fields with template version 13 or add the new properties from that template to the current write index.
 

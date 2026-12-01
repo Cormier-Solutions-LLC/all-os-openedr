@@ -1,0 +1,32 @@
+  #include <abstractions/base>
+
+  capability bpf,
+  capability perfmon,
+  signal (receive) peer=unconfined,
+
+  /usr/bin/python3.[1-9][0-9] rix,
+  /usr/bin/bpftrace rix,
+  /usr/bin/dash rix,
+  # The TCP program uses the shipped kernel BTF data without an external compiler.
+  deny /usr/lib/llvm-19/bin/clang x,
+  /usr/lib/python3.[1-9][0-9]/** mr,
+  /usr/local/lib/python3.[1-9][0-9]/dist-packages/ r,
+  /usr/lib/all-os-openedr/ r,
+  /usr/lib/all-os-openedr/all_os_openedr/** r,
+
+  /etc/hostname r,
+  /etc/debian_version r,
+  /etc/nsswitch.conf r,
+  /etc/passwd r,
+  /boot/config-* r,
+  /proc/sys/kernel/osrelease r,
+  /proc/sys/kernel/randomize_va_space r,
+  /proc/sys/kernel/random/boot_id r,
+  @{PROC}/@{pid}/ns/* r,
+  # The PID namespace inode can appear as a disconnected nsfs path.
+  /pid r,
+  /sys/kernel/btf/** r,
+  /sys/kernel/security/lockdown r,
+  /sys/kernel/debug/kprobes/blacklist r,
+  /sys/kernel/tracing/** r,
+  /sys/kernel/debug/tracing/** r,

@@ -12,17 +12,22 @@ if [ "$1" = configure ]; then
 fi
 if [ "$1" = configure ] && [ -d /run/systemd/system ]; then
     if [ -r /sys/kernel/security/apparmor/profiles ] &&
-        [ -x /usr/sbin/apparmor_parser ] &&
-        [ ! -e /etc/apparmor.d/disable/all-os-openedr-tcp-sensor ] &&
-        [ ! -L /etc/apparmor.d/disable/all-os-openedr-tcp-sensor ] &&
-        [ -f /etc/apparmor.d/all-os-openedr-tcp-sensor ]; then
-        profile_mode=
-        if [ -e /etc/apparmor.d/force-complain/all-os-openedr-tcp-sensor ] ||
-            [ -L /etc/apparmor.d/force-complain/all-os-openedr-tcp-sensor ]; then
-            profile_mode=-C
-        fi
-        /usr/sbin/apparmor_parser -r -K ${profile_mode:+"$profile_mode"} /etc/apparmor.d/all-os-openedr-tcp-sensor ||
-            printf '%s\n' 'OpenEDR could not load the optional TCP AppArmor profile.' >&2
+        [ -x /usr/sbin/apparmor_parser ]; then
+        for sensor in tcp dns containment-audit removable-copies; do
+            profile="all-os-openedr-$sensor-sensor"
+            if [ -e "/etc/apparmor.d/disable/$profile" ] ||
+                [ -L "/etc/apparmor.d/disable/$profile" ] ||
+                [ ! -f "/etc/apparmor.d/$profile" ]; then
+                continue
+            fi
+            profile_mode=
+            if [ -e "/etc/apparmor.d/force-complain/$profile" ] ||
+                [ -L "/etc/apparmor.d/force-complain/$profile" ]; then
+                profile_mode=-C
+            fi
+            /usr/sbin/apparmor_parser -r -K ${profile_mode:+"$profile_mode"} "/etc/apparmor.d/$profile" ||
+                printf 'OpenEDR could not load the optional %s AppArmor profile.\n' "$sensor" >&2
+        done
     fi
     systemctl daemon-reload
     if [ -n "${2:-}" ]; then

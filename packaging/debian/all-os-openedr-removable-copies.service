@@ -1,6 +1,7 @@
 [Unit]
 Description=All OS OpenEDR removable file transfer evidence
 After=local-fs.target
+After=apparmor.service
 
 [Service]
 Type=simple
@@ -11,6 +12,7 @@ LogsDirectory=all-os-openedr-removable-copies
 LogsDirectoryMode=0750
 UMask=0077
 NoNewPrivileges=yes
+AppArmorProfile=all-os-openedr-removable-copies-sensor
 CapabilityBoundingSet=CAP_BPF CAP_PERFMON
 LimitMEMLOCK=infinity
 RestrictAddressFamilies=AF_UNIX

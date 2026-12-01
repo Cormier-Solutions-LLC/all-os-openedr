@@ -1,0 +1,12 @@
+abi <abi/3.0>,
+#include <tunables/global>
+
+profile all-os-openedr-dns-sensor flags=(enforce,attach_disconnected) {
+  #include <abstractions/all-os-openedr-bpftrace>
+  signal (send, receive) peer=all-os-openedr-dns-sensor,
+  /usr/share/all-os-openedr/network/dns-observations.bt r,
+
+  /var/log/all-os-openedr-dns/ r,
+  /var/log/all-os-openedr-dns/events.lock rwk,
+  /var/log/all-os-openedr-dns/events.jsonl{,.[1-3]} rw,
+}
