@@ -1304,19 +1304,19 @@ def service(connection, *, intake_only=False):
                  and (not perl_stdin or source_mode == "-" or not request.get("arguments")))
     elif intake_viewer:
         valid = (request.keys() <= {"application", "intake_document", "document_selection", "document", "interactive",
-                                    "graphical", "viewer_ready"}
+                                    "graphical", "viewer_ready", "x11"}
                  and isinstance(name, str) and APPLICATION.fullmatch(name) and request.get("document") is True
                  and ("viewer_ready" not in request or request["viewer_ready"] is True and request.get("graphical") is True)
                  and isinstance(intake_document, str) and isinstance(document_selection, str)
                  and FILE_IDENTITY.fullmatch(document_selection))
     elif intake_only:
-        valid = (request.keys() <= {"download", "intake_path", "arguments", "terminal_selection", "split_output",
+        valid = (request.keys() <= {"download", "intake_path", "arguments", "terminal_selection", "split_output", "x11",
                                     *SCRIPT_OPERANDS, *IO_OPTIONS}
                  and request.get("download") is True and isinstance(intake_path, str)
                  and ("terminal_selection" not in request or request.get("interactive") is True
                       and isinstance(identity, str) and FILE_IDENTITY.fullmatch(identity)))
     elif download:
-        valid = (request.keys() <= {"download", "arguments", "split_output", "terminal_selection", "ordinary_kind",
+        valid = (request.keys() <= {"download", "arguments", "split_output", "terminal_selection", "ordinary_kind", "x11",
                                     *SCRIPT_OPERANDS, *IO_OPTIONS}
                  and request["download"] is True
                  and ("terminal_selection" not in request or operand_field is not None or ordinary_kind is not None)
@@ -1324,10 +1324,11 @@ def service(connection, *, intake_only=False):
                       and operand_field is None and isinstance(identity, str) and FILE_IDENTITY.fullmatch(identity)
                       and (request.get("interactive") is True or ordinary_kind == "elf" and request.get("graphical") is True)))
     else:
-        valid = (request.keys() <= {"application", *IO_OPTIONS} and isinstance(name, str)
+        valid = (request.keys() <= {"application", "x11", *IO_OPTIONS} and isinstance(name, str)
                  and APPLICATION.fullmatch(name))
     if (not valid or not valid_arguments(request.get("arguments", []))
             or any(request.get(key, True) is not True for key in IO_OPTIONS)
+            or ("x11" in request and (request["x11"] is not True or request.get("graphical") is not True))
             or ("split_output" in request and (split_output is not True or request.get("interactive") is not True))
             or (operand_field is not None and (len(operand_fields) != 1 or request[operand_field] is not True
                                                or split_output is not True or not isinstance(identity, str)
@@ -1404,6 +1405,7 @@ def service(connection, *, intake_only=False):
         catalog=catalog, arguments=request.get("arguments", app["arguments"]),
         timeout=app.get("viewer_session_seconds", LAUNCH_TIMEOUT) if graphical_viewer else LAUNCH_TIMEOUT,
         catalog_target=download_app.get("catalog_target"),
+        x11=request.get("x11", False),
         script_operand=script_operand, script_input=script_input,
         allow_python=app.get("python", False) or uid in app.get("python_uids", ()),
         allow_node=app.get("node", False) or uid in app.get("node_uids", ()),
@@ -1868,11 +1870,14 @@ def client_main(args=None, *, input_enabled=True, expected_document=None, report
     display_mode = parser.add_mutually_exclusive_group()
     display_mode.add_argument("--interactive", action="store_true", help="connect standard input and plain-text output")
     display_mode.add_argument("--graphical", action="store_true", help="open a nested window in a local Wayland session")
+    parser.add_argument("--x11", action="store_true", help="use a private X11 display with --graphical")
     document_source = parser.add_mutually_exclusive_group()
     document_source.add_argument("--document", type=Path, help="provide a read-only copy of a selected local file")
     document_source.add_argument("--intake-document", type=Path, help="open a protected intake document with an approved viewer")
     parser.add_argument("--export", type=Path, help="save a successful export as a new local file")
     options = parser.parse_args(args)
+    if options.x11 and not options.graphical:
+        parser.error("--x11 requires --graphical")
     if (options.application is None) == (options.download is None):
         parser.error("Choose an enrolled application or use --download FILE")
     if options.intake_only and options.download is None:
@@ -1963,6 +1968,8 @@ def client_main(args=None, *, input_enabled=True, expected_document=None, report
                 request[options.operand_field] = True
             if options.graphical:
                 request["graphical"] = True
+            if options.x11:
+                request["x11"] = True
             if announce_viewer:
                 request["viewer_ready"] = True
             if document is not None or intake_document is not None:
