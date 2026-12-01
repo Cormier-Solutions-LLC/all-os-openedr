@@ -42,15 +42,25 @@ def local_group(value):
     return group
 
 
-def render_share(name, path, readers, writers):
+def account_name(value):
+    if not re.fullmatch(r"[a-z_][a-z0-9_-]{0,63}", value):
+        raise argparse.ArgumentTypeError("Use a literal local Unix account name")
+    return value
+
+
+def render_share(name, path, readers, writers, denied_users=()):
     if readers.gr_gid == writers.gr_gid:
         raise ValueError("Configure distinct reader and writer groups")
-    return "\n".join((
+    settings = [
         f"[{name}]",
         f"    path = {path}",
         "    guest ok = no",
         "    read only = yes",
         f"    valid users = @{readers.gr_name} @{writers.gr_name}",
+    ]
+    if denied_users:
+        settings.append(f"    invalid users = {' '.join(dict.fromkeys(denied_users))}")
+    settings.extend((
         f"    write list = @{writers.gr_name}",
         "    admin users =",
         "    force user =",
@@ -65,6 +75,7 @@ def render_share(name, path, readers, writers):
         "    full_audit:facility = LOCAL6",
         "    full_audit:priority = NOTICE",
     ))
+    return "\n".join(settings)
 
 
 def main():
@@ -73,9 +84,12 @@ def main():
     parser.add_argument("--directory", required=True, type=export_directory)
     parser.add_argument("--readers-group", required=True, type=local_group)
     parser.add_argument("--writers-group", required=True, type=local_group)
+    parser.add_argument("--deny-user", action="append", default=[], type=account_name,
+                        help="deny a local account on this share, including members of the writer group")
     options = parser.parse_args()
     try:
-        print(render_share(options.share, options.directory, options.readers_group, options.writers_group))
+        print(render_share(options.share, options.directory, options.readers_group, options.writers_group,
+                           options.deny_user))
     except ValueError as error:
         parser.error(str(error))
     return 0
