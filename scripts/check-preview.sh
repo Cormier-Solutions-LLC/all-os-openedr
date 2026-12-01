@@ -1528,6 +1528,8 @@ with TemporaryDirectory() as temporary:
             ("--run-node-eval", {"node_command": "eval"}, "console.log('café');\n\n"),
             ("--run-node-module-eval", {"node_command": "eval", "node_module": True}, "import 'node:fs';\n"),
             ("--run-node-print", {"node_command": "print"}, "process.argv.slice(1)\n"),
+            ("--run-perl-e", {"perl_command": "e"}, "print qq(café)\n"),
+            ("--run-perl-E", {"perl_command": "E"}, "say qq(café)\n\n"),
         ):
             with patch("all_os_openedr.launch_broker.socket.socket") as client_socket, \
                     patch("all_os_openedr.launch_broker.send_message") as send, \
@@ -1552,6 +1554,8 @@ with TemporaryDirectory() as temporary:
             ("--run-node-stdin", "", [], {"node_stdin": ""}),
             ("--run-node-module-stdin", "-", ["a b", ""], {"node_stdin": "-", "node_module": True}),
             ("--run-node-module-stdin", "", [], {"node_stdin": "", "node_module": True}),
+            ("--run-perl-stdin", "-", ["a b", ""], {"perl_stdin": "-"}),
+            ("--run-perl-stdin", "", [], {"perl_stdin": ""}),
             ("--run-bash-stdin", "/usr/bin/bash", [], {"shell_stdin": "bash", "shell_name": "/usr/bin/bash"}),
             ("--run-dash-stdin", "sh", ["a b", ""], {"shell_stdin": "dash", "shell_name": "sh"}),
         ):
@@ -1901,6 +1905,10 @@ for request in ({"download": "path"}, {"download": True, "application": "fixture
                 {"download": True, "interactive": True, "split_output": True, "node_command": True},
                 {"download": True, "interactive": True, "split_output": True, "node_stdin": "", "arguments": ["extra"]},
                 {"download": True, "interactive": True, "split_output": True, "node_stdin": "-", "node_command": "eval"},
+                {"download": True, "interactive": True, "split_output": True, "perl_command": "eval"},
+                {"download": True, "interactive": True, "split_output": True, "perl_stdin": "", "arguments": ["extra"]},
+                {"download": True, "interactive": True, "split_output": True, "perl_stdin": "-", "perl_command": "e"},
+                {"download": True, "interactive": True, "split_output": True, "perl_command": "E", "export": True},
                 {"download": True, "interactive": True, "split_output": True, "node_command": "print", "node_module": True},
                 {"download": True, "interactive": True, "split_output": True, "node_command": "eval", "node_module": 1},
                 {"download": True, "interactive": True, "split_output": True, "node_project": 1},
@@ -2550,6 +2558,7 @@ bash_startup_policy_version=$(sh packaging/debian/bash-containment/build-local.s
 bash_python_operand_version=$(sh packaging/debian/bash-containment/build-local.sh --python-operand-version)
 bash_node_operand_version=$(sh packaging/debian/bash-containment/build-local.sh --node-operand-version)
 bash_perl_operand_version=$(sh packaging/debian/bash-containment/build-local.sh --perl-operand-version)
+bash_perl_source_version=$(sh packaging/debian/bash-containment/build-local.sh --perl-source-version)
 bash_node_source_version=$(sh packaging/debian/bash-containment/build-local.sh --node-source-version)
 bash_python_command_version=$(sh packaging/debian/bash-containment/build-local.sh --python-command-version)
 bash_python_stdin_version=$(sh packaging/debian/bash-containment/build-local.sh --python-stdin-version)
@@ -2560,7 +2569,7 @@ bash_shell_stdin_version=$(sh packaging/debian/bash-containment/build-local.sh -
 stock_shell_operand_version=$(sh packaging/debian/bash-containment/build-local.sh --stock-shell-operand-version)
 login_shell_version=$(sh packaging/debian/bash-containment/build-local.sh --login-shell-version)
 test "$(dpkg-deb --field "$package" Provides)" = \
-    "all-os-openedr-graphical-intake-selector (= $selector_version), all-os-openedr-shell-selector (= $bash_selector_version), all-os-openedr-shell-operands (= $bash_operand_version), all-os-openedr-shell-source-policy (= $bash_source_policy_version), all-os-openedr-shell-startup-policy (= $bash_startup_policy_version), all-os-openedr-shell-python-operand (= $bash_python_operand_version), all-os-openedr-shell-node-operand (= $bash_node_operand_version), all-os-openedr-shell-perl-operand (= $bash_perl_operand_version), all-os-openedr-shell-node-source (= $bash_node_source_version), all-os-openedr-shell-python-command (= $bash_python_command_version), all-os-openedr-shell-python-stdin (= $bash_python_stdin_version), all-os-openedr-shell-python-console (= $bash_python_console_version), all-os-openedr-shell-python-module (= $bash_python_module_version), all-os-openedr-shell-command (= $bash_shell_command_version), all-os-openedr-shell-stdin (= $bash_shell_stdin_version), all-os-openedr-stock-shell-operand (= $stock_shell_operand_version), all-os-openedr-login-shell (= $login_shell_version)"
+    "all-os-openedr-graphical-intake-selector (= $selector_version), all-os-openedr-shell-selector (= $bash_selector_version), all-os-openedr-shell-operands (= $bash_operand_version), all-os-openedr-shell-source-policy (= $bash_source_policy_version), all-os-openedr-shell-startup-policy (= $bash_startup_policy_version), all-os-openedr-shell-python-operand (= $bash_python_operand_version), all-os-openedr-shell-node-operand (= $bash_node_operand_version), all-os-openedr-shell-perl-operand (= $bash_perl_operand_version), all-os-openedr-shell-perl-source (= $bash_perl_source_version), all-os-openedr-shell-node-source (= $bash_node_source_version), all-os-openedr-shell-python-command (= $bash_python_command_version), all-os-openedr-shell-python-stdin (= $bash_python_stdin_version), all-os-openedr-shell-python-console (= $bash_python_console_version), all-os-openedr-shell-python-module (= $bash_python_module_version), all-os-openedr-shell-command (= $bash_shell_command_version), all-os-openedr-shell-stdin (= $bash_shell_stdin_version), all-os-openedr-stock-shell-operand (= $stock_shell_operand_version), all-os-openedr-login-shell (= $login_shell_version)"
 previous=
 for version in 0.1.0-nightly.20260101.gffffffffffff 0.1.0-nightly.20260101.r.9.gffffffffffff \
     0.1.0-nightly.20260101.r.10.g000000000000 0.1.0; do

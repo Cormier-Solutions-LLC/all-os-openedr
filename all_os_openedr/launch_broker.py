@@ -915,8 +915,9 @@ def valid_shell_name(name):
 
 
 def run_interpreter_source(command, arguments, *, stdin_operand=None, console=False, module_archive=None, shell=None,
-                           node_mode=None, node_module=False, project=None):
-    interpreter = "Node.js" if node_mode is not None else "Shell" if shell is not None else "Python"
+                           node_mode=None, node_module=False, project=None, perl_mode=None):
+    interpreter = ("Perl" if perl_mode is not None else "Node.js" if node_mode is not None
+                   else "Shell" if shell is not None else "Python")
     shell_stdin = shell is not None and stdin_operand is not None
     if console and (sys.stdin is None or not sys.stdin.isatty()):
         print("Contained Python console requires a terminal", file=sys.stderr)
@@ -943,6 +944,11 @@ def run_interpreter_source(command, arguments, *, stdin_operand=None, console=Fa
         request.update(shell_stdin=shell, shell_name=stdin_operand)
     elif shell is not None:
         request["shell_command"] = shell
+    elif perl_mode is not None:
+        if stdin_operand is None:
+            request["perl_command"] = perl_mode
+        else:
+            request["perl_stdin"] = stdin_operand
     elif node_mode is not None:
         if node_mode == "project":
             request.update(node_project=True, terminal_selection=project[0])
@@ -1234,6 +1240,8 @@ def service(connection, *, intake_only=False):
     node_project = "node_project" in request
     node_console = "node_repl" in request
     node_source = node_console or node_project or node_stdin or "node_command" in request
+    perl_stdin = "perl_stdin" in request
+    perl_source = perl_stdin or "perl_command" in request
     operand_fields = request.keys() & SCRIPT_OPERANDS.keys()
     operand_field = next(iter(operand_fields), None)
     ordinary_kind = request.get("ordinary_kind")
@@ -1278,6 +1286,14 @@ def service(connection, *, intake_only=False):
                      and ("node_module" not in request or request["node_module"] is True
                           and (node_stdin or source_mode == "eval"))
                      and (not node_stdin or source_mode == "-" or not request.get("arguments")))
+    elif perl_source:
+        required = ("download", "interactive", "split_output")
+        source_field = "perl_stdin" if perl_stdin else "perl_command"
+        source_mode = request[source_field]
+        valid = (not intake_only and request.keys() <= {*required, "arguments", source_field}
+                 and all(request.get(field) is True for field in required)
+                 and source_mode in (("", "-") if perl_stdin else ("e", "E"))
+                 and (not perl_stdin or source_mode == "-" or not request.get("arguments")))
     elif intake_viewer:
         valid = (request.keys() <= {"application", "intake_document", "document_selection", "document", "interactive",
                                     "graphical", "viewer_ready"}
@@ -1365,6 +1381,11 @@ def service(connection, *, intake_only=False):
         script_input = ("stdin", request["node_stdin"], input_type) if node_stdin else (
             "command", request["node_command"], input_type,
         )
+    elif perl_source:
+        event["openedr_containment_application"] = "Perl standard input" if perl_stdin else "Perl command"
+        event["openedr_containment_interpreter"] = "perl"
+        script_operand = "perl"
+        script_input = ("stdin", request["perl_stdin"]) if perl_stdin else ("command", request["perl_command"])
     requested = request.keys() & set(IO_OPTIONS)
     for key in IO_OPTIONS:
         if key in requested and not (app.get(key, False) or uid in app.get(f"{key}_uids", ())):
@@ -1382,7 +1403,8 @@ def service(connection, *, intake_only=False):
     )
     if python_console or node_console:
         options.timeout = CONSOLE_TIMEOUT
-    if (python_source and not options.allow_python) or (node_source and not options.allow_node):
+    if ((python_source and not options.allow_python) or (node_source and not options.allow_node)
+            or (perl_source and not options.allow_perl)):
         block("interpreter_not_allowed")
         return
     if node_console:
@@ -1461,8 +1483,9 @@ def service(connection, *, intake_only=False):
                         if (not stat.S_ISDIR(info.st_mode) or info.st_uid != uid
                                 or root not in app.get("node_projects", {}).get(str(uid), ())):
                             raise ValueError("Node.js project directory is outside the enrolled scope")
-                    elif python_source or shell_source or node_source:
-                        limit = STDIN_SOURCE_LIMIT if python_stdin or shell_stdin or node_stdin else COMMAND_SOURCE_LIMIT
+                    elif python_source or shell_source or node_source or perl_source:
+                        limit = (STDIN_SOURCE_LIMIT if python_stdin or shell_stdin or node_stdin or perl_stdin
+                                 else COMMAND_SOURCE_LIMIT)
                     snapshot = stack.enter_context(receive_snapshot(
                         connection, limit=limit, name="openedr-download", timeout=DOWNLOAD_TIMEOUT,
                     ))
@@ -1475,7 +1498,7 @@ def service(connection, *, intake_only=False):
                             raise ValueError("Node.js project directory changed before launch")
                         options.script_input = ("project", entry, files)
                         event["openedr_node_project_entry"] = entry
-                    elif shell_source or node_source:
+                    elif shell_source or node_source or perl_source:
                         fd = snapshot.fileno()
                         size = os.fstat(fd).st_size
                         source = os.pread(fd, size, 0)
@@ -1758,6 +1781,13 @@ def client_main(args=None, *, input_enabled=True, expected_document=None, report
         print("Select a Node.js entry from the enrolled project root", file=sys.stderr)
         return LAUNCH_FAILED
     if len(args) >= 4 and args[1] == "" and args[3] == "--":
+        if args[0] in ("--run-perl-e", "--run-perl-E"):
+            return run_interpreter_source(args[2], args[4:], perl_mode=args[0][-1])
+        if args[0] == "--run-perl-stdin" and args[2] in ("", "-"):
+            if sys.stdin is None or sys.stdin.isatty():
+                print("Contained Perl program input requires a noninteractive input stream", file=sys.stderr)
+                return LAUNCH_FAILED
+            return run_interpreter_source(None, args[4:], stdin_operand=args[2], perl_mode="stdin")
         if args[0] == "--run-node-module-eval":
             return run_interpreter_source(args[2], args[4:], node_mode="eval", node_module=True)
         if args[0] in ("--run-node-stdin", "--run-node-module-stdin") and args[2] in ("", "-"):

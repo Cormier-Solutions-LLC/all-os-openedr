@@ -10,7 +10,7 @@
 +#include <sys/wait.h>
 
  #if !defined (errno)
-@@ -5948,4 +5953,750 @@
+@@ -5948,4 +5953,773 @@
  /* Call execve (), handling interpreting shell scripts, and handling
     exec failures. */
 +static char *const openedr_environment[] = {"PATH=/usr/bin:/bin", "LANG=C.UTF-8", (char *) 0};
@@ -560,8 +560,31 @@
 +    source = args[++index];
 +  if (source == 0 || STREQ (source, "-") || (index == 1 && source[0] == '-'))
 +    {
-+      if (openedr_selection ("", -1, "--match-perl-operand", identity) == OPENEDR_UNENROLLED)
++      route = openedr_selection ("", -1, "--match-shell-command", identity);
++      if (route == OPENEDR_UNENROLLED)
 +        return 0;
++      if (route == OPENEDR_CONTAINED)
++        {
++          if ((source == 0 || STREQ (source, "-")) && !isatty (STDIN_FILENO))
++            return openedr_client_launch ("--run-perl-stdin", source ? source : "", identity,
++                                          args + index + (source != 0));
++          if (index == 1 && source && source[0] == '-' && (source[1] == 'e' || source[1] == 'E'))
++            {
++              const char *expression = source + 2;
++              char **arguments = args + 2;
++              if (*expression == '\0')
++                expression = *arguments ? *arguments++ : 0;
++              if (expression)
++                {
++                  if (*arguments && STREQ (*arguments, "--"))
++                    arguments++;
++                  else if (*arguments && **arguments == '-')
++                    return EX_NOEXEC;
++                  return openedr_client_launch (source[1] == 'e' ? "--run-perl-e" : "--run-perl-E",
++                                                expression, identity, arguments);
++                }
++            }
++        }
 +      if (index == 1 && source && args[2] == 0 &&
 +          (STREQ (source, "-v") || STREQ (source, "--version") || STREQ (source, "-h") || STREQ (source, "--help")))
 +        {
@@ -569,7 +592,7 @@
 +          execveat (interpreter, "", query, openedr_environment, AT_EMPTY_PATH);
 +          return EX_NOEXEC;
 +        }
-+      fprintf (stderr, "%s\n", _("OpenEDR requires a managed Perl script file operand"));
++      fprintf (stderr, "%s\n", _("OpenEDR refused the unsupported enrolled Perl invocation"));
 +      return EX_NOEXEC;
 +    }
 +  selected = open (source, O_PATH | O_CLOEXEC);
@@ -761,7 +784,7 @@
 +
  int
  shell_execve (command, args, env)
-@@ -5956,4 +6698,14 @@
+@@ -5956,4 +6721,14 @@
    char sample[HASH_BANG_BUFSIZ];
    int sample_len;
 +
@@ -776,7 +799,7 @@
 +    return i;
 
    SETOSTYPE (0);		/* Some systems use for USG/POSIX semantics */
-@@ -5962,4 +6723,11 @@
+@@ -5962,4 +6746,11 @@
    CHECK_TERMSIG;
    SETOSTYPE (1);
 +

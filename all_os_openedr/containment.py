@@ -315,6 +315,16 @@ def perl_runtime_bindings():
             "--ro-bind", str(PERL_BASE), str(PERL_BASE), *runtime_library_bindings((PERL_LIBCRYPT,))]
 
 
+def sealed_inline_entrypoint(entrypoint, fd, switch, name):
+    # Pass the sealed source as one native interpreter argument, without changing stdin.
+    bootstrap = (f'exec 3<{PROGRAM} || exit {LAUNCH_FAILED}; '
+                 'LC_ALL=C; IFS= read -r -d "" source <&3 || :; exec 3<&-; '
+                 f'test "${{#source}}" = "$1" || exit {LAUNCH_FAILED}; '
+                 f'mode=$2; shift 2; exec {shlex.join(entrypoint)} '
+                 '"$mode" "$source" -- "$@"')
+    return ["/bin/bash", "--noprofile", "--norc", "-c", bootstrap, name, str(os.fstat(fd).st_size), switch]
+
+
 def sandbox(snapshot, arguments, timeout, script, on_created, *, streams=None, document=None, export=None, cancelled=None,
             libraries=(), display=None):
     bindings = []
@@ -387,7 +397,15 @@ def sandbox(snapshot, arguments, timeout, script, on_created, *, streams=None, d
                 entrypoint.extend(("--", PROGRAM))
         elif perl:
             permissions = "0444"
-            entrypoint = [str(PERL_EXECUTABLE), "-f", *script[1], "--", PROGRAM]
+            entrypoint = [str(PERL_EXECUTABLE), "-f"]
+            if script[1][:1] == ("command",):
+                runtime += BASH_AMD64
+                entrypoint = sealed_inline_entrypoint(entrypoint, fd, "-" + script[1][1], "openedr-perl")
+            elif source_stdin:
+                if script[1][1]:
+                    entrypoint.append(script[1][1])
+            else:
+                entrypoint.extend((*script[1], "--", PROGRAM))
         elif node:
             permissions = "0444"
             entrypoint = [str(NODE_EXECUTABLE), "--jitless", "--no-expose-wasm", "--no-addons",
@@ -403,14 +421,7 @@ def sandbox(snapshot, arguments, timeout, script, on_created, *, streams=None, d
                 runtime += BASH_AMD64
                 flag = {"eval": "--eval", "print": "--print"}[script[1][1]]
                 input_type = "--input-type=" + script[1][2]
-                # Read only the sealed source and pass it as a single native Node operand.
-                bootstrap = (f'exec 3<{PROGRAM} || exit {LAUNCH_FAILED}; '
-                             'LC_ALL=C; IFS= read -r -d "" source <&3 || :; exec 3<&-; '
-                             f'test "${{#source}}" = "$1" || exit {LAUNCH_FAILED}; '
-                             f'mode=$2; shift 2; exec {shlex.join([*entrypoint, input_type])} '
-                             '"$mode" "$source" -- "$@"')
-                entrypoint = ["/bin/bash", "--noprofile", "--norc", "-c", bootstrap,
-                              "openedr-node", str(os.fstat(fd).st_size), flag]
+                entrypoint = sealed_inline_entrypoint([*entrypoint, input_type], fd, flag, "openedr-node")
             elif source_stdin:
                 entrypoint.append("--input-type=" + script[1][2])
                 if script[1][1]:
@@ -589,13 +600,17 @@ def contain_snapshot(snapshot, options, event, report, *, delegated, streams=Non
             operand = getattr(options, "script_operand", None)
             if operand is None:
                 script = script_runtime(snapshot)
-            elif operand == "perl" and os.pread(snapshot.fileno(), 2, 0) == b"#!":
-                # Perl can interpret a script's shebang itself. Use only the supported Perl forms.
-                recorded = script_runtime(snapshot)
-                if recorded is not None and recorded[0] == operand:
-                    script = recorded
             else:
-                script = (operand, getattr(options, "script_input", ()))
+                script_input = getattr(options, "script_input", ())
+                script = (operand, script_input)
+                if (operand == "perl" and script_input[:1] != ("command",)
+                        and os.pread(snapshot.fileno(), 5, 0).startswith((b"#!", b"\xef\xbb\xbf#!"))):
+                    # Perl can interpret a file or input stream's shebang itself.
+                    recorded = script_runtime(snapshot)
+                    if recorded is None or recorded[0] != operand:
+                        script = None
+                    elif not script_input:
+                        script = recorded
         if script is None:
             report(event, "blocked", "unsupported_interpreter")
             return LAUNCH_FAILED
