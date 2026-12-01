@@ -21,7 +21,7 @@ from datetime import datetime, timezone
 from pathlib import Path, PurePosixPath
 
 from .apparmor_policy import trusted_file
-from .executable import file_version, inspect_descriptor, read_catalog
+from .executable import SIGNED_CATALOG, file_version, inspect_descriptor, read_catalog, shared_catalog_target
 from .file_provenance import visible_text
 from .ima_policy import IMA_ATTRIBUTE, IMA_SHA256_PREFIX, select_filesystem
 from .nested_display import connect_display, connect_x11
@@ -573,13 +573,15 @@ def emit(event, decision, reason, **details):
     })
 
 
-def load_launch_catalog(path, event, report, *, target=None):
+def load_launch_catalog(path, event, report, *, target=None, standalone=False):
     try:
         catalog = Path(path)
-        if target is None:
+        if target is None and not (standalone and catalog == SIGNED_CATALOG):
             catalog = catalog.resolve(strict=True)
+        if standalone and catalog == SIGNED_CATALOG:
+            target = shared_catalog_target()
         trusted_file(catalog)
-        catalog_id, verdicts = read_catalog(catalog, target=target)
+        catalog_id, verdicts = read_catalog(catalog, target=target, allow_unscoped_policy=not standalone)
     except (OSError, RuntimeError, ValueError):
         catalog_id, verdicts = None, {}
     if catalog_id is None:
@@ -734,7 +736,8 @@ def launch(options, event, *, delegated=False, reporter=None, streams=None, docu
             report(event, "blocked", "execution_volume_mismatch")
             return LAUNCH_FAILED
         volume_device = device
-    verdicts = load_launch_catalog(options.catalog, event, report, target=getattr(options, "catalog_target", None))
+    verdicts = load_launch_catalog(options.catalog, event, report, target=getattr(options, "catalog_target", None),
+                                  standalone=not delegated)
     if verdicts is None:
         return LAUNCH_FAILED
     path = Path(options.program).resolve(strict=True)

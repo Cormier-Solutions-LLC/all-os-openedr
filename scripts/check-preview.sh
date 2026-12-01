@@ -31,7 +31,7 @@ from io import BytesIO, StringIO
 from pathlib import Path
 from tempfile import TemporaryDirectory
 from types import SimpleNamespace
-from unittest.mock import patch
+from unittest.mock import Mock, patch
 from xml.etree import ElementTree
 
 from all_os_openedr.apparmor_policy import policy_path, profile_name, render_profile
@@ -39,6 +39,7 @@ from all_os_openedr.console_terminal import TerminalOutput, valid_dimensions
 from all_os_openedr.application_protocols import FTPRequests, HTTPRequests, PATH_LIMIT
 from all_os_openedr.audit_rules import config_target, executable, login_uid, render_config_rules, render_rules
 from all_os_openedr.containment import IMMUTABLE_SEALS, LAUNCH_FAILED, has_volume_approval, launch, launch_download, namespace_status, run_backend, sandbox_identity, script_runtime
+from all_os_openedr.containment import load_launch_catalog
 from all_os_openedr.dns_observations import DNSTrace, dns_name
 from all_os_openedr.endpoint_health import (
     SENSORS, broker_health, forwarder_health, intake_broker_health, intake_health, intake_read_health,
@@ -648,6 +649,33 @@ with TemporaryDirectory() as temporary:
             catalog_path.write_bytes(b'{"schema":1,"verdicts":{}}')
             sensor.refresh_catalog()
             assert sensor.catalog_id is None and sensor.verdicts == {}
+    catalog_path.write_bytes(policy_payload)
+    event = {}
+    report = Mock()
+    with patch("all_os_openedr.containment.trusted_file"), \
+            patch("all_os_openedr.containment.read_catalog", side_effect=read_sample_catalog), \
+            patch("all_os_openedr.containment.SIGNED_CATALOG", catalog_path), \
+            patch("all_os_openedr.executable.SIGNED_CATALOG_ENROLLMENT", enrollment_path), \
+            patch("all_os_openedr.executable.read_catalog_target", return_value=policy_catalog["target"]) as endpoint_target:
+        assert load_launch_catalog(catalog_path, event, report, standalone=True) == policy_catalog["verdicts"]
+        assert event["openedr_executable_catalog_sha256"] == hashlib.sha256(policy_payload).hexdigest()
+        endpoint_target.return_value = "9" * 32
+        assert load_launch_catalog(catalog_path, {}, report, standalone=True) is None
+        report.assert_called_with({}, "blocked", "catalog_unavailable")
+        endpoint_target.return_value = None
+        assert load_launch_catalog(catalog_path, {}, report, standalone=True) is None
+        other_catalog = catalog_path.with_name("alternative.json")
+        other_catalog.write_bytes(policy_payload)
+        assert load_launch_catalog(other_catalog, {}, report, standalone=True) is None
+        assert load_launch_catalog(other_catalog, {}, report, target=policy_catalog["target"]) == policy_catalog["verdicts"]
+        catalog_path.write_bytes(b'{"schema":1,"verdicts":{}}')
+        endpoint_target.return_value = policy_catalog["target"]
+        assert load_launch_catalog(catalog_path, {}, report, standalone=True) is None
+        other_catalog.write_bytes(catalog_path.read_bytes())
+        assert load_launch_catalog(other_catalog, {}, report, standalone=True) == {}
+        endpoint_target.return_value = None
+        enrollment_path.unlink()
+        assert load_launch_catalog(catalog_path, {}, report, standalone=True) == {}
 policy_feed = ElementTree.parse(integration / "policy-localfile.xml")
 assert policy_feed.findtext("location") == "/var/log/all-os-openedr-policy/changes.jsonl"
 policy_receipt = policy_event("applied", policy_catalog["target"], policy_catalog, hashlib.sha256(policy_payload).hexdigest())

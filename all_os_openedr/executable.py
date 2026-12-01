@@ -107,6 +107,18 @@ def read_catalog_target(path):
     return target[:-1]
 
 
+def shared_catalog_target():
+    target = read_catalog_target(SIGNED_CATALOG_TARGET)
+    if target is None:
+        try:
+            SIGNED_CATALOG_ENROLLMENT.lstat()
+        except FileNotFoundError:
+            pass  # Unenrolled endpoints may still use ordinary unsigned verdicts.
+        else:
+            raise ValueError("catalog_target_unavailable")
+    return target
+
+
 def inspect_descriptor(fd, *, snapshot=None):
     status = "openedr_executable_measurement"
     if fd < 0:
@@ -175,14 +187,7 @@ class ExecutableOpen(FanotifyFilesystem):
             return
         shared = Path(self.catalog) == SIGNED_CATALOG
         try:
-            target = read_catalog_target(SIGNED_CATALOG_TARGET) if shared else None
-            if shared and target is None:
-                try:
-                    SIGNED_CATALOG_ENROLLMENT.lstat()
-                except FileNotFoundError:
-                    pass  # Unenrolled endpoints may still use ordinary unsigned verdicts.
-                else:
-                    raise ValueError("catalog_target_unavailable")
+            target = shared_catalog_target() if shared else None
             metadata = os.stat(self.catalog, follow_symlinks=False)
         except (OSError, ValueError):
             self.catalog_version, self.catalog_id, self.verdicts = None, None, {}
