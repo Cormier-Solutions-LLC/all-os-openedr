@@ -14,6 +14,7 @@ WORKSPACE_LAUNCHERS = (
     ("all-os-openedr-workspace-broker", "/usr/lib/all-os-openedr/all-os-openedr-launch-broker",
      "enforce,attach_disconnected"),
 )
+CRON_PROFILE = "all-os-openedr-cron"
 
 
 def profile_name(value):
@@ -174,6 +175,71 @@ def render_user_manager_dropin(uid):
             f'ExecStartPre=+/usr/bin/grep -Fxq "{name} (enforce)" /sys/kernel/security/apparmor/profiles\n'
             f"AppArmorProfile={name}\n"
             "NoNewPrivileges=yes")
+
+
+def cron_accounts(names):
+    accounts = sorted(set(names))
+    if not accounts or any(name == "root" or not re.fullmatch(r"[A-Za-z0-9][A-Za-z0-9_.-]*", name)
+                           for name in accounts):
+        raise ValueError("Select named local cron accounts beginning with a letter or digit")
+    return accounts
+
+
+def render_cron_profile(names, executables, protected_trees, *, libraries=()):
+    if not protected_trees:
+        raise ValueError("Select protected directory trees for cron jobs")
+    runtime = Path("/usr/lib/x86_64-linux-gnu")
+    trusted_file(runtime)
+    programs = {policy_path(str(path)) for path in (*executables, "/usr/bin/dash", "/usr/bin/grep")}
+    libraries = {policy_path(str(path)) for path in libraries}
+    for path in programs | libraries:
+        trusted_file(path)
+        with path.open("rb") as binary:
+            if binary.read(4) != b"\x7fELF":
+                raise ValueError(f"Approved cron code must be a root-controlled ELF file: {path}")
+        if path in programs and (not os.access(path, os.X_OK) or path.stat().st_mode & 0o6000
+                                 or "security.capability" in os.listxattr(path)):
+            raise ValueError(f"Approved cron commands must be executable and grant no privileges: {path}")
+    trees = {policy_path(str(path), directory=True) for path in protected_trees}
+    lines = ["abi <abi/4.0>,", "", f"profile {CRON_PROFILE} flags=(enforce) {{", "  allow all,", "  /** pux,"]
+    for name in cron_accounts(names):
+        lines.extend((
+            f"  hat {name} flags=(enforce) {{",
+            "    capability setuid,",
+            "    capability setgid,",
+            "    capability audit_write,",
+            "    capability dac_override,",
+            "    signal (send, receive),",
+            "    network unix dgram,",
+            "    network netlink raw,",
+            "    /** rwlk,",
+            f'    "{runtime}/**" mr,',
+        ))
+        lines.extend(f'    "{program}" rix,' for program in sorted(programs))
+        lines.extend(f'    "{library}" mr,' for library in sorted(libraries))
+        for tree in sorted(trees):
+            for suffix in ("/", "/**"):
+                lines.append(f'    audit deny "{tree}{suffix}" wkl,')
+                lines.append(f'    audit deny "{tree}{suffix}" a,')
+        lines.append("  }")
+    lines.append("}")
+    return "\n".join(lines)
+
+
+def render_cron_pam(names):
+    lines = []
+    for name in cron_accounts(names):
+        lines.extend((
+            f"session [success=2 auth_err=ignore default=die] pam_succeed_if.so quiet user != {name}",
+            "session requisite pam_apparmor.so order=user",
+            f"session requisite pam_exec.so type=open_session /usr/bin/grep -Fxq "
+            f"[{CRON_PROFILE}//{name} (enforce)] /proc/self/attr/apparmor/current",
+        ))
+    return "\n".join(lines)
+
+
+def render_cron_dropin():
+    return f"[Unit]\nAfter=apparmor.service\n\n[Service]\nAppArmorProfile=-{CRON_PROFILE}"
 
 
 def main():

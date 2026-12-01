@@ -2581,6 +2581,8 @@ sed "s|/usr/lib/all-os-openedr|$work/package/usr/lib/all-os-openedr|g" \
     "$work/package/usr/bin/all-os-openedr-enroll-intake" | sh -s -- ssh-sftp-policy --help >/dev/null
 sed "s|/usr/lib/all-os-openedr|$work/package/usr/lib/all-os-openedr|g" \
     "$work/package/usr/bin/all-os-openedr-enroll-intake" | sh -s -- user-service-policy --help >/dev/null
+sed "s|/usr/lib/all-os-openedr|$work/package/usr/lib/all-os-openedr|g" \
+    "$work/package/usr/bin/all-os-openedr-enroll-intake" | sh -s -- cron-policy --help >/dev/null
 python3 - <<'PY'
 import os
 import stat
@@ -2602,6 +2604,16 @@ with tempfile.TemporaryDirectory() as protected:
     assert "AppArmorProfile=all-os-openedr-user-manager-1000" in anchor
     assert '"all-os-openedr-user-manager-1000 (enforce)"' in anchor
     assert "NoNewPrivileges=yes" in anchor
+    cron = enrollment.render_cron_profile(["alex", "sam"], ["/usr/bin/tee"], [protected])
+    assert "hat alex flags=(enforce)" in cron and "hat sam flags=(enforce)" in cron
+    assert cron.count(f'audit deny "{protected}/**" wkl,') == 2
+    assert cron.count('"/usr/bin/dash" rix,') == 2
+    pam = enrollment.render_cron_pam(["alex", "sam"]).splitlines()
+    assert len(pam) == 6
+    assert pam[0] == "session [success=2 auth_err=ignore default=die] pam_succeed_if.so quiet user != alex"
+    assert "[all-os-openedr-cron//alex (enforce)] /proc/self/attr/apparmor/current" in pam[2]
+    assert "[all-os-openedr-cron//sam (enforce)] /proc/self/attr/apparmor/current" in pam[5]
+    assert "AppArmorProfile=-all-os-openedr-cron" in enrollment.render_cron_dropin()
 
 ssh_account = SimpleNamespace(pw_name="alex-1", pw_shell="/bin/all-os-openedr-bash", pw_gid=1000)
 connection = "host=localhost,addr=127.0.0.1,laddr=127.0.0.1,lport=22"
