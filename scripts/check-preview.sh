@@ -2583,6 +2583,8 @@ sed "s|/usr/lib/all-os-openedr|$work/package/usr/lib/all-os-openedr|g" \
     "$work/package/usr/bin/all-os-openedr-enroll-intake" | sh -s -- user-service-policy --help >/dev/null
 sed "s|/usr/lib/all-os-openedr|$work/package/usr/lib/all-os-openedr|g" \
     "$work/package/usr/bin/all-os-openedr-enroll-intake" | sh -s -- cron-policy --help >/dev/null
+sed "s|/usr/lib/all-os-openedr|$work/package/usr/lib/all-os-openedr|g" \
+    "$work/package/usr/bin/all-os-openedr-enroll-intake" | sh -s -- atd-policy --help >/dev/null
 python3 - <<'PY'
 import os
 import stat
@@ -2608,12 +2610,21 @@ with tempfile.TemporaryDirectory() as protected:
     assert "hat alex flags=(enforce)" in cron and "hat sam flags=(enforce)" in cron
     assert cron.count(f'audit deny "{protected}/**" wkl,') == 2
     assert cron.count('"/usr/bin/dash" rix,') == 2
-    pam = enrollment.render_cron_pam(["alex", "sam"]).splitlines()
+    pam = enrollment.render_scheduler_pam(enrollment.CRON_PROFILE, ["alex", "sam"]).splitlines()
     assert len(pam) == 6
     assert pam[0] == "session [success=2 auth_err=ignore default=die] pam_succeed_if.so quiet user != alex"
     assert "[all-os-openedr-cron//alex (enforce)] /proc/self/attr/apparmor/current" in pam[2]
     assert "[all-os-openedr-cron//sam (enforce)] /proc/self/attr/apparmor/current" in pam[5]
-    assert "AppArmorProfile=-all-os-openedr-cron" in enrollment.render_cron_dropin()
+    assert "AppArmorProfile=-all-os-openedr-cron" in enrollment.render_scheduler_dropin(enrollment.CRON_PROFILE)
+    atd = enrollment.render_atd_profile(["alex", "sam"], ["/usr/bin/tee"], [protected])
+    assert '"/usr/bin/dash" Px -> all-os-openedr-atd-job-alex,' in atd
+    _, jobs = atd.split("\nprofile all-os-openedr-atd-job-", maxsplit=1)
+    assert jobs.count(f'audit deny "{protected}/**" wkl,') == 2
+    assert jobs.count('"/usr/bin/tee" rix,') == 2
+    assert not any(rule in jobs for rule in ("PUx", "pux", "allow all", "capability", "network"))
+    pam = enrollment.render_scheduler_pam(enrollment.ATD_PROFILE, ["alex", "sam"])
+    assert "[all-os-openedr-atd//sam (enforce)] /proc/self/attr/apparmor/current" in pam
+    assert "AppArmorProfile=-all-os-openedr-atd" in enrollment.render_scheduler_dropin(enrollment.ATD_PROFILE)
 
 ssh_account = SimpleNamespace(pw_name="alex-1", pw_shell="/bin/all-os-openedr-bash", pw_gid=1000)
 connection = "host=localhost,addr=127.0.0.1,laddr=127.0.0.1,lport=22"
