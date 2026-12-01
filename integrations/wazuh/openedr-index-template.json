@@ -1,7 +1,7 @@
 {
   "index_patterns": ["openedr-alerts-v1-*"],
   "priority": 200,
-  "version": 25,
+  "version": 26,
   "template": {
     "mappings": {
       "dynamic": false,
@@ -71,6 +71,7 @@
             "openedr_health_native": {"type": "keyword"},
             "openedr_health_forwarder": {"type": "keyword"},
             "openedr_policy_result": {"type": "keyword"},
+            "openedr_policy_ima_revoked": {"type": "integer"},
             "openedr_policy_target": {"type": "keyword"},
             "openedr_policy_revision": {"type": "long"},
             "openedr_policy_signer": {"type": "keyword"},

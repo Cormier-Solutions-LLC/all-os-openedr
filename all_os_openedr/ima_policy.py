@@ -10,7 +10,7 @@ import stat
 import subprocess
 import sys
 import uuid
-from contextlib import contextmanager
+from contextlib import ExitStack, contextmanager
 from pathlib import Path
 
 from .apparmor_policy import trusted_file
@@ -122,16 +122,110 @@ def approve(fd, metadata, verdicts):
     return fingerprint
 
 
-def revoke(fd):
+def read_approval(fd):
     try:
-        value = os.getxattr(fd, IMA_ATTRIBUTE)
+        return os.getxattr(fd, IMA_ATTRIBUTE)
     except OSError as error:
         if error.errno == errno.ENODATA:
-            return
+            return None
         raise
-    if len(value) != 34 or not value.startswith(IMA_SHA256_PREFIX):
+
+
+def hash_approval(value):
+    return value is not None and len(value) == 34 and value.startswith(IMA_SHA256_PREFIX)
+
+
+def revoke(fd):
+    value = read_approval(fd)
+    if value is None:
+        return
+    if not hash_approval(value):
         raise ValueError("The existing IMA attribute uses a different approval format")
     os.removexattr(fd, IMA_ATTRIBUTE)
+
+
+def approval_scope(value):
+    if not isinstance(value, dict) or set(value) != {"filesystem", "uuid", "paths"}:
+        raise ValueError("IMA approval scope requires a filesystem, UUID and file paths")
+    filesystem, identity, paths = value["filesystem"], value["uuid"], value["paths"]
+    if not isinstance(filesystem, str) or "\0" in filesystem:
+        raise ValueError("Select a canonical absolute IMA approval mount path")
+    root = Path(filesystem)
+    if root.anchor != "/" or root == Path("/") or ".." in root.parts or str(root) != filesystem:
+        raise ValueError("Select a canonical absolute IMA approval mount path")
+    if not isinstance(identity, str) or identity == str(uuid.UUID(int=0)) or str(uuid.UUID(identity)) != identity:
+        raise ValueError("IMA approval scope requires a canonical nonzero filesystem UUID")
+    if not isinstance(paths, list) or not 1 <= len(paths) <= 64:
+        raise ValueError("Register between one and 64 IMA approval file paths")
+    for path in paths:
+        if (not isinstance(path, str) or not path or len(path.encode("utf-8")) > 4096 or
+                any(part in {"", ".", "..", ".openedr-health"} for part in path.split("/")) or "\0" in path):
+            raise ValueError("Use canonical relative IMA approval file paths outside the health fixture")
+    if len(set(paths)) != len(paths):
+        raise ValueError("Register each IMA approval path once")
+    return value
+
+
+def revoke_denied_approvals(scope, verdicts):
+    root, device, identity = select_filesystem(scope["filesystem"], require_filesystem_root=True)
+    if str(root) != scope["filesystem"] or str(identity) != scope["uuid"]:
+        raise ValueError("The IMA approval filesystem does not match its enrollment")
+    pending = []
+    revoked = 0
+    with ExitStack() as selected:
+        for relative in scope["paths"]:
+            path = root / relative
+            if path.resolve(strict=True) != path:
+                raise ValueError(f"IMA approval path must not traverse symbolic links: {relative}")
+            fd, metadata = selected.enter_context(open_candidate(root, device, path))
+            if metadata.st_nlink != 1:
+                raise ValueError(f"IMA approval file must have one hard link: {relative}")
+            approval = read_approval(fd)
+            if approval is None or (hash_approval(approval) and verdicts.get(approval[len(IMA_SHA256_PREFIX):].hex()) == "untrusted"):
+                pending.append((path, fd, metadata, approval))
+        for path, fd, metadata, expected in pending:
+            current = path.lstat()
+            if (not os.path.samestat(metadata, current) or file_version(metadata) != file_version(current)
+                    or read_approval(fd) != expected):
+                raise ValueError("A selected IMA approval changed during policy application")
+            if expected is not None:
+                os.removexattr(fd, IMA_ATTRIBUTE)
+                revoked += 1
+            os.fsync(fd)
+    return revoked
+
+
+@contextmanager
+def approval_verdicts(catalog_path, root, identity):
+    from . import executable_policy
+
+    if os.path.lexists(executable_policy.CONFIG):
+        trusted_file(executable_policy.CONFIG.parent)
+        with executable_policy.catalog_lock():
+            target, scope = executable_policy.local_enrollment()
+            if scope is not None and (str(root) == scope["filesystem"] or str(identity) == scope["uuid"]):
+                if str(identity) != scope["uuid"]:
+                    raise ValueError("The IMA approval filesystem does not match its enrollment")
+                if Path(catalog_path) != executable_policy.CATALOG:
+                    raise ValueError("Use the active signed catalog when approving a file on the registered IMA volume")
+                _, checkpoint = executable_policy.read_checkpoint(target)
+                _, active = executable_policy.current_catalog(target, has_checkpoint=checkpoint is not None)
+                if checkpoint is not None and checkpoint["revision"] > active.get("revision", 0):
+                    raise ValueError("Recover the pending signed policy before approving files")
+                if active.get("schema") != 2:
+                    raise ValueError("Apply a valid signed catalog before approving files on the registered IMA volume")
+                yield active["verdicts"]
+                return
+            yield legacy_approval_verdicts(catalog_path)
+            return
+    yield legacy_approval_verdicts(catalog_path)
+
+
+def legacy_approval_verdicts(path):
+    catalog_id, verdicts = read_catalog(path)
+    if catalog_id is None:
+        raise ValueError("Supply a valid root-owned executable verdict catalog")
+    return verdicts
 
 
 def main():
@@ -157,16 +251,15 @@ def main():
             identity = select_filesystem(options.filesystem)[2] if options.filesystem is not None else None
             print(*policy_rules(identity, options.launcher_uid, appraise_uids=options.appraise_user), sep="\n")
             return 0
-        root, device, _ = select_filesystem(options.filesystem)
-        with open_candidate(root, device, options.file) as (fd, metadata):
-            if options.command == "approve":
-                catalog_id, verdicts = read_catalog(options.catalog)
-                if catalog_id is None:
-                    raise ValueError("Supply a valid root-owned executable verdict catalog")
+        root, device, identity = select_filesystem(options.filesystem)
+        if options.command == "approve":
+            with approval_verdicts(options.catalog, root, identity) as verdicts, \
+                    open_candidate(root, device, options.file) as (fd, metadata):
                 print(approve(fd, metadata, verdicts))
-            else:
+        else:
+            with open_candidate(root, device, options.file) as (fd, _):
                 revoke(fd)
-    except (OSError, ValueError, subprocess.SubprocessError) as error:
+    except (OSError, ValueError, RuntimeError, subprocess.SubprocessError) as error:
         print(f"all-os-openedr-ima: {error}", file=sys.stderr)
         return 1
     return 0

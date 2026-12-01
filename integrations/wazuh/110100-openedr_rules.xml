@@ -74,6 +74,14 @@
     <options>no_full_log</options>
     <group>openedr_executable_policy,</group>
   </rule>
+  <rule id="110141" level="8">
+    <if_sid>110129</if_sid>
+    <field name="openedr_policy_result" type="pcre2">^incomplete$</field>
+    <field name="openedr_policy_reason" type="pcre2">^ima_reconciliation_failed$</field>
+    <description>All OS OpenEDR could not finish revoking native IMA approvals</description>
+    <options>no_full_log</options>
+    <group>openedr_executable_policy,</group>
+  </rule>
   <rule id="110131" level="3">
     <if_sid>110100</if_sid>
     <field name="openedr_event" type="pcre2">^device\.(present|attached|removed|mount_present|mounted|unmounted)$</field>

@@ -2540,6 +2540,9 @@ assert containment.findtext("log_format") == "json"
 launch_rules = ElementTree.parse(integration / "110100-openedr_rules.xml")
 assert re.fullmatch(launch_rules.findtext("rule[@id='110129']/field"), policy_receipt["openedr_event"])
 assert launch_rules.findtext("rule[@id='110130']/if_sid") == "110129"
+assert launch_rules.findtext("rule[@id='110141']/if_sid") == "110129"
+assert re.fullmatch(launch_rules.findtext("rule[@id='110141']/field[@name='openedr_policy_reason']"),
+                    "ima_reconciliation_failed")
 assert re.fullmatch(launch_rules.findtext("rule[@id='110131']/field"), mounted["openedr_event"])
 assert re.fullmatch(launch_rules.findtext("rule[@id='110127']/field"), degraded["openedr_event"])
 assert re.fullmatch(launch_rules.findtext("rule[@id='110128']/field"), degraded["openedr_health_status"])
@@ -2610,6 +2613,7 @@ for key, field_type in (
     ("openedr_policy_revision", "long"),
     ("openedr_policy_signer", "keyword"),
     ("openedr_policy_result", "keyword"),
+    ("openedr_policy_ima_revoked", "integer"),
     ("openedr_policy_target", "keyword"),
     ("openedr_policy_reason", "keyword"),
     ("openedr_file_mount_device", "keyword"),
@@ -2902,9 +2906,15 @@ sed "s|/usr/lib/all-os-openedr|$work/package/usr/lib/all-os-openedr|g" \
 python3 - <<'PY'
 import hashlib
 import json
+import os
+from contextlib import contextmanager
+from pathlib import Path
+from tempfile import TemporaryDirectory
+from uuid import UUID
 from unittest.mock import Mock, call, patch
 
 from all_os_openedr import executable_policy as policy
+from all_os_openedr import ima_policy as ima
 
 target = "1" * 32
 new = {"schema": 2, "target": target, "revision": 4, "signer": "lab", "verdicts": {}}
@@ -2919,7 +2929,7 @@ with patch.object(policy, "read_catalog_record", side_effect=FileNotFoundError),
     else:
         raise AssertionError("a missing enrolled catalog reset the revision floor")
 
-with patch.object(policy, "local_target", return_value=target), \
+with patch.object(policy, "local_enrollment", return_value=(target, None)), \
         patch.object(policy, "read_input", side_effect=[payload, b"signature"]), \
         patch.object(policy, "restricted_file"), patch.object(policy, "verify_ssh_signature", return_value=True), \
         patch.object(policy, "read_checkpoint", return_value=(payload, new)), \
@@ -2929,7 +2939,7 @@ with patch.object(policy, "local_target", return_value=target), \
     write.assert_not_called()
     assert receipt.call_args.args[0]["openedr_policy_reason"] == "stale_or_replayed_revision"
 
-with patch.object(policy, "local_target", return_value=target), \
+with patch.object(policy, "local_enrollment", return_value=(target, None)), \
         patch.object(policy, "read_input", side_effect=[payload, b"signature"]), \
         patch.object(policy, "restricted_file"), patch.object(policy, "verify_ssh_signature", return_value=True), \
         patch.object(policy, "read_checkpoint", return_value=(None, None)), \
@@ -2941,7 +2951,81 @@ with patch.object(policy, "local_target", return_value=target), \
         order.attach_mock(method, name)
     assert policy.apply(None, None, None) == 0
     assert order.method_calls == [call.write(payload, destination=policy.CHECKPOINT), call.sync(policy.CHECKPOINT.parent),
-                                  call.activate(payload, target, new, hashlib.sha256(payload).hexdigest(), None)]
+                                  call.activate(payload, target, new, hashlib.sha256(payload).hexdigest(), None,
+                                                ima_scope=None)]
+
+scope = {"filesystem": "/srv/ima", "uuid": "4252d14c-4487-4872-a607-18fc50d19498", "paths": ["bin/tool"]}
+assert ima.approval_scope(scope) == scope
+for invalid in ("/", "bin//tool", "..", "bin/.openedr-health/test", "bin/../tool", "/absolute"):
+    try:
+        ima.approval_scope({**scope, "paths": [invalid]})
+    except ValueError:
+        pass
+    else:
+        raise AssertionError("Invalid registered approval path")
+with patch.object(policy, "update_catalog") as update, patch.object(policy, "sync_directory"), \
+        patch.object(policy, "publish_sensor_target"), patch.object(policy, "emit") as receipt, \
+        patch.object(policy, "revoke_denied_approvals", side_effect=OSError("volume unavailable")) as revoke:
+    assert policy.activate_catalog(payload, target, new, "sha", None, ima_scope=scope) == 2
+    update.assert_not_called()
+    revoke.assert_called_once_with(scope, new["verdicts"])
+    assert receipt.call_args.args[0]["openedr_policy_reason"] == "ima_reconciliation_failed"
+    assert receipt.call_args.args[0]["openedr_policy_result"] == "incomplete"
+    revoke.side_effect = None
+    revoke.return_value = 2
+    assert policy.activate_catalog(payload, target, new, "sha", None, ima_scope=scope) == 0
+    update.assert_called_once_with(payload)
+    assert receipt.call_args.args[0]["openedr_policy_ima_revoked"] == 2
+
+@contextmanager
+def fixture_descriptor(root, device, path):
+    with path.open("rb") as source:
+        yield source.fileno(), os.fstat(source.fileno())
+
+
+with TemporaryDirectory() as temporary:
+    root = Path(temporary).resolve()
+    digests = {name: hashlib.sha256(name.encode()).hexdigest() for name in ("deny", "keep")}
+    approvals = {}
+    for name in ("deny", "keep", "unlisted", "signed"):
+        path = root / name
+        path.write_bytes(name.encode())
+        digest = digests["deny"] if name in {"deny", "unlisted"} else digests["keep"]
+        approvals[path.stat().st_ino] = (b"other-approval-format" if name == "signed" else
+                                         ima.IMA_SHA256_PREFIX + bytes.fromhex(digest))
+    tested = {**scope, "filesystem": str(root), "paths": ["deny", "keep", "signed"]}
+    inode = lambda fd: os.fstat(fd).st_ino
+    with (patch.object(ima, "select_filesystem", return_value=(root, root.stat().st_dev, UUID(scope["uuid"]))),
+          patch.object(ima, "open_candidate", side_effect=fixture_descriptor),
+          patch.object(ima, "read_approval", side_effect=lambda fd: approvals.get(inode(fd))),
+          patch.object(ima.os, "removexattr", side_effect=lambda fd, name: approvals.pop(inode(fd))) as remove):
+        assert ima.revoke_denied_approvals(tested, {digests["deny"]: "untrusted"}) == 1
+        assert ima.revoke_denied_approvals(tested, {digests["deny"]: "untrusted"}) == 0
+        remove.assert_called_once()
+        assert (root / "deny").read_bytes() == b"deny"
+        for name in ("keep", "signed", "unlisted"):
+            assert approvals[(root / name).stat().st_ino]
+
+with (patch.object(ima.os.path, "lexists", return_value=True),
+      patch.object(ima, "trusted_file"),
+      patch.object(policy, "catalog_lock") as lock,
+      patch.object(policy, "local_enrollment", return_value=(target, scope)),
+      patch.object(policy, "read_checkpoint", return_value=(None, new)) as checkpoint,
+      patch.object(policy, "current_catalog", return_value=("digest", old))):
+    try:
+        with ima.approval_verdicts(policy.CATALOG, Path(scope["filesystem"]), UUID(scope["uuid"])):
+            raise AssertionError("Approved from the old catalog during pending revocation")
+    except ValueError as error:
+        assert "Recover the pending signed policy" in str(error)
+    lock.return_value.__enter__.assert_called_once()
+    checkpoint.return_value = (None, None)
+    try:
+        with ima.approval_verdicts("/etc/old-verdicts.json", Path(scope["filesystem"]), UUID(scope["uuid"])):
+            raise AssertionError("Approved from a stale file on a signed IMA volume")
+    except ValueError as error:
+        assert "active signed catalog" in str(error)
+    with ima.approval_verdicts(policy.CATALOG, Path(scope["filesystem"]), UUID(scope["uuid"])) as verdicts:
+        assert verdicts == old["verdicts"]
 PY
 test -x "$work/package/usr/bin/all-os-openedr-health"
 python3 - <<'PY'

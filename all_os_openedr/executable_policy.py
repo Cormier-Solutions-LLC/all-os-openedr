@@ -20,6 +20,7 @@ from .executable import (
     MAX_CATALOG_SIZE, POLICY_TARGET, SIGNED_CATALOG, SIGNED_CATALOG_ENROLLMENT, SIGNED_CATALOG_TARGET,
     file_version, parse_catalog, read_catalog_payload, read_catalog_record, read_catalog_target, unique_fields,
 )
+from .ima_policy import approval_scope, revoke_denied_approvals
 from .response import restricted_file, verify_ssh_signature
 
 
@@ -42,13 +43,18 @@ def protected_directory(path):
         raise OSError("Expected a root-owned directory")
 
 
-def local_target():
+def local_enrollment():
     enrollment = json.loads(restricted_file(CONFIG), object_pairs_hook=unique_fields)
-    if (not isinstance(enrollment, dict) or set(enrollment) != {"schema", "target"}
+    if (not isinstance(enrollment, dict) or not {"schema", "target"} <= enrollment.keys() <= {"schema", "target", "ima_approvals"}
             or type(enrollment["schema"]) is not int or enrollment["schema"] != 1
             or not isinstance(enrollment["target"], str) or not POLICY_TARGET.fullmatch(enrollment["target"])):
         raise Rejected("invalid_enrollment")
-    return enrollment["target"]
+    scope = approval_scope(enrollment["ima_approvals"]) if "ima_approvals" in enrollment else None
+    return enrollment["target"], scope
+
+
+def local_target():
+    return local_enrollment()[0]
 
 
 def read_input(path, limit):
@@ -127,7 +133,7 @@ def publish_sensor_target(target):
         sync_directory(SIGNED_CATALOG_TARGET.parent)
 
 
-def policy_event(result, target=None, catalog=None, digest=None, reason=None):
+def policy_event(result, target=None, catalog=None, digest=None, reason=None, *, ima_revoked=None):
     event = {
         "openedr_source": "all-os-openedr",
         "openedr_schema": 1,
@@ -147,6 +153,8 @@ def policy_event(result, target=None, catalog=None, digest=None, reason=None):
             event["openedr_policy_signer"] = catalog["signer"]
     if reason is not None:
         event["openedr_policy_reason"] = reason
+    if ima_revoked is not None:
+        event["openedr_policy_ima_revoked"] = ima_revoked
     return event
 
 
@@ -186,7 +194,15 @@ def catalog_lock():
         yield
 
 
-def activate_catalog(payload, target, catalog, digest, log, *, reason=None):
+def activate_catalog(payload, target, catalog, digest, log, *, reason=None, ima_scope=None):
+    ima_revoked = None
+    if ima_scope is not None:
+        try:
+            ima_revoked = revoke_denied_approvals(ima_scope, catalog["verdicts"])
+        except (OSError, ValueError, RuntimeError, subprocess.SubprocessError) as error:
+            print(f"IMA approval reconciliation requires recovery before publishing the catalog: {error}", file=sys.stderr)
+            emit(policy_event("incomplete", target, catalog, digest, "ima_reconciliation_failed"), log)
+            return 2
     update_catalog(payload)
     try:
         sync_directory(CATALOG.parent)
@@ -199,7 +215,7 @@ def activate_catalog(payload, target, catalog, digest, log, *, reason=None):
         emit(policy_event("applied", target, catalog, digest, "sensor_target_publication_failed"), log)
         return 2
     try:
-        emit(policy_event("applied", target, catalog, digest, reason), log)
+        emit(policy_event("applied", target, catalog, digest, reason, ima_revoked=ima_revoked), log)
     except OSError:
         print("Policy is active. Run status --record to recover its receipt.", file=sys.stderr)
         return 2
@@ -207,7 +223,7 @@ def activate_catalog(payload, target, catalog, digest, log, *, reason=None):
 
 
 def apply(payload_path, signature_path, log):
-    target = local_target()
+    target, ima_scope = local_enrollment()
     digest, verified = None, None
     try:
         payload = read_input(payload_path, MAX_CATALOG_SIZE)
@@ -237,11 +253,11 @@ def apply(payload_path, signature_path, log):
         return 1
     update_catalog(payload, destination=CHECKPOINT)
     sync_directory(CHECKPOINT.parent)
-    return activate_catalog(payload, target, catalog, digest, log)
+    return activate_catalog(payload, target, catalog, digest, log, ima_scope=ima_scope)
 
 
 def recover(log):
-    target = local_target()
+    target, ima_scope = local_enrollment()
     payload, catalog = read_checkpoint(target)
     if catalog is None:
         raise Rejected("checkpoint_missing")
@@ -250,7 +266,7 @@ def recover(log):
         raise Rejected("checkpoint_older_than_active")
     check_sensor_target(target)
     return activate_catalog(payload, target, catalog, hashlib.sha256(payload).hexdigest(), log,
-                            reason="recovered_from_checkpoint")
+                            reason="recovered_from_checkpoint", ima_scope=ima_scope)
 
 
 def main():
