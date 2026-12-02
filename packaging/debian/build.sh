@@ -124,7 +124,7 @@ install -m 0644 "$root/packaging/debian/all-os-openedr.service" \
     "$root/packaging/debian/all-os-openedr-executable.service" "$stage/usr/lib/systemd/system/"
 install -m 0644 "$root/packaging/debian/all-os-openedr-bpftrace" "$stage/etc/apparmor.d/abstractions/"
 printf '%s\n' /etc/apparmor.d/abstractions/all-os-openedr-bpftrace > "$stage/DEBIAN/conffiles"
-for sensor in tcp dns containment-audit removable-copies; do
+for sensor in tcp dns containment-audit removable-copies executable; do
     profile="all-os-openedr-$sensor-sensor"
     install -m 0644 "$root/packaging/debian/$profile" "$stage/etc/apparmor.d/"
     printf '%s\n' "/etc/apparmor.d/$profile" >> "$stage/DEBIAN/conffiles"
