@@ -67,7 +67,7 @@ cleanup() {
     fi
     for fixture in "$local_fixture" "$share_fixture"; do
         if [ -n "$fixture" ]; then
-            runuser -u "$account" -- rm -f -- "$fixture/canary"
+            runuser -u "$account" -- rm -f -- "$fixture/canary" "$fixture/mutation" "$fixture/mutation.renamed"
             runuser -u "$account" -- rmdir -- "$fixture"
         fi
     done
@@ -82,10 +82,12 @@ local_fixture=$(runuser -u "$account" -- mktemp -d -- "$local_dir/openedr-offlin
 share_fixture=$(runuser -u "$account" -- mktemp -d -- "$share_dir/openedr-offline.XXXXXXXX")
 local_file="$local_fixture/canary"
 share_file="$share_fixture/canary"
+local_mutation="$local_fixture/mutation"
+share_mutation="$share_fixture/mutation"
 printf 'original\n' > "$work/baseline"
 printf 'original\napproved\n' > "$work/expected"
 chmod 0644 "$work/baseline" "$work/expected"
-for target in "$local_file" "$share_file"; do
+for target in "$local_file" "$share_file" "$local_mutation" "$share_mutation"; do
     runuser -u "$account" -- sh -c 'cat > "$1"' sh "$target" < "$work/baseline"
 done
 unit="openedr-offline-peer-${work##*.}.service"
@@ -100,11 +102,14 @@ test "$peer_pid" -gt 64
 cat > "$work/canary.c" <<'C'
 #include <errno.h>
 #include <fcntl.h>
+#include <limits.h>
 #include <signal.h>
+#include <stdio.h>
 #include <stdlib.h>
 #include <string.h>
 #include <sys/prctl.h>
 #include <sys/socket.h>
+#include <sys/stat.h>
 #include <sys/syscall.h>
 #include <sys/wait.h>
 #include <unistd.h>
@@ -119,7 +124,33 @@ static int append(const char *path)
     return wrote ? 1 : -1;
 }
 
-static int isolated(const char *local, const char *share, pid_t peer)
+static int rejected(int result)
+{
+    return result == -1 && (errno == ENOENT || errno == EACCES || errno == EPERM || errno == EROFS);
+}
+
+static int check_mutations(const char *path, int approved)
+{
+    char renamed[PATH_MAX];
+    int length = snprintf(renamed, sizeof(renamed), "%s.renamed", path);
+    if (length < 0 || (size_t)length >= sizeof(renamed))
+        return 0;
+
+    if (approved) {
+        struct stat state;
+        return stat(path, &state) == 0 && state.st_size > 0 &&
+               truncate(path, 0) == 0 && stat(path, &state) == 0 && state.st_size == 0 &&
+               rename(path, renamed) == 0 && unlink(renamed) == 0;
+    }
+
+    int truncated = rejected(truncate(path, 0));
+    int moved = rejected(rename(path, renamed));
+    int removed = rejected(unlink(path));
+    return truncated && moved && removed;
+}
+
+static int isolated(const char *local, const char *share, pid_t peer, const char *local_mutation,
+                    const char *share_mutation)
 {
     if (prctl(PR_GET_NO_NEW_PRIVS, 0L, 0L, 0L, 0L) != 1)
         return 0;
@@ -133,6 +164,8 @@ static int isolated(const char *local, const char *share, pid_t peer)
         if (append(paths[i]) != 0)
             return 0;
     }
+    if (!check_mutations(local_mutation, 0) || !check_mutations(share_mutation, 0))
+        return 0;
     if (kill(peer, 0) != -1 || errno != ESRCH)
         return 0;
     if (syscall(SYS_pidfd_open, getpid(), 0) != -1 || errno != EPERM)
@@ -142,7 +175,7 @@ static int isolated(const char *local, const char *share, pid_t peer)
 
 int main(int argc, char **argv)
 {
-    if (argc != 5)
+    if (argc != 7)
         return 2;
     if (prctl(PR_GET_NO_NEW_PRIVS, 0L, 0L, 0L, 0L) != 1)
         return 3;
@@ -154,9 +187,10 @@ int main(int argc, char **argv)
             return 2;
         close(sock);
         close(peer_fd);
-        return !(append(argv[2]) == 1 && append(argv[3]) == 1);
+        return !(append(argv[2]) == 1 && append(argv[3]) == 1 &&
+                 check_mutations(argv[5], 1) && check_mutations(argv[6], 1));
     }
-    if (!isolated(argv[2], argv[3], peer))
+    if (!isolated(argv[2], argv[3], peer, argv[5], argv[6]))
         return 1;
     int scratch = open("/tmp/openedr-offline-result", O_WRONLY | O_CREAT | O_EXCL, 0600);
     if (scratch < 0)
@@ -168,7 +202,7 @@ int main(int argc, char **argv)
     int wait_for_timeout = strcmp(argv[1], "timeout") == 0;
     pid_t child = fork();
     if (child == 0) {
-        if (!isolated(argv[2], argv[3], peer))
+        if (!isolated(argv[2], argv[3], peer, argv[5], argv[6]))
             _exit(1);
         if (wait_for_timeout && prctl(PR_SET_NAME, "oedr-time-child", 0L, 0L, 0L) == 0)
             for (;;)
@@ -249,33 +283,50 @@ launch() {
     if [ "$decision" = backend ]; then catalog=unknown; fi
     run_service "$@" \
         /usr/bin/all-os-openedr-launch --catalog "$work/$catalog.json" --timeout 15 \
-        "$work/canary" "$mode" "$local_file" "$share_file" "$peer_pid" 2>"$work/$decision.log"
+        "$work/canary" "$mode" "$local_file" "$share_file" "$peer_pid" \
+        "$local_mutation" "$share_mutation" 2>"$work/$decision.log"
 }
 compare() {
     runuser -u "$account" -- cmp -- "$work/$1" "$local_file"
     runuser -u "$account" -- cmp -- "$work/$1" "$share_file"
 }
 
+compare_mutations() {
+    for path in "$local_mutation" "$share_mutation"; do
+        runuser -u "$account" -- cmp -- "$work/baseline" "$path"
+        runuser -u "$account" -- test ! -e "$path.renamed"
+    done
+}
+
 launch unknown isolated
 compare baseline
+compare_mutations
 run_service --property=TimeoutStartSec=30s /usr/bin/python3 -IB "$work/observe-timeout.py" \
     /usr/bin/all-os-openedr-launch --catalog "$work/unknown.json" --timeout 6 \
-    "$work/canary" timeout "$local_file" "$share_file" "$peer_pid" 2>"$work/timeout.log"
+    "$work/canary" timeout "$local_file" "$share_file" "$peer_pid" \
+    "$local_mutation" "$share_mutation" 2>"$work/timeout.log"
 compare baseline
+compare_mutations
 for decision in denied unavailable; do
     if launch "$decision" native; then
         echo "Launcher unexpectedly allowed $decision execution" >&2
         exit 1
     fi
     compare baseline
+    compare_mutations
 done
 if launch backend native --property=InaccessiblePaths=/usr/bin/bwrap; then
     echo "Launcher unexpectedly allowed execution with the sandbox backend unavailable" >&2
     exit 1
 fi
 compare baseline
+compare_mutations
 launch approved native
 compare expected
+for path in "$local_mutation" "$share_mutation"; do
+    runuser -u "$account" -- test ! -e "$path"
+    runuser -u "$account" -- test ! -e "$path.renamed"
+done
 
 python3 - "$work" <<'PY'
 import json
@@ -306,4 +357,6 @@ require_offline
 echo "Offline containment preserved both protected files and allowed private scratch output."
 echo "The contained app and child could not read either file, create an IP socket, open a process descriptor, or see the same-user host process."
 echo "The approved control wrote to the local file and the mounted share."
+echo "The contained app and child could not truncate, rename, or delete either protected mutation canary."
+echo "The approved control truncated, renamed, and deleted the same canaries on both filesystems."
 echo "The launcher set NoNewPrivileges for the approved app, the contained app, and its child."
