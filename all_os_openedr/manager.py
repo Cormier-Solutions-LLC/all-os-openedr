@@ -19,7 +19,7 @@ EVENT_FIELDS = (
     "openedr_host", "openedr_observed_at", "openedr_pid", "openedr_process",
 )
 CONTAINMENT_FIELDS = EVENT_FIELDS + (
-    "openedr_boot_id", "openedr_requester_uid", "openedr_executable_sha256",
+    "openedr_boot_id", "openedr_uid", "openedr_requester_uid", "openedr_executable_sha256",
     "openedr_executable_verdict", "openedr_containment_application",
     "openedr_containment_launch_id", "openedr_containment_pid",
     "openedr_containment_pid_namespace", "openedr_containment_decision",
