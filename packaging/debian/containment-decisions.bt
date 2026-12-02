@@ -30,8 +30,9 @@ rawtracepoint:sys_exit
   // Linux amd64 syscall numbers. Keep the whitelist aligned with sandbox_audit.py.
   $regs = (struct pt_regs *)arg0;
   $operation = (int32)$regs->orig_ax;
-  if ($operation != 2 && $operation != 41 && $operation != 85 &&
-      $operation != 257 && $operation != 437) {
+  if ($operation != 2 && $operation != 41 && $operation != 76 && $operation != 77 &&
+      $operation != 82 && $operation != 85 && $operation != 87 && $operation != 257 &&
+      $operation != 263 && $operation != 264 && $operation != 316 && $operation != 437) {
     return;
   }
   $session = curtask->sessionid;

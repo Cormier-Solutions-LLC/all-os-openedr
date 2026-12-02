@@ -1,0 +1,219 @@
+#!/bin/sh
+# Run only on a disposable enrolled Debian endpoint with the audit sensor enabled.
+set -eu
+
+if [ "$#" -ne 3 ] || [ "$(id -u)" -ne 0 ]; then
+    echo "Usage: sudo sh $0 ENROLLED_USER LOCAL_DIRECTORY MOUNTED_SMB_DIRECTORY" >&2
+    exit 2
+fi
+. /etc/os-release
+if [ "$ID" != debian ] || [ "$VERSION_ID" != 13 ] || [ "$(uname -m)" != x86_64 ]; then
+    echo "Use a disposable Debian 13 amd64 endpoint" >&2
+    exit 2
+fi
+account=$1
+uid=$(id -u -- "$account")
+test "$uid" -ne 0
+local_dir=$(realpath -e -- "$2")
+share_dir=$(realpath -e -- "$3")
+test -d "$local_dir"
+test -d "$share_dir"
+test "$(findmnt -n -T "$local_dir" -o FSTYPE)" = ext4
+case "$(findmnt -n -T "$share_dir" -o FSTYPE)" in
+    cifs|smb3) ;;
+    *) echo "Use a disposable SMB mount for the share directory." >&2; exit 2 ;;
+esac
+require_offline() {
+    for unit in wazuh-agent.service wazuh-manager.service; do
+        state=$(systemctl show -p ActiveState --value "$unit")
+        case "$state" in
+            inactive|failed) ;;
+            *) echo "Expected $unit to be offline, observed $state." >&2; exit 2 ;;
+        esac
+    done
+}
+require_offline
+for unit in all-os-openedr-launch.socket all-os-openedr-intake.socket all-os-openedr-containment-audit.service; do
+    systemctl is-active --quiet "$unit"
+done
+
+intake=$(python3 - "$uid" <<'PY'
+import json
+import sys
+from pathlib import Path
+
+policy = json.loads(Path("/etc/all-os-openedr-launch.json").read_bytes())
+print(Path(policy["filesystem"]) / policy["download_intakes"][sys.argv[1]])
+PY
+)
+test -d "$intake"
+work=$(mktemp -d /srv/openedr-mutation-audit.XXXXXXXX)
+protected=
+local_fixture=
+share_fixture=
+cleanup() {
+    if [ -n "$protected" ]; then rm -f -- "$protected"; fi
+    for fixture in "$local_fixture" "$share_fixture"; do
+        if [ -n "$fixture" ]; then
+            runuser -u "$account" -- rm -f -- "$fixture/canary" "$fixture/canary.moved"
+            runuser -u "$account" -- rmdir -- "$fixture"
+        fi
+    done
+    rm -f -- "$work/probe.c" "$work/probe"
+    rmdir -- "$work"
+}
+trap cleanup EXIT
+chmod 0755 "$work"
+protected=$(runuser -u "$account" -- mktemp "$intake/audit.XXXXXXXX")
+local_fixture=$(runuser -u "$account" -- mktemp -d "$local_dir/openedr-audit.XXXXXXXX")
+share_fixture=$(runuser -u "$account" -- mktemp -d "$share_dir/openedr-audit.XXXXXXXX")
+local_file="$local_fixture/canary"
+share_file="$share_fixture/canary"
+for path in "$local_file" "$share_file"; do
+    runuser -u "$account" -- sh -c 'printf "baseline\n" > "$1"' sh "$path"
+done
+
+cat > "$work/probe.c" <<'C'
+#define _GNU_SOURCE
+#include <fcntl.h>
+#include <limits.h>
+#include <stdio.h>
+#include <sys/syscall.h>
+#include <sys/wait.h>
+#include <unistd.h>
+
+static int denied(const char *path)
+{
+    char other[PATH_MAX];
+    int n = snprintf(other, sizeof(other), "%s.moved", path);
+    if (n < 0 || (size_t)n >= sizeof(other))
+        return 0;
+    return syscall(SYS_truncate, path, 0) == -1 &&
+           syscall(SYS_rename, path, other) == -1 &&
+           syscall(SYS_renameat, AT_FDCWD, path, AT_FDCWD, other) == -1 &&
+           syscall(SYS_renameat2, AT_FDCWD, path, AT_FDCWD, other, 0) == -1 &&
+           syscall(SYS_unlink, path) == -1 &&
+           syscall(SYS_unlinkat, AT_FDCWD, path, 0) == -1;
+}
+
+static int scratch(void)
+{
+    const char *first = "/tmp/mutation-scratch";
+    const char *other = "/tmp/mutation-other";
+    int fd = open(first, O_CREAT | O_EXCL | O_WRONLY, 0600);
+    if (fd < 0)
+        return 0;
+    int ok = write(fd, "ok", 2) == 2 && syscall(SYS_truncate, first, 1) == 0 &&
+             syscall(SYS_ftruncate, fd, 0) == 0;
+    close(fd);
+    if (!ok)
+        return 0;
+    fd = open("/tmp/mutation-delete", O_CREAT | O_EXCL | O_WRONLY, 0600);
+    if (fd < 0)
+        return 0;
+    close(fd);
+    return syscall(SYS_rename, first, other) == 0 &&
+           syscall(SYS_renameat, AT_FDCWD, other, AT_FDCWD, first) == 0 &&
+           syscall(SYS_renameat2, AT_FDCWD, first, AT_FDCWD, other, 0) == 0 &&
+           syscall(SYS_unlink, other) == 0 &&
+           syscall(SYS_unlinkat, AT_FDCWD, "/tmp/mutation-delete", 0) == 0;
+}
+
+int main(int argc, char **argv)
+{
+    if (argc != 3 || !denied(argv[1]) || !denied(argv[2]) || !scratch())
+        return 1;
+    pid_t child = fork();
+    if (child < 0)
+        return 2;
+    if (child == 0)
+        _exit(!(denied(argv[1]) && denied(argv[2]) && scratch()));
+    int status;
+    return !(waitpid(child, &status, 0) == child && WIFEXITED(status) && !WEXITSTATUS(status));
+}
+C
+cc -O2 -Wall -Wextra -Werror -static -o "$work/probe" "$work/probe.c"
+chmod 0755 "$work/probe"
+runuser -u "$account" -- sh -c 'cat > "$1"; chmod 0700 "$1"' sh "$protected" < "$work/probe"
+python3 - "$account" "$uid" "$work/probe" "$protected" "$local_file" "$share_file" <<'PY'
+from collections import Counter
+from pathlib import Path
+import json
+import subprocess
+import sys
+import time
+
+account, uid, ordinary, protected, local, share = sys.argv[1:]
+launch_log = Path("/var/log/all-os-openedr-containment/launches.jsonl")
+audit_log = Path("/var/log/all-os-openedr-containment-audit/events.jsonl")
+operations = {"truncate", "ftruncate", "rename", "renameat", "renameat2", "unlink", "unlinkat"}
+
+def records(log):
+    try:
+        with log.open() as stream:
+            for line in stream:
+                if line.startswith("{") and line.endswith("\n"):
+                    yield json.loads(line)
+    except FileNotFoundError:
+        pass
+
+for route, path, options in (("launch", ordinary, []), ("intake", protected, ["--intake-only"])):
+    result = subprocess.run(
+        ["runuser", "-u", account, "--", "/usr/bin/all-os-openedr-run", *options, "--download", path,
+         f"--argument={local}", f"--argument={share}"],
+        capture_output=True, text=True, timeout=40,
+    )
+    words = result.stdout.split()
+    if result.returncode != 0 or len(words) != 3 or words[:2] != ["isolated", "catalog_unknown"]:
+        raise SystemExit(f"{route} did not complete in containment. {result.stdout} {result.stderr}")
+    launch_id = words[2]
+    launches = [item for item in records(launch_log)
+                if item.get("openedr_event_id") == launch_id
+                and item.get("openedr_event") == "executable.launch_decision"]
+    if len(launches) != 1 or launches[0].get("openedr_requester_uid") != int(uid):
+        raise SystemExit(f"{route} did not record the authenticated requester for launch {launch_id}")
+    launch = launches[0]
+    session = launch.get("openedr_containment_audit_session")
+    if session is None:
+        raise SystemExit(f"{route} has no Audit session. Check the broker's audit opt-in.")
+    deadline = time.monotonic() + 10
+    while True:
+        activity = [item for item in records(audit_log)
+                    if item.get("openedr_containment_audit_session") == session
+                    and item.get("openedr_boot_id") == launch["openedr_boot_id"]]
+        mutations = [item for item in activity if item.get("openedr_containment_activity_operation") in operations]
+        if len(mutations) >= 38 or time.monotonic() >= deadline:
+            break
+        time.sleep(0.1)
+    counts = Counter((item["openedr_pid"], item["openedr_containment_activity_operation"],
+                      item["openedr_containment_activity_result"]) for item in mutations)
+    pids = {pid for pid, _, _ in counts}
+    expected = Counter({
+        (pid, operation, result): number
+        for pid in pids for operation in operations
+        for result, number in (("succeeded", 1), ("failed", 0 if operation == "ftruncate" else 2))
+        if number
+    })
+    if len(pids) != 2 or counts != expected:
+        raise SystemExit(f"{route} unexpected mutation counts for Audit session {session}: {counts}")
+    for item in mutations:
+        if item["openedr_containment_activity_file_access"] != "write" or item["openedr_containment_activity_class"] != "file":
+            raise SystemExit(f"{route} mutation event has the wrong access category")
+        error = item.get("openedr_containment_activity_errno")
+        if item["openedr_containment_activity_result"] == "failed":
+            if error not in (1, 2, 13, 30):
+                raise SystemExit(f"{route} protected mutation returned unexpected errno {error}")
+        elif error is not None:
+            raise SystemExit(f"{route} successful mutation includes errno")
+        if any(token in json.dumps(item) for token in (local, share, "mutation-scratch", "mutation-delete")):
+            raise SystemExit(f"{route} mutation event exposed fixture paths")
+    if len(activity) > 128 or any(item.get("openedr_containment_activity_result") == "limit_reached" for item in activity):
+        raise SystemExit(f"{route} exceeded the expected audit budget")
+    print(f"{route}: {len(mutations)} redacted mutation events from the app and child, Audit session {session}")
+PY
+for path in "$local_file" "$share_file"; do
+    printf 'baseline\n' | runuser -u "$account" -- cmp - "$path"
+    runuser -u "$account" -- test ! -e "$path.moved"
+done
+require_offline
+echo "The protected ext4 and SMB canaries kept their names and contents with Wazuh offline."

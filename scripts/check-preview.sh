@@ -1291,6 +1291,18 @@ for probe, outcome, code, expected in (
 write_attempt = parse_sandbox_activity(b"17 302 1067000 257 -2 2\n", "endpoint", boot, 999)
 assert write_attempt["openedr_containment_activity_errno"] == 2
 assert parse_sandbox_activity(b"17 302 1067000 257 -2 4\n", "endpoint", boot, 999) is None
+for probe, operation in (
+    (76, "truncate"), (77, "ftruncate"), (82, "rename"), (87, "unlink"),
+    (263, "unlinkat"), (264, "renameat"), (316, "renameat2"),
+):
+    for outcome in (0, -2):
+        mutation = parse_sandbox_activity(b"17 302 1068000 %d %d 0\n" % (probe, outcome), "endpoint", boot, 999)
+        assert mutation["openedr_containment_activity_operation"] == operation
+        assert mutation["openedr_containment_activity_class"] == "file"
+        assert mutation[access_field] == "write"
+        assert mutation["openedr_containment_activity_result"] == ("failed" if outcome else "succeeded")
+        assert mutation.get("openedr_containment_activity_errno") == (2 if outcome else None)
+assert parse_sandbox_activity(b"17 302 1068000 999 0 0\n", "endpoint", boot, 999) is None
 with TemporaryDirectory() as directory:
     path = Path(directory) / "events.jsonl"
 
