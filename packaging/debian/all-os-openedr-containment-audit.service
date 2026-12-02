@@ -3,7 +3,9 @@ Description=All OS OpenEDR contained syscall evidence
 After=apparmor.service
 
 [Service]
-Type=simple
+Type=notify
+NotifyAccess=main
+TimeoutStartSec=45s
 ExecStart=/usr/lib/all-os-openedr/all-os-openedr-containment-audit
 LogsDirectory=all-os-openedr-containment-audit
 LogsDirectoryMode=0750

@@ -19,6 +19,8 @@ from .ima_audit import append
 UNSET = 2**32 - 1
 LOG = Path("/var/log/all-os-openedr-containment-audit/events.jsonl")
 SCRIPT = "/usr/share/all-os-openedr/containment/decisions.bt"
+# Debian 13's bpftrace emits this line only after all of the probes attach.
+PROBES_ATTACHED = "__BPFTRACE_NOTIFY_PROBES_ATTACHED"
 RECORD = re.compile(
     rb"(\d{1,10}) (\d{1,10}) (\d{1,19}) "
     rb"(\d{1,3}|limit) (-?\d{1,10})(?: ([0-3]))?\n"
@@ -143,6 +145,13 @@ def write_activity(event):
     append(event, log=LOG)
 
 
+def notify_ready(address):
+    if address.startswith("@"):
+        address = "\0" + address[1:]
+    with socket.socket(socket.AF_UNIX, socket.SOCK_DGRAM) as channel:
+        channel.sendto(b"READY=1\nSTATUS=Containment audit probes attached", address)
+
+
 def main():
     if os.geteuid() != 0 or platform.machine() != "x86_64":
         raise ValueError("Containment activity collection requires root on Linux amd64")
@@ -153,10 +162,18 @@ def main():
     host = socket.gethostname()
     boot_id = Path("/proc/sys/kernel/random/boot_id").read_text().strip()
     command = ["/usr/bin/bpftrace", "-q", "-B", "line", SCRIPT, str(uid)]
+    environment = os.environ.copy()
+    notify_socket = environment.pop("NOTIFY_SOCKET", "")
+    if notify_socket:
+        environment[PROBES_ATTACHED] = "1"
     budget = ActivityBudget()
-    with exclusive_log(LOG), subprocess.Popen(command, stdout=subprocess.PIPE) as tracer:
+    with exclusive_log(LOG), subprocess.Popen(command, stdout=subprocess.PIPE, env=environment) as tracer:
         try:
             for line in tracer.stdout:
+                if notify_socket and line == (PROBES_ATTACHED + "\n").encode("ascii"):
+                    notify_ready(notify_socket)
+                    notify_socket = ""
+                    continue
                 record = parse_event(line, host, boot_id, uid)
                 if record is not None:
                     admitted = budget.admit(record)
@@ -165,4 +182,5 @@ def main():
         finally:
             if tracer.poll() is None:
                 tracer.terminate()
-        return tracer.wait()
+        # The tracer is expected to stay attached until the service is stopped.
+        return tracer.wait() or 1
