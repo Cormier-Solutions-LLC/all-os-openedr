@@ -2489,7 +2489,7 @@ with patch("all_os_openedr.launch_broker.read_policy", return_value=(
             "/srv/execution", "uuid", None, {}, {"intakes": {"1000": "intake-1000", "1001": "intake-1001"}})), \
         patch("all_os_openedr.launch_broker.select_filesystem", return_value=(Path("/srv/execution"), 2, "uuid")), \
         patch("all_os_openedr.launch_broker.intake_mount_flags", side_effect=(os.ST_NOEXEC, 0)) as flags, \
-        patch("all_os_openedr.launch_broker.read_catalog", return_value=("digest", {})), \
+        patch("all_os_openedr.launch_broker.read_launch_catalog", return_value=("digest", {})) as catalog_check, \
         patch("all_os_openedr.launch_broker.sandbox", return_value=(37, "isolated", 99)) as canary:
     assert probe_broker(intake_only=True)["broker"] == "intake_executable"
     canary.assert_not_called()
@@ -2497,8 +2497,19 @@ with patch("all_os_openedr.launch_broker.read_policy", return_value=(
     assert probe_broker(intake_only=True)["broker"] == "intake_unavailable"
     flags.side_effect = None
     flags.return_value = os.ST_NOEXEC
+    catalog_check.return_value = (None, {})
+    assert probe_broker(intake_only=True)["broker"] == "catalog_invalid"
+    canary.assert_not_called()
+    catalog_check.return_value = ("digest", {})
     assert probe_broker(intake_only=True)["broker"] == "ready"
     canary.assert_called_once()
+with patch("all_os_openedr.launch_broker.read_policy", return_value=(
+            None, "None", "/var/lib/openedr/verdicts.json", {}, {"catalog_target": "a" * 32})), \
+        patch("all_os_openedr.containment.trusted_file", side_effect=ValueError("unsafe catalog path")) as catalog_check, \
+        patch("all_os_openedr.launch_broker.sandbox") as canary:
+    assert probe_broker()["broker"] == "catalog_invalid"
+    catalog_check.assert_called_once_with(Path("/var/lib/openedr/verdicts.json"))
+    canary.assert_not_called()
 with patch("all_os_openedr.endpoint_health.socket.socket") as client, \
         patch("all_os_openedr.endpoint_health.receive_message") as receive, \
         patch("all_os_openedr.endpoint_health.send_message") as send:

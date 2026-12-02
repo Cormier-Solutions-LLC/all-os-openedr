@@ -574,7 +574,7 @@ def emit(event, decision, reason, **details):
     })
 
 
-def load_launch_catalog(path, event, report, *, target=None, standalone=False):
+def read_launch_catalog(path, *, target=None, standalone=False):
     try:
         catalog = Path(path)
         if target is None and not (standalone and catalog == SIGNED_CATALOG):
@@ -582,9 +582,13 @@ def load_launch_catalog(path, event, report, *, target=None, standalone=False):
         if standalone and catalog == SIGNED_CATALOG:
             target = shared_catalog_target()
         trusted_file(catalog)
-        catalog_id, verdicts = read_catalog(catalog, target=target, allow_unscoped_policy=not standalone)
+        return read_catalog(catalog, target=target, allow_unscoped_policy=not standalone)
     except (OSError, RuntimeError, ValueError):
-        catalog_id, verdicts = None, {}
+        return None, {}
+
+
+def load_launch_catalog(path, event, report, *, target=None, standalone=False):
+    catalog_id, verdicts = read_launch_catalog(path, target=target, standalone=standalone)
     if catalog_id is None:
         report(event, "blocked", "catalog_unavailable")
         return None

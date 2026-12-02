@@ -1025,6 +1025,8 @@ The native health check tests execution and executable mappings under each enrol
 
 For configured download intake, a separate root-only request checks the actual intake service. The service verifies the enrolled `noexec` directories and runs its own sandbox canary. A stopped socket, unavailable directory, executable mount, or failed sandbox degrades the sample even when the ordinary launch broker is ready. `not_configured` indicates that the policy declares no protected intake. Use `--check-intake USER` for the per-account kernel read tests.
 
+Both broker probes validate the configured verdict catalog using the same path ownership, file permissions, and endpoint target checks as a launch. A failed catalog check reports `catalog_invalid` and skips the sandbox canary.
+
 Forwarding status reflects the fresh local Wazuh agent connection. Confirm end-to-end delivery by checking for the event ID on the manager.
 
 The opt-in timer samples every five minutes and appends to `/var/log/all-os-openedr-health/checks.jsonl` even while Wazuh is offline. Create the log with `sudo systemctl start all-os-openedr-health.service`, then add the packaged Wazuh localfile stanza to the endpoint and reload the rules on the manager. Use rule `110127` to find samples and `110128` for degraded protection, forwarding, or sensor service state. Apply OpenSearch template version 25 to new dedicated indices or add the `data.openedr_health_native` keyword mapping to the active index. Include the local file in your site's log retention policy. [Wazuh localfile](../integrations/wazuh/health-localfile.xml) · [Wazuh rules](../integrations/wazuh/110100-openedr_rules.xml)
