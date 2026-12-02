@@ -35,8 +35,8 @@ jobs:
        ((github.event_name == 'schedule' || inputs.channel == 'nightly') && github.ref == 'refs/heads/main') ||
        (github.event_name == 'workflow_dispatch' && inputs.channel == 'stable' && startsWith(github.ref, 'refs/heads/release/')))
     runs-on: cormier-runners
-    # Publication allows the two optional builds to finish or time out before upload.
-    timeout-minutes: ${{ (github.event_name == 'schedule' || github.event_name == 'workflow_dispatch') && 45 || 30 }}
+    # Reserve time for artifact upload after the bounded, parallel release builds.
+    timeout-minutes: ${{ (github.event_name == 'schedule' || github.event_name == 'workflow_dispatch') && 55 || 30 }}
     permissions:
       actions: read
       contents: read
