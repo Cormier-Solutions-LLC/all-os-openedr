@@ -374,7 +374,7 @@ Use the offline qualification fixture on a disposable Debian 13 amd64 VM with th
 sudo sh scripts/qualify-debian-offline-containment.sh workload-user /srv/local-fixture /mnt/smb-fixture
 ```
 
-The fixture also observes a contained app and its child running on Debian's default cgroup v2 hierarchy. At the launch deadline it checks for the `sandbox_timeout` decision and verifies that both processes are gone while the service is still running. The protected files must remain unchanged. [Linux cgroup v2](https://docs.kernel.org/admin-guide/cgroup-v2.html)
+The fixture also observes two concurrent contained apps and their children on Debian's default cgroup v2 hierarchy. Each app must independently create the same scratch filename. The fixture correlates both `sandbox_timeout` decisions to distinct launch IDs and PID namespaces, and verifies that all workload processes are gone while the service is still running. The protected files must remain unchanged. [Linux cgroup v2](https://docs.kernel.org/admin-guide/cgroup-v2.html)
 
 The app and its child also try to truncate, rename, and delete a separate disposable file on each filesystem. The fixture checks from outside containment that both files still have their original contents and names. The approved launch successfully performs those operations on the same disposable files under the same account.
 

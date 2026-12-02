@@ -230,6 +230,8 @@ int main(int argc, char **argv)
 }
 C
 cat > "$work/observe-timeout.py" <<'PY'
+from collections import Counter
+from contextlib import ExitStack
 import os
 from pathlib import Path
 import subprocess
@@ -251,21 +253,24 @@ def names():
         except (ProcessLookupError, FileNotFoundError):
             pass
 
-observed = False
-with subprocess.Popen(sys.argv[1:]) as launcher:
-    while launcher.poll() is None:
-        if {"oedr-time-app", "oedr-time-child"} <= set(names()):
-            observed = True
+observed = Counter()
+expected = {"oedr-time-app": 2, "oedr-time-child": 2}
+with ExitStack() as launches:
+    launchers = [launches.enter_context(subprocess.Popen(sys.argv[1:])) for _ in range(2)]
+    while all(launcher.poll() is None for launcher in launchers):
+        observed = Counter(name for name in names() if name in expected)
+        if observed == expected:
             break
         time.sleep(0.05)
-    status = launcher.wait(timeout=12)
-if not observed or status != 125:
-    raise SystemExit(f"Expected a running app and child followed by a blocked launch, observed={observed}, exit={status}")
+    statuses = [launcher.wait(timeout=15) for launcher in launchers]
+if observed != expected or statuses != [125, 125]:
+    raise SystemExit(f"Expected two concurrent app and child pairs with deadline exits, observed={observed}, exits={statuses}")
+print("Two concurrent app and child pairs each created the same scratch filename in private storage.")
 
 # This observer is still running in the service when it checks the cgroup.
 for _ in range(40):
     if members() == {os.getpid()}:
-        print("The launcher stopped the app and child at its deadline before systemd tore down the service.")
+        print("Both launchers stopped their app and child at their deadlines before systemd tore down the service.")
         break
     time.sleep(0.05)
 else:
@@ -323,7 +328,7 @@ launch unknown isolated
 compare baseline
 compare_mutations
 run_service --property=TimeoutStartSec=30s /usr/bin/python3 -IB "$work/observe-timeout.py" \
-    /usr/bin/all-os-openedr-launch --catalog "$work/unknown.json" --timeout 6 \
+    /usr/bin/all-os-openedr-launch --catalog "$work/unknown.json" --timeout 10 \
     "$work/canary" timeout "$local_file" "$share_file" "$peer_pid" \
     "$local_mutation" "$share_mutation" 2>"$work/timeout.log"
 compare baseline
@@ -369,14 +374,23 @@ expected = {
 }
 for fixture, decision in expected.items():
     log = Path(sys.argv[1], f"{fixture}.log")
-    records = (json.loads(line) for line in log.read_text().splitlines() if line.startswith("{"))
+    records = [json.loads(line) for line in log.read_text().splitlines() if line.startswith("{")]
+    launches = [record for record in records if record["openedr_event"] == "executable.launch_decision"]
     observed = [
         (record["openedr_containment_decision"], record["openedr_containment_reason"])
-        for record in records
-        if record["openedr_event"] == "executable.launch_decision"
+        for record in launches
     ]
-    if observed != [decision]:
-        raise SystemExit(f"Unexpected local decision for {fixture}. Expected {decision}, observed {observed}.")
+    required = [decision] * (2 if fixture == "timeout" else 1)
+    if observed != required:
+        raise SystemExit(f"Unexpected local decision for {fixture}. Expected {required}, observed {observed}.")
+    if fixture == "timeout":
+        sandboxes = [record for record in records if record["openedr_event"] == "executable.sandbox_created"]
+        namespaces = {record["openedr_containment_pid_namespace"] for record in sandboxes}
+        started = {record["openedr_containment_launch_id"] for record in sandboxes}
+        finished = {record["openedr_containment_launch_id"] for record in launches}
+        if len(sandboxes) != 2 or len(namespaces) != 2 or len(started) != 2 or started != finished:
+            raise SystemExit("Expected two distinct sandbox namespaces and matching timeout decisions.")
+        print("Both timeout decisions matched distinct sandbox launch IDs and PID namespaces.")
     print(f"{fixture}: {decision[0]} ({decision[1]})")
 PY
 require_offline
