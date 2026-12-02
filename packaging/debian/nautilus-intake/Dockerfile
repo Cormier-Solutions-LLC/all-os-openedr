@@ -11,8 +11,10 @@ RUN printf 'Preparing authenticated Debian Nautilus dependencies\n' && \
     if [ "$candidate" != "$source_version" ]; then \
         printf 'Nautilus candidate %s differs from qualified Debian version %s\n' "$candidate" "$source_version" >&2; exit 1; \
     fi && \
-    DEBIAN_FRONTEND=noninteractive apt-get install -y --no-install-recommends build-essential dpkg-dev xauth && \
-    DEBIAN_FRONTEND=noninteractive apt-get build-dep -y --no-install-recommends "nautilus=$source_version" && \
+    DEBIAN_FRONTEND=noninteractive apt-get -o DPkg::Options::=--force-unsafe-io \
+        install -y --no-install-recommends build-essential dpkg-dev xauth && \
+    DEBIAN_FRONTEND=noninteractive apt-get -o DPkg::Options::=--force-unsafe-io \
+        build-dep -y --no-install-recommends "nautilus=$source_version" && \
     useradd -m openedr-builder && \
     install -d -o openedr-builder /build /output
 USER openedr-builder
