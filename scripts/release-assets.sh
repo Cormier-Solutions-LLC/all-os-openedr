@@ -11,24 +11,29 @@ mkdir -p -- "$output"
 output=$(CDPATH='' cd -- "$output" && pwd)
 cd "$root"
 work=$(mktemp -d)
-trap 'rm -rf -- "$work"' EXIT
+nautilus_pid=
+cleanup() {
+    if [ -n "$nautilus_pid" ]; then
+        kill "$nautilus_pid" 2>/dev/null || true
+        wait "$nautilus_pid" 2>/dev/null || true
+    fi
+    rm -rf -- "$work"
+}
+trap cleanup EXIT
+trap 'exit 129' HUP
+trap 'exit 130' INT
+trap 'exit 143' TERM
 sh scripts/check-preview.sh
 sh packaging/debian/build.sh "$version" "$output"
+nautilus="all-os-openedr-nautilus-debian13-amd64-$version.tar.gz"
+printf 'Building Debian 13 Nautilus with a 35-minute budget\n'
+timeout --kill-after=30s 35m sh scripts/build-nautilus-container.sh --no-cache --progress=plain --target artifacts \
+    --build-arg "RELEASE_VERSION=$version" --output "type=local,dest=$work/nautilus" \
+    >"$work/nautilus.log" 2>&1 &
+nautilus_pid=$!
 sh scripts/build-arch-container.sh --target artifacts --build-arg "RELEASE_VERSION=$version" \
     --output "type=local,dest=$work/arch"
 install -m 0644 "$work/arch/all-os-openedr-$version-1-any.pkg.tar.zst" "$output/"
-nautilus="all-os-openedr-nautilus-debian13-amd64-$version.tar.gz"
-nautilus_status=0
-printf 'Building Debian 13 Nautilus with a 20-minute budget\n'
-timeout --kill-after=30s 20m sh scripts/build-nautilus-container.sh --no-cache --progress=plain --target artifacts \
-    --build-arg "RELEASE_VERSION=$version" --output "type=local,dest=$work/nautilus" || nautilus_status=$?
-if [ "$nautilus_status" -eq 0 ] && test -s "$work/nautilus/$nautilus"; then
-    install -m 0644 "$work/nautilus/$nautilus" "$output/"
-elif [ "$nautilus_status" -eq 0 ]; then
-    printf 'Debian 13 Nautilus bundle unavailable for %s: missing build output\n' "$version" >&2
-else
-    printf 'Debian 13 Nautilus bundle unavailable for %s: build exited with status %s\n' "$version" "$nautilus_status" >&2
-fi
 bash_bundle="all-os-openedr-bash-debian13-amd64-$version.tar.gz"
 if timeout --kill-after=30s 10m sh scripts/build-bash-container.sh --no-cache --target artifacts \
     --build-arg "RELEASE_VERSION=$version" --output "type=local,dest=$work/bash" &&
@@ -49,5 +54,16 @@ docker save --output "$work/image.tar" "$image"
 gzip -c "$work/image.tar" > "$output/all-os-openedr-manager-linux-amd64-${version}.tar.gz"
 cp NOTICE.md "$output/NOTICE-${version}.md"
 cp LICENSE.md "$output/LICENSE-${version}.md"
+nautilus_status=0
+wait "$nautilus_pid" || nautilus_status=$?
+nautilus_pid=
+cat "$work/nautilus.log"
+if [ "$nautilus_status" -eq 0 ] && test -s "$work/nautilus/$nautilus"; then
+    install -m 0644 "$work/nautilus/$nautilus" "$output/"
+elif [ "$nautilus_status" -eq 0 ]; then
+    printf 'Debian 13 Nautilus bundle unavailable for %s: missing build output\n' "$version" >&2
+else
+    printf 'Debian 13 Nautilus bundle unavailable for %s: build exited with status %s\n' "$version" "$nautilus_status" >&2
+fi
 (cd "$output" && sha256sum -- ./* > "SHA256SUMS-${version}.txt.tmp")
 mv -- "$output/SHA256SUMS-${version}.txt.tmp" "$output/SHA256SUMS-${version}.txt"
