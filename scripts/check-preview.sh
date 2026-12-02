@@ -2050,6 +2050,35 @@ with peer, worker:
         assert receive_message(peer, 1)["reason"] == "request_not_authorized"
         assert emit.call_args.args[0]["openedr_requester_uid"] == os.getuid()
         launch_app.assert_not_called()
+requester = os.getuid()
+staged_policy = ("/srv/execution", "uuid", None, {
+    "fixture": {"program": "fixture", "uids": [requester], "arguments": []},
+}, {})
+for disconnect in (False, True):
+    peer, worker = socket.socketpair()
+    with peer, worker:
+        send_message(peer, {"application": "fixture"})
+
+        def run_staged(options, event, *, delegated, reporter, cancelled, libraries):
+            assert delegated and not cancelled()
+            if disconnect:
+                peer.close()
+                assert cancelled()
+                reporter(event, "blocked", "client_disconnected")
+                return 125
+            reporter(event, "isolated", "catalog_unknown")
+            return 37
+
+        with patch("all_os_openedr.launch_broker.read_policy", return_value=staged_policy), \
+                patch("all_os_openedr.launch_broker.os.getuid", return_value=requester + 1), \
+                patch("all_os_openedr.launch_broker.emit") as emit, \
+                patch("all_os_openedr.launch_broker.launch", side_effect=run_staged) as launch_app:
+            service(worker)
+            launch_app.assert_called_once()
+            if disconnect:
+                assert emit.call_args.args[1:] == ("blocked", "client_disconnected")
+            else:
+                assert receive_message(peer, 1)["exit_code"] == 37
 terminal_output = TerminalOutput()
 assert terminal_output.feed(b"\x1b[2") == b""
 assert terminal_output.feed(b"Kline\r\n\x1b]52;ignored") == b"\x1b[2Kline\r\n"
