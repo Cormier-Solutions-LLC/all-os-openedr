@@ -64,7 +64,7 @@ from all_os_openedr.process_tree import containment_process_tree
 from all_os_openedr.protocol_observations import CLOSED_SOCKET, HEADER_BYTES, SYN, Packet, ProtocolTrace
 from all_os_openedr.removable_copies import PATH_BYTES, TransferLog, TransferTrace, Volume
 from all_os_openedr.removable_storage import Mount, RemovableStorage
-from all_os_openedr.response import apply, apply_process_response, decode_token, move_without_replacing
+from all_os_openedr.response import apply, apply_process_response, decode_token, move_without_replacing, serve
 from all_os_openedr import sandbox_audit
 from all_os_openedr.sandbox_audit import ActivityBudget, parse_event as parse_sandbox_activity
 from all_os_openedr.removal_guard import changed_since_boot, removal_blockers, workspace_profile_loaded
@@ -1118,6 +1118,35 @@ with patch("all_os_openedr.response.owned_table", return_value=("c" * 32, True))
     else:
         raise AssertionError("A release for another lease was accepted")
     firewall.assert_not_called()
+lease = "c" * 32
+other_lease = "d" * 32
+with TemporaryDirectory() as directory, \
+     patch("all_os_openedr.response.STATE", Path(directory)), \
+     patch("all_os_openedr.response.private_directory"), \
+     patch("all_os_openedr.response.os.umask"), \
+     patch("all_os_openedr.response.owned_table", return_value=(lease, True)) as table, \
+     patch("all_os_openedr.response.nft") as firewall, \
+     patch("all_os_openedr.response.audit") as receipt:
+    assert serve(True, expected_lease=other_lease) == 1
+    firewall.assert_not_called()
+    receipt.assert_called_once_with("rejected", {"action": "release", "lease": other_lease}, "wrong_active_lease")
+
+    for expected in (lease, None):
+        receipt.reset_mock()
+        firewall.reset_mock()
+        assert serve(True, expected_lease=expected) == 0
+        firewall.assert_called_once_with("delete", "table", "inet", "all_os_openedr_response")
+        receipt.assert_called_once_with("local_release", {"action": "release", "lease": lease},
+                                       reason="active_lease_removed")
+
+    table.return_value = (None, False)
+    receipt.reset_mock()
+    firewall.reset_mock()
+    assert serve(True, expected_lease=lease) == 0
+    firewall.assert_not_called()
+    receipt.assert_called_once_with("local_release", {"action": "release", "lease": lease},
+                                   reason="already_inactive")
+
 audit_feed = ElementTree.parse(integration / "audit-localfile.xml")
 assert audit_feed.findtext("location") == "/var/log/audit/audit.log"
 assert audit_feed.findtext("log_format") == "audit"
