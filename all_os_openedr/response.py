@@ -450,7 +450,7 @@ def apply_process_response(request, targets):
         os.close(pidfd)
 
 
-def serve(local_release, local_restore=None):
+def serve(local_release, local_restore=None, *, expected_lease=None):
     request = None
     audit_ready = False
     os.umask(0o077)
@@ -463,10 +463,15 @@ def serve(local_release, local_restore=None):
         with (STATE / "lock").open("a") as lock:
             fcntl.flock(lock, fcntl.LOCK_EX)
             if local_release:
+                request = {"action": "release"}
+                if expected_lease is not None:
+                    request["lease"] = expected_lease
                 lease, active = owned_table()
+                require(expected_lease is None or lease is None or lease == expected_lease, "wrong_active_lease")
                 if lease:
+                    request["lease"] = lease
                     nft("delete", "table", *TABLE.split())
-                audit("local_release", reason="active_lease_removed" if active else "already_inactive")
+                audit("local_release", request, reason="active_lease_removed" if active else "already_inactive")
                 return 0
             endpoint, agent, address, port, config = load_config(check_enrollment=local_restore is None)
             if local_restore is not None:
@@ -532,7 +537,8 @@ def main():
     parser = argparse.ArgumentParser(description=__doc__)
     options = parser.add_subparsers(dest="operation", required=True)
     options.add_parser("receive")
-    options.add_parser("local-release")
+    local_release = options.add_parser("local-release")
+    local_release.add_argument("--lease", help="release only the specified network isolation lease")
     local_restore = options.add_parser("local-restore")
     local_restore.add_argument("--lease", required=True, help="quarantine ID printed by the signer")
     signer = options.add_parser("sign")
@@ -561,9 +567,13 @@ def main():
         return 0
     if os.geteuid() != 0:
         parser.error("this operation requires root")
+    if parsed.operation == "local-release":
+        if parsed.lease is not None and not matches(ENDPOINT, parsed.lease):
+            parser.error("invalid network isolation lease ID")
+        return serve(True, expected_lease=parsed.lease)
     if parsed.operation == "local-restore" and not matches(ENDPOINT, parsed.lease):
         parser.error("invalid quarantine ID")
-    return serve(parsed.operation == "local-release", parsed.lease if parsed.operation == "local-restore" else None)
+    return serve(False, parsed.lease if parsed.operation == "local-restore" else None)
 
 
 if __name__ == "__main__":
