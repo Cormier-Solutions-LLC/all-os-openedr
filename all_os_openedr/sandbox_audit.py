@@ -21,9 +21,13 @@ LOG = Path("/var/log/all-os-openedr-containment-audit/events.jsonl")
 SCRIPT = "/usr/share/all-os-openedr/containment/decisions.bt"
 RECORD = re.compile(
     rb"(\d{1,10}) (\d{1,10}) (\d{1,19}) "
-    rb"(2|41|85|257|437|limit) (-?\d{1,10})(?: ([0-3]))?\n"
+    rb"(\d{1,3}|limit) (-?\d{1,10})(?: ([0-3]))?\n"
 )
-OPERATIONS = {b"2": "open", b"41": "socket", b"85": "creat", b"257": "openat", b"437": "openat2"}
+FILE_MUTATIONS = {
+    b"76": "truncate", b"77": "ftruncate", b"82": "rename", b"87": "unlink",
+    b"263": "unlinkat", b"264": "renameat", b"316": "renameat2",
+}
+OPERATIONS = {b"2": "open", b"41": "socket", b"85": "creat", b"257": "openat", b"437": "openat2", **FILE_MUTATIONS}
 FILE_ACCESS = {
     b"2": {b"1": "read_only", b"2": "write", b"3": "path_only"},
     b"85": {b"2": "write"},
@@ -59,6 +63,9 @@ def parse_event(line, host, boot_id, uid):
     if match is None:
         return None
     session, pid, stamp, probe, outcome, access = match.groups()
+    operation = OPERATIONS.get(probe)
+    if operation is None and probe != b"limit":
+        return None
     session, pid, stamp, outcome = map(int, (session, pid, stamp, outcome))
     if session >= UNSET or not 0 < pid < 2**31 or not 0 < stamp < 2**63 or not -4095 <= outcome < 2**31:
         return None
@@ -78,11 +85,11 @@ def parse_event(line, host, boot_id, uid):
     if probe == b"limit":
         record["openedr_containment_activity_result"] = "limit_reached"
         return record
-    operation = OPERATIONS[probe]
     record["openedr_containment_activity_operation"] = operation
     record["openedr_containment_activity_class"] = "network" if operation == "socket" else "file"
     record["openedr_containment_activity_result"] = "failed" if outcome < 0 else "succeeded"
-    if mode := FILE_ACCESS.get(probe, {}).get(access):
+    mode = "write" if probe in FILE_MUTATIONS else FILE_ACCESS.get(probe, {}).get(access)
+    if mode:
         record["openedr_containment_activity_file_access"] = mode
     if outcome < 0:
         record["openedr_containment_activity_errno"] = -outcome
