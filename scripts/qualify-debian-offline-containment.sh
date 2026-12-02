@@ -61,7 +61,7 @@ cleanup() {
         systemctl stop "$peer_unit" || true
     fi
     if [ "$result" -ne 0 ]; then
-        for log in "$work/unknown.log" "$work/denied.log" "$work/unavailable.log" "$work/backend.log" "$work/approved.log"; do
+        for log in "$work/unknown.log" "$work/timeout.log" "$work/denied.log" "$work/unavailable.log" "$work/backend.log" "$work/approved.log"; do
             if [ -s "$log" ]; then cat "$log" >&2; fi
         done
     fi
@@ -71,9 +71,9 @@ cleanup() {
             runuser -u "$account" -- rmdir -- "$fixture"
         fi
     done
-    rm -f -- "$work/canary.c" "$work/canary" "$work/baseline" "$work/expected" \
+    rm -f -- "$work/canary.c" "$work/canary" "$work/observe-timeout.py" "$work/baseline" "$work/expected" \
         "$work/unknown.json" "$work/denied.json" "$work/approved.json" \
-        "$work/unknown.log" "$work/denied.log" "$work/approved.log" "$work/unavailable.log" "$work/backend.log"
+        "$work/unknown.log" "$work/timeout.log" "$work/denied.log" "$work/approved.log" "$work/unavailable.log" "$work/backend.log"
     rmdir -- "$work"
 }
 trap cleanup EXIT
@@ -158,20 +158,74 @@ int main(int argc, char **argv)
     }
     if (!isolated(argv[2], argv[3], peer))
         return 1;
-    pid_t child = fork();
-    if (child == 0)
-        _exit(!isolated(argv[2], argv[3], peer));
-    int status;
-    if (child < 0 || waitpid(child, &status, 0) != child || !WIFEXITED(status) || WEXITSTATUS(status) != 0)
-        return 1;
     int scratch = open("/tmp/openedr-offline-result", O_WRONLY | O_CREAT | O_EXCL, 0600);
     if (scratch < 0)
         return 2;
     int finished = write(scratch, "ok\n", 3) == 3;
     close(scratch);
-    return !finished;
+    if (!finished)
+        return 2;
+    int wait_for_timeout = strcmp(argv[1], "timeout") == 0;
+    pid_t child = fork();
+    if (child == 0) {
+        if (!isolated(argv[2], argv[3], peer))
+            _exit(1);
+        if (wait_for_timeout && prctl(PR_SET_NAME, "oedr-time-child", 0L, 0L, 0L) == 0)
+            for (;;)
+                pause();
+        _exit(wait_for_timeout);
+    }
+    if (child < 0)
+        return 1;
+    if (wait_for_timeout && prctl(PR_SET_NAME, "oedr-time-app", 0L, 0L, 0L) != 0)
+        return 2;
+    int status;
+    return !(waitpid(child, &status, 0) == child && WIFEXITED(status) && WEXITSTATUS(status) == 0);
 }
 C
+cat > "$work/observe-timeout.py" <<'PY'
+import os
+from pathlib import Path
+import subprocess
+import sys
+import time
+
+scope = Path("/proc/self/cgroup").read_text().strip()
+if not scope.startswith("0::/system.slice/"):
+    raise SystemExit("Expected a private systemd service on cgroup v2")
+cgroup = Path("/sys/fs/cgroup" + scope.removeprefix("0::")) / "cgroup.procs"
+
+def members():
+    return {int(pid) for pid in cgroup.read_text().split()}
+
+def names():
+    for pid in members():
+        try:
+            yield Path(f"/proc/{pid}/comm").read_text().strip()
+        except (ProcessLookupError, FileNotFoundError):
+            pass
+
+observed = False
+with subprocess.Popen(sys.argv[1:]) as launcher:
+    while launcher.poll() is None:
+        if {"oedr-time-app", "oedr-time-child"} <= set(names()):
+            observed = True
+            break
+        time.sleep(0.05)
+    status = launcher.wait(timeout=12)
+if not observed or status != 125:
+    raise SystemExit(f"Expected a running app and child followed by a blocked launch, observed={observed}, exit={status}")
+
+# This observer is still running in the service when it checks the cgroup.
+for _ in range(40):
+    if members() == {os.getpid()}:
+        print("The launcher stopped the app and child at its deadline before systemd tore down the service.")
+        break
+    time.sleep(0.05)
+else:
+    raise SystemExit(f"Containment processes remained after the launcher exited: {members()}")
+PY
+chmod 0644 "$work/observe-timeout.py"
 "${CC:-cc}" -Werror -O2 -static -o "$work/canary" "$work/canary.c"
 chmod 0755 "$work/canary"
 digest=$(sha256sum "$work/canary" | cut -d ' ' -f 1)
@@ -180,17 +234,20 @@ printf '{"schema":1,"verdicts":{"%s":"untrusted"}}\n' "$digest" > "$work/denied.
 printf '{"schema":1,"verdicts":{"%s":"trusted"}}\n' "$digest" > "$work/approved.json"
 chmod 0644 "$work/unknown.json" "$work/denied.json" "$work/approved.json"
 
+run_service() {
+    if [ -n "$launcher_profile" ]; then
+        set -- "--property=AppArmorProfile=$launcher_profile" "$@"
+    fi
+    systemd-run --quiet --pipe --wait --collect --uid="$account" --service-type=oneshot \
+        --property=NoNewPrivileges=no --property=TasksMax=64 --property=MemoryMax=256M "$@"
+}
 launch() {
     decision=$1
     mode=$2
     shift 2
     catalog=$decision
     if [ "$decision" = backend ]; then catalog=unknown; fi
-    if [ -n "$launcher_profile" ]; then
-        set -- "--property=AppArmorProfile=$launcher_profile" "$@"
-    fi
-    systemd-run --quiet --pipe --wait --collect --uid="$account" --service-type=oneshot \
-        --property=NoNewPrivileges=no --property=TasksMax=64 --property=MemoryMax=256M "$@" \
+    run_service "$@" \
         /usr/bin/all-os-openedr-launch --catalog "$work/$catalog.json" --timeout 15 \
         "$work/canary" "$mode" "$local_file" "$share_file" "$peer_pid" 2>"$work/$decision.log"
 }
@@ -200,6 +257,10 @@ compare() {
 }
 
 launch unknown isolated
+compare baseline
+run_service --property=TimeoutStartSec=30s /usr/bin/python3 -IB "$work/observe-timeout.py" \
+    /usr/bin/all-os-openedr-launch --catalog "$work/unknown.json" --timeout 6 \
+    "$work/canary" timeout "$local_file" "$share_file" "$peer_pid" 2>"$work/timeout.log"
 compare baseline
 for decision in denied unavailable; do
     if launch "$decision" native; then
@@ -223,6 +284,7 @@ import sys
 
 expected = {
     "unknown": ("isolated", "catalog_unknown"),
+    "timeout": ("blocked", "sandbox_timeout"),
     "denied": ("blocked", "catalog_denied"),
     "unavailable": ("blocked", "catalog_unavailable"),
     "backend": ("blocked", "sandbox_backend_unavailable"),
