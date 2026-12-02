@@ -19,3 +19,4 @@ UMask=0077
 RuntimeMaxSec=180s
 TasksMax=48
 MemoryMax=256M
+CPUQuota=100%
