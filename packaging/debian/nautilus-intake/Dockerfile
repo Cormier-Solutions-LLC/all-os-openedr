@@ -3,6 +3,7 @@ WORKDIR /source
 COPY packaging/debian/nautilus-intake/build-local.sh \
     packaging/debian/nautilus-intake/openedr-intake.patch \
     packaging/debian/nautilus-intake/COPYING.LIB ./
+# Suppress repeated synchronization only during dependency installation in this disposable stage.
 RUN printf 'Preparing authenticated Debian Nautilus dependencies\n' && \
     sed -i 's/^Types: deb$/Types: deb deb-src/' /etc/apt/sources.list.d/debian.sources && \
     apt-get update && \
@@ -11,10 +12,12 @@ RUN printf 'Preparing authenticated Debian Nautilus dependencies\n' && \
     if [ "$candidate" != "$source_version" ]; then \
         printf 'Nautilus candidate %s differs from qualified Debian version %s\n' "$candidate" "$source_version" >&2; exit 1; \
     fi && \
-    DEBIAN_FRONTEND=noninteractive apt-get -o DPkg::Options::=--force-unsafe-io \
+    DEBIAN_FRONTEND=noninteractive apt-get install -y --no-install-recommends eatmydata && \
+    DEBIAN_FRONTEND=noninteractive eatmydata apt-get -o DPkg::Options::=--force-unsafe-io \
         install -y --no-install-recommends build-essential dpkg-dev xauth && \
-    DEBIAN_FRONTEND=noninteractive apt-get -o DPkg::Options::=--force-unsafe-io \
+    DEBIAN_FRONTEND=noninteractive eatmydata apt-get -o DPkg::Options::=--force-unsafe-io \
         build-dep -y --no-install-recommends "nautilus=$source_version" && \
+    test -z "$(dpkg --audit)" && \
     useradd -m openedr-builder && \
     install -d -o openedr-builder /build /output
 USER openedr-builder
