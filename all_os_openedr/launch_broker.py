@@ -1449,8 +1449,13 @@ def service(connection, *, intake_only=False):
         if session_id is not None:
             event["openedr_containment_audit_session"] = session_id
     exported = None
+
+    # EOF or additional control data ends the session. Input EOF arrives on the pipe.
+    def cancelled():
+        return bool(select.select([connection], [], [], 0)[0])
+
     with ExitStack() as stack:
-        launch_io = {"libraries": app.get("libraries", ())}
+        launch_io = {"libraries": app.get("libraries", ()), "cancelled": cancelled}
         if intake_viewer:
             try:
                 selected = stack.enter_context(intake_snapshot(filesystem, volume, intake, intake_document, uid,
@@ -1474,11 +1479,6 @@ def service(connection, *, intake_only=False):
             if not node_console and (client_io or not intake_only):
                 send_message(connection, IO_READY)
 
-            # EOF or additional control data ends the session. Input EOF arrives on the pipe.
-            def cancelled():
-                return bool(select.select([connection], [], [], 0)[0])
-
-            launch_io["cancelled"] = cancelled
         if download and not intake_only:
             try:
                 if python_console:
