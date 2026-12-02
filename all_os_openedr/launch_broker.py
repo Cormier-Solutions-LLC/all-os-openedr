@@ -34,7 +34,7 @@ from .console_terminal import (
     valid_dimensions,
 )
 from .containment import (
-    IMMUTABLE_SEALS, LAUNCH_FAILED, MEMFD_NOEXEC, PYTHON_EXECUTABLE, emit, launch, launch_download, launch_event,
+    EXPORT_NAME, IMMUTABLE_SEALS, LAUNCH_FAILED, MEMFD_NOEXEC, PYTHON_EXECUTABLE, emit, launch, launch_download, launch_event,
     read_launch_catalog, sandbox, valid_runtime_libraries,
 )
 from .download_intake import (
@@ -199,14 +199,19 @@ def send_snapshot(connection, data, timeout):
     connection.sendall(data)
 
 
-def read_export(fd):
-    before = os.fstat(fd)
-    if before.st_size > DOCUMENT_LIMIT:
-        raise ValueError("Export exceeds the size limit")
-    data = os.pread(fd, DOCUMENT_LIMIT + 1, 0)
-    if len(data) != before.st_size or file_version(before) != file_version(os.fstat(fd)):
-        raise ValueError("Export changed while being read")
-    return data
+def read_export(path):
+    flags = os.O_RDONLY | os.O_NOFOLLOW | os.O_NONBLOCK | os.O_NOCTTY | os.O_CLOEXEC
+    with os.fdopen(os.open(path, flags), "rb") as result:
+        fd = result.fileno()
+        before = os.fstat(fd)
+        if not stat.S_ISREG(before.st_mode) or before.st_nlink != 1:
+            raise ValueError("Expected a regular export file with one link")
+        if before.st_size > DOCUMENT_LIMIT:
+            raise ValueError("Export exceeds the size limit")
+        data = os.pread(fd, DOCUMENT_LIMIT + 1, 0)
+        if len(data) != before.st_size or file_version(before) != file_version(os.fstat(fd)):
+            raise ValueError("Export changed while being read")
+        return data
 
 
 def save_export(connection, path, size):
@@ -1556,11 +1561,13 @@ def service(connection, *, intake_only=False):
         target = None
         if "export" in requested:
             try:
-                target = stack.enter_context(tempfile.NamedTemporaryFile(dir=EXPORT_DIRECTORY))
+                directory = stack.enter_context(tempfile.TemporaryDirectory(dir=EXPORT_DIRECTORY))
+                target = Path(directory) / EXPORT_NAME
+                target.touch(mode=0o600, exist_ok=False)
             except OSError:
                 block("export_unavailable")
                 return
-            launch_io["export"] = target.name
+            launch_io["export"] = directory
         try:
             if download:
                 code = launch_download(snapshot, options, event, reporter=report, **launch_io)
@@ -1571,7 +1578,7 @@ def service(connection, *, intake_only=False):
             return
         if target is not None and code == 0 and reply.get("decision") == "isolated":
             try:
-                exported = read_export(target.fileno())
+                exported = read_export(target)
             except (ValueError, OSError):
                 reply["reason"] = "export_unavailable"
                 code = LAUNCH_FAILED
