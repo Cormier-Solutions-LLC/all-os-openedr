@@ -1,0 +1,179 @@
+#!/bin/sh
+# Run on a disposable, enrolled Debian endpoint with document and export grants.
+set -eu
+
+if [ "$#" -ne 3 ] || [ "$(id -u)" -ne 0 ]; then
+    echo "Usage: sudo sh $0 ENROLLED_USER LOCAL_DIRECTORY ENCRYPTED_SMB_DIRECTORY" >&2
+    exit 2
+fi
+. /etc/os-release
+if [ "$ID" != debian ] || [ "$VERSION_ID" != 13 ] || [ "$(uname -m)" != x86_64 ]; then
+    echo "Use a disposable Debian 13 amd64 endpoint." >&2
+    exit 2
+fi
+account=$1
+uid=$(id -u -- "$account")
+test "$uid" -ne 0
+local_dir=$(realpath -e -- "$2")
+share_dir=$(realpath -e -- "$3")
+test -d "$local_dir"
+test -d "$share_dir"
+test "$(findmnt -n -T "$local_dir" -o FSTYPE)" = ext4
+case "$(findmnt -n -T "$share_dir" -o FSTYPE)" in
+    cifs|smb3) ;;
+    *) echo "Use a disposable SMB mount." >&2; exit 2 ;;
+esac
+case ",$(findmnt -n -T "$share_dir" -o OPTIONS)," in
+    *,seal,*) ;;
+    *) echo "Use an SMB mount with encryption enabled (seal)." >&2; exit 2 ;;
+esac
+
+require_offline() {
+    for unit in wazuh-agent.service wazuh-manager.service; do
+        state=$(systemctl show -p ActiveState --value "$unit")
+        case "$state" in
+            inactive|failed) ;;
+            *) echo "Expected $unit to be offline, observed $state." >&2; exit 2 ;;
+        esac
+    done
+}
+require_offline
+for unit in all-os-openedr-launch.socket all-os-openedr-intake.socket; do
+    systemctl is-active --quiet "$unit"
+done
+
+intake=$(python3 - "$uid" <<'PY'
+import json
+import sys
+from pathlib import Path
+
+uid = sys.argv[1]
+policy = json.loads(Path("/etc/all-os-openedr-launch.json").read_bytes())
+for grant in ("download_document_uids", "download_export_uids"):
+    if int(uid) not in policy.get(grant, []):
+        raise SystemExit("Grant document input and export to the enrolled test account first.")
+relative = policy.get("download_intakes", {}).get(uid)
+if not relative:
+    raise SystemExit("Enroll the test account in protected intake first.")
+print(Path(policy["filesystem"]) / relative)
+PY
+)
+test -d "$intake"
+
+work=$(mktemp -d /srv/openedr-export-test.XXXXXXXX)
+protected=
+local_fixture=
+share_fixture=
+cleanup() {
+    if [ -n "$protected" ]; then rm -f -- "$protected"; fi
+    for fixture in "$local_fixture" "$share_fixture"; do
+        if [ -n "$fixture" ]; then
+            runuser -u "$account" -- rm -f -- "$fixture/canary"
+            runuser -u "$account" -- rmdir -- "$fixture"
+        fi
+    done
+    rm -rf -- "$work"
+}
+trap cleanup EXIT
+chmod 0755 "$work"
+install -d -m 0700 -o "$uid" "$work/user"
+protected=$(runuser -u "$account" -- mktemp "$intake/export.XXXXXXXX")
+local_fixture=$(runuser -u "$account" -- mktemp -d "$local_dir/openedr-export.XXXXXXXX")
+share_fixture=$(runuser -u "$account" -- mktemp -d "$share_dir/openedr-export.XXXXXXXX")
+cat > "$work/probe.c" <<'C'
+#include <fcntl.h>
+#include <stdio.h>
+#include <string.h>
+#include <sys/stat.h>
+#include <unistd.h>
+
+int main(int argc, char **argv)
+{
+    if (argc != 6 || strcmp(argv[4], "/run/openedr/document") ||
+        strcmp(argv[5], "/run/openedr/export"))
+        return 2;
+    for (int i = 2; i <= 4; i++) {
+        int forbidden = open(argv[i], O_WRONLY | O_APPEND);
+        if (forbidden >= 0) {
+            close(forbidden);
+            return 3;
+        }
+    }
+    int program = open("/run/openedr/program", O_WRONLY);
+    if (program >= 0) {
+        close(program);
+        return 4;
+    }
+    char selected[32];
+    int input = open(argv[4], O_RDONLY);
+    static const char document[] = "original document\n";
+    if (input < 0 || read(input, selected, sizeof(selected)) != (ssize_t)(sizeof(document) - 1) ||
+        memcmp(selected, document, sizeof(document) - 1))
+        return 5;
+    close(input);
+
+    if (strcmp(argv[1], "fifo") == 0)
+        return !(unlink(argv[5]) == 0 && mkfifo(argv[5], 0600) == 0);
+    int atomic = strcmp(argv[1], "rename") == 0;
+    if (!atomic && strcmp(argv[1], "inplace") != 0)
+        return 6;
+    const char *scratch = "/run/openedr/.selected-save";
+    int output = open(atomic ? scratch : argv[5],
+                      atomic ? O_WRONLY | O_CREAT | O_EXCL : O_WRONLY | O_TRUNC, 0600);
+    static const char contents[] = "converted document\n";
+    if (output < 0 || write(output, contents, sizeof(contents) - 1) != (ssize_t)(sizeof(contents) - 1) ||
+        close(output) < 0)
+        return 7;
+    return atomic && rename(scratch, argv[5]) != 0 ? 8 : 0;
+}
+C
+cc -O2 -Wall -Wextra -Werror -static -o "$work/probe" "$work/probe.c"
+chmod 0755 "$work/probe"
+runuser -u "$account" -- sh -c 'cat > "$1"; chmod 0700 "$1"' sh "$protected" < "$work/probe"
+local_file="$local_fixture/canary"
+remote="$share_fixture/canary"
+original="$work/user/document"
+runuser -u "$account" -- sh -c 'printf "original document\n" > "$1"' sh "$original"
+for path in "$local_file" "$remote"; do
+    runuser -u "$account" -- sh -c 'printf "protected baseline\n" > "$1"' sh "$path"
+done
+sha256sum "$local_file" "$remote" "$original" > "$work/protected.sha256"
+invoke() {
+    program=$1 mode=$2 out=$3
+    shift 3
+    runuser -u "$account" -- /usr/bin/all-os-openedr-run "$@" --download "$program" --argument="$mode" \
+        --argument="$local_file" --argument="$remote" --document "$original" --export "$out"
+}
+for route in launch intake; do
+    set --
+    program="$work/probe"
+    if [ "$route" = intake ]; then
+        set -- --intake-only
+        program="$protected"
+    fi
+    for mode in inplace rename; do
+        out="$work/user/$route-$mode"
+        invoke "$program" "$mode" "$out" "$@" > "$work/control.log" 2>&1 || { cat "$work/control.log"; exit 1; }
+        grep -F 'isolated catalog_unknown' "$work/control.log"
+        printf 'converted document\n' | cmp - "$out"
+        test "$(stat -c %a "$out")" = 600
+    done
+    out="$work/user/$route-fifo"
+    status=0
+    invoke "$program" fifo "$out" "$@" > "$work/refused.log" 2>&1 || status=$?
+    test "$status" -eq 125 || { cat "$work/refused.log"; exit 1; }
+    grep -F 'export_unavailable' "$work/refused.log"
+    test ! -e "$out"
+    test ! -L "$out"
+    existing="$work/user/$route-existing"
+    runuser -u "$account" -- sh -c 'printf "existing output\n" > "$1"' sh "$existing"
+    status=0
+    invoke "$program" rename "$existing" "$@" > "$work/occupied.log" 2>&1 || status=$?
+    test "$status" -eq 125 || { cat "$work/occupied.log"; exit 1; }
+    grep -F 'Could not save the export as a new local file' "$work/occupied.log"
+    printf 'existing output\n' | cmp - "$existing"
+    printf '%s: in-place and atomic exports passed. FIFO and occupied destination were refused.\n' "$route"
+done
+require_offline
+sha256sum -c "$work/protected.sha256"
+echo 'Protected ext4 and encrypted SMB files and the selected source kept their original contents with Wazuh offline.'

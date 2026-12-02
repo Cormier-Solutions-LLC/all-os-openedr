@@ -587,9 +587,17 @@ sudo all-os-openedr-enroll-intake download-files alex --document --export
 all-os-openedr-run --interactive --download ./converter --document ./report.txt --export ./converted.txt
 ```
 
-The program receives a read-only snapshot at `/run/openedr/document` followed by a private writable file at `/run/openedr/export` when both options are requested. The input and output each have an 8 MiB limit. The client publishes the export under the requesting account after a successful contained exit. Use a new destination on a local filesystem such as ext4. The client rejects an existing destination, including a symlink, and publishes the output with owner-only permissions. The program receives only the two sandbox paths. Kernel isolation and the active executable verdict still apply with Wazuh offline.
+The program receives a read-only snapshot at `/run/openedr/document` followed by the writable path `/run/openedr/export` when both options are requested. It can write that file directly or create a temporary sibling in the private directory and rename it over the export path. The input and output each have an 8 MiB limit. The client publishes the export under the requesting account after a successful contained exit. Use a new destination on a local filesystem such as ext4. The client rejects an existing destination, including a symlink, and publishes the output with owner-only permissions. Kernel isolation and the active executable verdict still apply with Wazuh offline.
 
 `download-files USER` replaces that account's grants with the flags supplied. Run it with neither flag to clear both. Withdrawing the account also removes its grants. Automatic desktop opens continue without file grants unless the caller supplies explicit input or output options.
+
+On a disposable Debian 13 amd64 endpoint, use an enrolled test account with both file grants and directories writable by that account on ext4 and an encrypted SMB mount. Install a C compiler with static glibc support and keep both Wazuh services offline during the test.
+
+```bash
+sudo sh scripts/qualify-debian-contained-export.sh alex /srv/test-local /mnt/test-smb
+```
+
+The fixture checks in-place and rename-based saves through the ordinary launch and protected intake brokers. It also checks refusal of a FIFO export and an occupied destination, and verifies that both protected canaries and the selected input retain their original contents.
 
 #### Enroll a Debian 13 endpoint for offline containment
 
