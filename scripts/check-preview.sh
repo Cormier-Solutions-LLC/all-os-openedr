@@ -1241,21 +1241,30 @@ assert PROCESSES_ROUTE.fullmatch("/v1/containment/" + launch_id + "/processes")
 assert ACTIVITY_ROUTE.fullmatch("/v1/containment/" + launch_id + "/activity")
 creation = {
     "openedr_source": "all-os-openedr", "openedr_event": "executable.sandbox_created",
-    "openedr_containment_launch_id": launch_id, "openedr_requester_uid": 1000,
+    "openedr_containment_launch_id": launch_id, "openedr_uid": 999, "openedr_requester_uid": 1000,
     "openedr_executable_path": "/path-that-must-stay-out-of-the-api",
+}
+standalone = {
+    "openedr_source": "all-os-openedr", "openedr_event": "executable.launch_decision",
+    "openedr_containment_launch_id": launch_id, "openedr_uid": "1001",
+    "openedr_executable_path": "/standalone-path-that-must-stay-out-of-the-api",
 }
 other_launch = {**creation, "openedr_containment_launch_id": "b" * 32}
 other_event = {**creation, "openedr_event": "process.exec"}
-payload = {"hits": {"hits": [{"_source": {"data": event}} for event in (creation, other_launch, other_event)]}}
 index = Index.__new__(Index)
 index.base, index.authorization = "https://index.invalid/openedr-alerts-v1-*", "Basic fixture"
 index.client = SimpleNamespace(open=lambda *_args, **_kwargs: None)
-with patch.object(index.client, "open", return_value=BytesIO(json.dumps(payload).encode())) as open_search:
-    matches = index.search(4, launch_id=launch_id)
-    assert matches == [{key: value for key, value in creation.items() if key != "openedr_executable_path"}]
-    request = json.loads(open_search.call_args.args[0].data)
-    assert request["size"] == 4
-    assert {"term": {"data.openedr_containment_launch_id": launch_id}} in request["query"]["bool"]["filter"]
+for event in (creation, standalone):
+    payload = {"hits": {"hits": [{"_source": {"data": row}} for row in (event, other_launch, other_event)]}}
+    with patch.object(index.client, "open", return_value=BytesIO(json.dumps(payload).encode())) as open_search:
+        matches = index.search(4, launch_id=launch_id)
+        assert matches == [{key: value for key, value in event.items() if key != "openedr_executable_path"}]
+        request = json.loads(open_search.call_args.args[0].data)
+        assert request["size"] == 4
+        assert {"term": {"data.openedr_containment_launch_id": launch_id}} in request["query"]["bool"]["filter"]
+        assert "data.openedr_uid" in request["_source"]
+        assert "data.openedr_requester_uid" in request["_source"]
+        assert "data.openedr_executable_path" not in request["_source"]
 
 boot = "4c6a4a9e-2e2a-484c-886d-ece33cf527b0"
 stream = "b" * 32
