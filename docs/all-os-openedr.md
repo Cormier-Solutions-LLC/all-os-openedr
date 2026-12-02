@@ -415,6 +415,12 @@ The lookup returns up to 128 records and reports truncation when the collection 
 
 The collector also records direct file mutations through `truncate`, `ftruncate`, `rename`, `renameat`, `renameat2`, `unlink`, and `unlinkat`. These calls report `write` access with the actual syscall result and any errno, using the existing event budget and fields. An isolated scratch-file mutation can succeed while a protected path remains inaccessible. [Linux amd64 syscall table](https://raw.githubusercontent.com/torvalds/linux/v6.12/arch/x86/entry/syscalls/syscall_64.tbl)
 
+On a disposable Debian 13 amd64 endpoint, enable collection for both brokers and use an account enrolled in ordinary downloads and protected intake. With Wazuh offline, run the fixture against disposable ext4 and mounted SMB directories writable by that account. Install a C compiler with static glibc support. The fixture checks both broker routes, correlates the app and child through the launch Audit session, and verifies the protected files retain their original names and contents.
+
+```sh
+sudo sh scripts/qualify-debian-containment-audit.sh workload-user /srv/local-fixture /mnt/smb-fixture
+```
+
 #### Use the launcher with a kernel-protected execution volume
 
 Apply the [IMA volume policy](#kernel-execution-approval-on-a-managed-volume) before deploying this service. Read the chosen ext4 volume's UUID with `findmnt -nr -o UUID --mountpoint /srv/openedr-exec`. Put that value in the launcher command and require the mount in the unit. The example replaces the service's previous launch command.
