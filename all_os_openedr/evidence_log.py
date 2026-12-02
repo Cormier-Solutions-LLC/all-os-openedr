@@ -6,18 +6,18 @@ from contextlib import contextmanager
 
 
 @contextmanager
-def exclusive_log(path):
+def exclusive_log(path, *, owner=0, lock_path=None):
     import fcntl
 
     metadata = path.parent.stat(follow_symlinks=False)
-    if not stat.S_ISDIR(metadata.st_mode) or metadata.st_uid != 0 or metadata.st_mode & 0o022:
-        raise ValueError("The evidence log requires a root-owned directory")
+    if not stat.S_ISDIR(metadata.st_mode) or metadata.st_uid not in (0, owner) or metadata.st_mode & 0o022:
+        raise ValueError("The evidence log requires a protected directory owned by root or its writer")
     flags = os.O_RDWR | os.O_CREAT | os.O_NOFOLLOW | os.O_CLOEXEC | os.O_NONBLOCK
-    with os.fdopen(os.open(path.with_suffix(".lock"), flags, 0o600), "r+b") as lock:
+    with os.fdopen(os.open(lock_path or path.with_suffix(".lock"), flags, 0o600), "r+b") as lock:
         metadata = os.fstat(lock.fileno())
-        if (not stat.S_ISREG(metadata.st_mode) or metadata.st_uid != 0 or metadata.st_mode & 0o077
+        if (not stat.S_ISREG(metadata.st_mode) or metadata.st_uid != owner or metadata.st_mode & 0o077
                 or metadata.st_nlink != 1):
-            raise OSError("The evidence log requires a private root-owned lock")
+            raise OSError("The evidence log requires a private lock owned by its writer")
         fcntl.flock(lock.fileno(), fcntl.LOCK_EX | fcntl.LOCK_NB)
         yield
 

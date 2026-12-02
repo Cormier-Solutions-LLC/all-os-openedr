@@ -35,6 +35,7 @@ from unittest.mock import Mock, patch
 from xml.etree import ElementTree
 
 from all_os_openedr.apparmor_policy import policy_path, profile_name, render_profile
+from all_os_openedr.agent import PLUGINS
 from all_os_openedr.console_terminal import TerminalOutput, valid_dimensions
 from all_os_openedr.application_protocols import FTPRequests, HTTPRequests, PATH_LIMIT
 from all_os_openedr.audit_rules import config_target, executable, login_uid, render_config_rules, render_rules
@@ -481,6 +482,20 @@ reused, = ingest(FORK, 2, 400, struct.pack("=iiii", 200, 200, 201, 201))
 assert reused["openedr_process_id"] != fork_child["openedr_process_id"]
 gap, uncorrelated = ingest(EXEC, 4, 420, struct.pack("=ii", 201, 201))
 assert gap["openedr_event"] == "process.stream_gap" and gap["openedr_missing_events"] == 1
+with TemporaryDirectory() as directory:
+    log = Path(directory) / "events.jsonl"
+    sink = PLUGINS.create("rotating-json-lines", "sink", output=log)
+    sink.MAX_BYTES = 22
+    log.write_bytes(b'{"legacy":"' + b"x" * 28 + b'"}\n')
+    log.chmod(0o640)
+    sink.write([{"sequence": index} for index in range(2)])
+    assert log.with_suffix(".jsonl.2").read_bytes().startswith(b'{"legacy":')
+    sink.write([{"sequence": index} for index in range(2, 7)])
+    for index in range(4):
+        path = log if not index else log.with_suffix(f".jsonl.{index}")
+        assert path.stat().st_size <= sink.MAX_BYTES
+        assert json.loads(path.read_bytes()) == {"sequence": 6 - index}
+    assert not log.with_suffix(".jsonl.4").exists()
 assert "openedr_process_id" not in uncorrelated
 threaded, = ingest(FORK, 5, 430, struct.pack("=iiii", 1, 1, 300, 300))
 thread, = ingest(FORK, 6, 440, struct.pack("=iiii", 1, 1, 301, 300))

@@ -7,11 +7,14 @@ import math
 import os
 import platform
 import socket
+import stat
 import sys
 import time
+from contextlib import ExitStack
 from datetime import datetime, timezone
 from pathlib import Path
 
+from .evidence_log import exclusive_log, rotate_evidence
 from .executable import ExecutableOpen
 from .file_provenance import FileProvenance
 from .plugins import API_VERSION, Plugin, Registry
@@ -75,6 +78,42 @@ class JsonLines:
                     stream.write(json.dumps(event, separators=(",", ":")) + "\n")
 
 
+class RotatingJsonLines:
+    MAX_BYTES = 16 * 1024 * 1024
+    BACKUPS = 3
+
+    def __init__(self, output):
+        output = Path(output)
+        self.output = output.parent.resolve(strict=True) / output.name
+        self.owner = os.geteuid()
+        self.lock = self.output.with_name(f"{self.output.name}.lock")
+
+    def open_segment(self, stack):
+        flags = os.O_WRONLY | os.O_APPEND | os.O_CREAT | os.O_NOFOLLOW | os.O_NONBLOCK | os.O_CLOEXEC
+        stream = stack.enter_context(os.fdopen(os.open(self.output, flags, 0o640), "ab"))
+        metadata = os.fstat(stream.fileno())
+        if (not stat.S_ISREG(metadata.st_mode) or metadata.st_uid != self.owner
+                or metadata.st_mode & 0o022 or metadata.st_nlink != 1):
+            raise ValueError("Expected a protected regular log file owned by its writer")
+        return stream, metadata.st_size
+
+    def write(self, events):
+        if not events:
+            return
+        with exclusive_log(self.output, owner=self.owner, lock_path=self.lock), ExitStack() as stack:
+            stream, size = self.open_segment(stack)
+            for event in events:
+                record = (json.dumps(event, separators=(",", ":")) + "\n").encode("utf-8")
+                if len(record) > self.MAX_BYTES:
+                    raise ValueError("Event exceeds the log segment size")
+                if size + len(record) > self.MAX_BYTES:
+                    stack.close()
+                    rotate_evidence(self.output, len(record), self.MAX_BYTES, self.BACKUPS)
+                    stream, size = self.open_segment(stack)
+                stream.write(record)
+                size += len(record)
+
+
 PLUGINS = Registry({
     "linux-processes": Plugin("collector", API_VERSION, LinuxProcesses),
     "linux-proc-connector": Plugin("collector", API_VERSION, LinuxProcConnector),
@@ -82,6 +121,7 @@ PLUGINS = Registry({
     "linux-executable-open": Plugin("collector", API_VERSION, ExecutableOpen),
     "linux-removable-storage": Plugin("collector", API_VERSION, RemovableStorage),
     "json-lines": Plugin("sink", API_VERSION, JsonLines),
+    "rotating-json-lines": Plugin("sink", API_VERSION, RotatingJsonLines),
 })
 
 
