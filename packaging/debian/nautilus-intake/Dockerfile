@@ -17,7 +17,7 @@ RUN printf 'Preparing authenticated Debian Nautilus dependencies\n' && \
         install -y --no-install-recommends build-essential dpkg-dev xauth && \
     DEBIAN_FRONTEND=noninteractive eatmydata apt-get -o DPkg::Options::=--force-unsafe-io \
         build-dep -y --no-install-recommends "nautilus=$source_version" && \
-    test -z "$(dpkg --audit)" && \
+    audit=$(dpkg --audit) && test -z "$audit" && \
     useradd -m openedr-builder && \
     install -d -o openedr-builder /build /output
 USER openedr-builder
