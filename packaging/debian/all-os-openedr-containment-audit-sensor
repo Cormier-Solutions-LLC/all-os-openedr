@@ -6,6 +6,8 @@ profile all-os-openedr-containment-audit-sensor flags=(enforce,attach_disconnect
   signal (send, receive) peer=all-os-openedr-containment-audit-sensor,
   /usr/share/all-os-openedr/containment/decisions.bt r,
   /usr/lib/all-os-openedr/all-os-openedr-containment-audit rix,
+  # AppArmor mediates systemd's filesystem-backed datagram socket as a file.
+  /run/systemd/notify w,
 
   /var/log/all-os-openedr-containment-audit/ r,
   /var/log/all-os-openedr-containment-audit/events.lock rwk,

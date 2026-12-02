@@ -1341,6 +1341,25 @@ for probe, operation in (
         assert mutation["openedr_containment_activity_result"] == ("failed" if outcome else "succeeded")
         assert mutation.get("openedr_containment_activity_errno") == (2 if outcome else None)
 assert parse_sandbox_activity(b"17 302 1068000 999 0 0\n", "endpoint", boot, 999) is None
+with TemporaryDirectory() as directory, socket.socket(socket.AF_UNIX, socket.SOCK_DGRAM) as receiver:
+    notify_path = str(Path(directory) / "notify")
+    receiver.bind(notify_path)
+    receiver.settimeout(1)
+    attached = (sandbox_audit.PROBES_ATTACHED + "\n").encode("ascii")
+    tracer = Mock(stdout=[b"unrelated tracer output\n", attached, attached])
+    tracer.poll.return_value = tracer.wait.return_value = 0
+    with patch.dict(os.environ, {"NOTIFY_SOCKET": notify_path}), \
+            patch.object(sandbox_audit.os, "geteuid", return_value=0), patch.object(sandbox_audit.os, "umask"), \
+            patch.object(sandbox_audit.platform, "machine", return_value="x86_64"), \
+            patch.object(sandbox_audit.pwd, "getpwnam", return_value=SimpleNamespace(pw_uid=999)), \
+            patch.object(sandbox_audit, "exclusive_log", return_value=nullcontext()), \
+            patch.object(sandbox_audit.subprocess, "Popen", return_value=nullcontext(tracer)) as spawn:
+        assert sandbox_audit.main() == 1  # An unexpected clean tracer exit must trigger recovery.
+    environment = spawn.call_args.kwargs["env"]
+    assert "NOTIFY_SOCKET" not in environment and environment[sandbox_audit.PROBES_ATTACHED] == "1"
+    assert receiver.recv(256) == b"READY=1\nSTATUS=Containment audit probes attached"
+    assert select.select([receiver], [], [], 0)[0] == []
+
 with TemporaryDirectory() as directory:
     path = Path(directory) / "events.jsonl"
 
