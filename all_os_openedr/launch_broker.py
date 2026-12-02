@@ -34,14 +34,14 @@ from .console_terminal import (
     valid_dimensions,
 )
 from .containment import (
-    IMMUTABLE_SEALS, LAUNCH_FAILED, MEMFD_NOEXEC, PYTHON_EXECUTABLE, emit, launch, launch_download, launch_event, sandbox,
-    valid_runtime_libraries,
+    IMMUTABLE_SEALS, LAUNCH_FAILED, MEMFD_NOEXEC, PYTHON_EXECUTABLE, emit, launch, launch_download, launch_event,
+    read_launch_catalog, sandbox, valid_runtime_libraries,
 )
 from .download_intake import (
     check_call, clear_ambient, file_identity, intake_mount_flags, intake_snapshot, open_beneath, open_terminal_selection,
     relative_intake_path,
 )
-from .executable import MAX_EXECUTABLE_SIZE, POLICY_TARGET, file_version, read_catalog
+from .executable import MAX_EXECUTABLE_SIZE, POLICY_TARGET, file_version
 from .file_provenance import fd_field, visible_text
 from .ima_policy import select_filesystem
 from .ima_probe import check_ima
@@ -497,7 +497,7 @@ def probe_broker(*, intake_only=False):
                     return {"broker": "intake_executable", "ima": ima}
             except (OSError, ValueError, RuntimeError):
                 return {"broker": "intake_unavailable", "ima": ima}
-    if read_catalog(catalog, target=downloads.get("catalog_target"))[0] is None:
+    if read_launch_catalog(catalog, target=downloads.get("catalog_target"))[0] is None:
         return {"broker": "catalog_invalid", "ima": ima}
     try:
         descriptor = os.memfd_create("openedr-health", os.MFD_CLOEXEC | os.MFD_ALLOW_SEALING | MEMFD_NOEXEC)
