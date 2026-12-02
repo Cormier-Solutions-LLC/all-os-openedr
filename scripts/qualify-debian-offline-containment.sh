@@ -2,8 +2,8 @@
 # Exercise the installed launcher on a disposable Debian 13 endpoint.
 set -eu
 
-if [ "$#" -ne 3 ] || [ "$(id -u)" -ne 0 ]; then
-    echo "Usage: sudo sh $0 TEST_USER LOCAL_DIRECTORY MOUNTED_SHARE_DIRECTORY" >&2
+if { [ "$#" -lt 3 ] || [ "$#" -gt 4 ]; } || [ "$(id -u)" -ne 0 ]; then
+    echo "Usage: sudo sh $0 TEST_USER LOCAL_DIRECTORY MOUNTED_SHARE_DIRECTORY [SERVER_BACKING_DIRECTORY]" >&2
     exit 2
 fi
 . /etc/os-release
@@ -30,6 +30,14 @@ case "$(findmnt -n -T "$share_dir" -o FSTYPE)" in
         esac ;;
     *) echo "MOUNTED_SHARE_DIRECTORY must be on an SMB or NFSv4.2 mount" >&2; exit 2 ;;
 esac
+backing_dir=
+if [ "$#" -eq 4 ]; then
+    backing_dir=$(realpath -e -- "$4")
+    case "$(findmnt -n -T "$backing_dir" -o FSTYPE)" in
+        ext4|xfs|btrfs) test -d "$backing_dir" ;;
+        *) echo "SERVER_BACKING_DIRECTORY must be the server's local backing directory" >&2; exit 2 ;;
+    esac
+fi
 require_offline() {
     for unit in wazuh-agent.service wazuh-manager.service; do
         state=$(systemctl show --property=ActiveState --value "$unit" 2>/dev/null || true)
@@ -55,6 +63,7 @@ work=$(mktemp -d /srv/openedr-offline.XXXXXXXX)
 peer_unit=
 local_fixture=
 share_fixture=
+backing_fixture=
 cleanup() {
     result=$?
     if [ -n "$peer_unit" ]; then
@@ -80,6 +89,9 @@ trap cleanup EXIT
 chmod 0755 "$work"
 local_fixture=$(runuser -u "$account" -- mktemp -d -- "$local_dir/openedr-offline.XXXXXXXX")
 share_fixture=$(runuser -u "$account" -- mktemp -d -- "$share_dir/openedr-offline.XXXXXXXX")
+if [ -n "$backing_dir" ]; then
+    backing_fixture="$backing_dir/${share_fixture##*/}"
+fi
 local_file="$local_fixture/canary"
 share_file="$share_fixture/canary"
 local_mutation="$local_fixture/mutation"
@@ -289,6 +301,9 @@ launch() {
 compare() {
     runuser -u "$account" -- cmp -- "$work/$1" "$local_file"
     runuser -u "$account" -- cmp -- "$work/$1" "$share_file"
+    if [ -n "$backing_fixture" ]; then
+        cmp -- "$work/$1" "$backing_fixture/canary"
+    fi
 }
 
 compare_mutations() {
@@ -296,8 +311,14 @@ compare_mutations() {
         runuser -u "$account" -- cmp -- "$work/baseline" "$path"
         runuser -u "$account" -- test ! -e "$path.renamed"
     done
+    if [ -n "$backing_fixture" ]; then
+        cmp -- "$work/baseline" "$backing_fixture/mutation"
+        test ! -e "$backing_fixture/mutation.renamed"
+    fi
 }
 
+compare baseline
+compare_mutations
 launch unknown isolated
 compare baseline
 compare_mutations
@@ -327,6 +348,11 @@ for path in "$local_mutation" "$share_mutation"; do
     runuser -u "$account" -- test ! -e "$path"
     runuser -u "$account" -- test ! -e "$path.renamed"
 done
+if [ -n "$backing_fixture" ]; then
+    test ! -e "$backing_fixture/mutation"
+    test ! -e "$backing_fixture/mutation.renamed"
+    echo "The server backing files agreed with the mounted share after every verdict."
+fi
 
 python3 - "$work" <<'PY'
 import json
