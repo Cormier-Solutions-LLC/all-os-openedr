@@ -1376,6 +1376,27 @@ with patch.object(containment_lookup, "retained_records", side_effect=[
     assert [node["openedr_process_id"] for node in local_tree["processes"]] == [root_id, child_id, grandchild_id]
     assert len(local_tree["events"]) == 1 and "openedr_executable_path" not in local_tree["events"][0]
 
+old_lifetime, new_lifetime = "a" * 64, "b" * 64
+birth = {"openedr_event": "process.fork", "openedr_pid": 71}
+tree = {"processes": [
+    {**birth, "openedr_process_id": old_lifetime, "openedr_kernel_monotonic_ns": 10},
+    {**birth, "openedr_process_id": new_lifetime, "openedr_kernel_monotonic_ns": 40},
+], "events": [
+    {**birth, "openedr_event": "process.task_exit", "openedr_process_id": old_lifetime, "openedr_kernel_monotonic_ns": 20},
+    {**birth, "openedr_event": "process.task_exit", "openedr_process_id": new_lifetime, "openedr_kernel_monotonic_ns": 50},
+]}
+activity = [{"openedr_event": "executable.sandbox_activity", "openedr_pid": 71, "openedr_kernel_monotonic_ns": stamp}
+            for stamp in (47, 15, 28)]
+timeline, unattributed = containment_lookup.timeline_events(tree, activity)
+assert unattributed == 1
+assert [row["openedr_kernel_monotonic_ns"] for row in timeline] == [10, 15, 20, 28, 40, 47, 50]
+assert [row.get("openedr_process_id") for row in timeline if row["openedr_event"] == "executable.sandbox_activity"] == [
+    old_lifetime, None, new_lifetime,
+]
+tree["events"][0]["openedr_kernel_monotonic_ns"] = 48
+timeline, unattributed = containment_lookup.timeline_events(tree, activity)
+assert unattributed == 1 and "openedr_process_id" not in next(row for row in timeline if row["openedr_kernel_monotonic_ns"] == 47)
+
 network = parse_sandbox_activity(b"17 302 1065000 41 -1\n", "endpoint", boot, 999)
 assert network["openedr_containment_activity_class"] == "network"
 assert network["openedr_containment_activity_result"] == "failed"
