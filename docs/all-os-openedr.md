@@ -447,6 +447,8 @@ Review and load the generated policy using the IMA procedure above. This covers 
 
 On Debian 13 amd64, install Bubblewrap and the Python seccomp bindings. Create a locked, dedicated broker account with a stable UID and a separate group for users allowed to request launches.
 
+Each packaged broker request, including protected intake, has a systemd CPU quota of one logical CPU's worth of time. The broker, app, and its descendants share that quota along with a 256 MiB memory cap and a limit of 48 tasks. These limits apply per request while Wazuh is offline. [Debian systemd resource controls](https://manpages.debian.org/trixie/systemd/systemd.resource-control.5.en.html)
+
 ```sh
 sudo useradd --system --user-group --no-create-home --shell /usr/sbin/nologin openedr-broker
 sudo groupadd --system openedr-launch
