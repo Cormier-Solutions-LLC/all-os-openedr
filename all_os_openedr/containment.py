@@ -32,7 +32,9 @@ BUBBLEWRAP = "/usr/bin/bwrap"
 PROGRAM = "/run/openedr/program"
 NODE_PROJECT = "/run/openedr/project"
 DOCUMENT = "/run/openedr/document"
-EXPORT = "/run/openedr/export"
+EXPORT_DIRECTORY = "/run/openedr"
+EXPORT_NAME = "export"
+EXPORT = f"{EXPORT_DIRECTORY}/{EXPORT_NAME}"
 LAUNCH_FAILED = 125
 MEMFD_NOEXEC = getattr(os, "MFD_NOEXEC_SEAL", 0x0008)  # Linux 6.3+.
 IMMUTABLE_SEALS = fcntl.F_SEAL_SEAL | fcntl.F_SEAL_SHRINK | fcntl.F_SEAL_GROW | fcntl.F_SEAL_WRITE
@@ -491,8 +493,9 @@ def sandbox(snapshot, arguments, timeout, script, on_created, *, streams=None, d
             bindings.extend(("--perms", "0444", "--ro-bind-data", str(document), DOCUMENT))
             descriptors += (document,)
             arguments = (*arguments, DOCUMENT)
+        export_binding = []
         if export is not None:
-            bindings.extend(("--bind", export, EXPORT))
+            export_binding = ["--bind", export, EXPORT_DIRECTORY]
             arguments = (*arguments, EXPORT)
         if display is not None and x11:
             # The new network namespace hides host abstract sockets. This mount
@@ -518,7 +521,7 @@ def sandbox(snapshot, arguments, timeout, script, on_created, *, streams=None, d
             "--unshare-ipc", "--unshare-uts", "--unshare-cgroup", "--new-session", "--die-with-parent",
             "--cap-drop", "ALL", "--clearenv", "--setenv", "HOME", "/tmp", "--chdir", working_directory,
             "--size", "67108864", "--perms", "01777", "--tmpfs", "/tmp", "--dev", "/dev",
-            *program_binding, *bindings, *shell_setup,
+            *export_binding, *program_binding, *bindings, *shell_setup,
             "--remount-ro", "/", "--seccomp", str(filter_fd), "--json-status-fd", str(status_fd),
             "--", *entrypoint, *arguments,
         ]

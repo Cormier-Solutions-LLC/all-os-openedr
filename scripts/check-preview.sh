@@ -1975,10 +1975,26 @@ with TemporaryDirectory() as directory:
         assert peer.recv(1) == b"E"
         assert destination.read_bytes() == payload
         assert destination.stat().st_mode & 0o777 == 0o600
-        with destination.open("rb") as stream:
-            assert read_export(stream.fileno()) == payload
+        assert read_export(destination) == payload
+        staged = destination.with_name("staged output")
+        replacement = destination.with_name("temporary output")
+        staged.touch()
+        replacement.write_bytes(payload)
+        replacement.replace(staged)
+        assert read_export(staged) == payload
+        fifo = destination.with_name("output fifo")
+        os.mkfifo(fifo)
+        linked = destination.with_name("output hard link")
+        os.link(staged, linked)
         alias = destination.with_name("linked document")
         alias.symlink_to(destination)
+        for unsafe in (fifo, alias, linked, Path(directory)):
+            try:
+                read_export(unsafe)
+            except (OSError, ValueError):
+                pass
+            else:
+                raise AssertionError(f"Accepted non-regular or linked export: {unsafe}")
         for existing in (destination, alias):
             peer.sendall(b"changed")
             try:
