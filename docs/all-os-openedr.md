@@ -425,6 +425,14 @@ Use `GET /v1/containment/<launch-id>/activity` with the management bearer token.
 
 The lookup returns up to 128 records and reports truncation when the collection limit is reached. Use the result with the launch disposition and process tree. A failed open can indicate that a path was absent in the sandbox. File paths, raw syscall arguments, and workload data are omitted. An unavailable session or missing events indicate an evidence gap. Stop and disable the collector and remove the service drop-in to stop collection.
 
+A local administrator can inspect one launch while Wazuh or the manager is offline. Use the 32-character launch ID printed by the broker or recorded in `launches.jsonl`.
+
+```sh
+sudo all-os-openedr-containment-evidence LAUNCH_ID
+```
+
+The command returns the retained launch decision and up to 128 redacted activity records from the same host, boot, broker UID and kernel Audit session. It reads the active logs and up to three numbered backups, scanning at most the newest 16 MiB of each file. `partial` indicates a read limit, skipped non-JSON or incomplete lines, or a rotation during the lookup. This can include diagnostics in the launch log. `truncated` indicates the activity limit was reached. An unavailable launch or ambiguous session returns exit status 1. Invalid input, insufficient privileges, and unsafe or unreadable logs return status 2. A running launch can have a sandbox creation record before its final decision is available. Older launches can age out of local retention.
+
 The collector also records direct file mutations through `truncate`, `ftruncate`, `rename`, `renameat`, `renameat2`, `unlink`, and `unlinkat`. These calls report `write` access with the actual syscall result and any errno, using the existing event budget and fields. An isolated scratch-file mutation can succeed while a protected path remains inaccessible. [Linux amd64 syscall table](https://raw.githubusercontent.com/torvalds/linux/v6.12/arch/x86/entry/syscalls/syscall_64.tbl)
 
 On a disposable Debian 13 amd64 endpoint, enable collection for both brokers and use an account enrolled in ordinary downloads and protected intake. With Wazuh offline, run the fixture against disposable ext4 and mounted SMB or NFSv4.2 directories writable by that account. Install a C compiler with static glibc support. The fixture checks both broker routes, correlates the app and child through the launch Audit session, and verifies the protected files retain their original names and contents. It then verifies that the same account can write to both files outside containment.

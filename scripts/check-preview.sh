@@ -65,7 +65,7 @@ from all_os_openedr.protocol_observations import CLOSED_SOCKET, HEADER_BYTES, SY
 from all_os_openedr.removable_copies import PATH_BYTES, TransferLog, TransferTrace, Volume
 from all_os_openedr.removable_storage import Mount, RemovableStorage
 from all_os_openedr.response import apply, apply_process_response, decode_token, move_without_replacing, serve
-from all_os_openedr import sandbox_audit
+from all_os_openedr import containment_lookup, sandbox_audit
 from all_os_openedr.sandbox_audit import ActivityBudget, parse_event as parse_sandbox_activity
 from all_os_openedr.removal_guard import changed_since_boot, removal_blockers, workspace_profile_loaded
 from all_os_openedr.samba_policy import account_name, export_directory, render_share, share_name
@@ -1237,6 +1237,46 @@ with os.fdopen(os.memfd_create("openedr-verify-status", os.MFD_CLOEXEC), "rb") a
 launch_id = "a" * 32
 assert CONTAINMENT_ROUTE.fullmatch("/v1/containment/" + launch_id)
 assert CONTAINMENT_ROUTE.fullmatch("/v1/containment/" + launch_id + "?id=other") is None
+with TemporaryDirectory() as directory:
+    launches = Path(directory) / "launches.jsonl"
+    activity = Path(directory) / "events.jsonl"
+    identity = {"openedr_source": "all-os-openedr", "openedr_host": "local-endpoint",
+                "openedr_boot_id": str(uuid.uuid4()), "openedr_uid": 999, "openedr_containment_audit_session": 7}
+    launch = {**identity, "openedr_containment_launch_id": launch_id, "openedr_requester_uid": 1000}
+    creation = {**launch, "openedr_event": "executable.sandbox_created"}
+    decision = {**launch, "openedr_event": "executable.launch_decision", "openedr_containment_decision": "isolated"}
+    operation = {**identity, "openedr_event": "executable.sandbox_activity", "openedr_pid": 40,
+                 "openedr_containment_activity_result": "failed", "private_path": "/private/canary"}
+    launches.with_suffix(".jsonl.1").write_text(json.dumps(creation) + "\n")
+    launches.write_text(json.dumps(decision) + "\n")
+    activity.with_suffix(".jsonl.2").write_text(json.dumps(operation) + "\n")
+    activity.write_text("\n".join(json.dumps(event) for event in (
+        {**operation, "openedr_boot_id": str(uuid.uuid4())},
+        {**operation, "openedr_containment_audit_session": 8},
+        {**operation, "openedr_uid": 1000},
+        {**operation, "openedr_containment_activity_result": "limit_reached"},
+    )) + "\n{incomplete")
+    for segment in Path(directory).iterdir():
+        segment.chmod(0o600)
+    with patch.object(containment_lookup, "trusted", side_effect=lambda metadata: not metadata.st_mode & 0o022):
+        report = containment_lookup.lookup(launch_id, launches, activity)
+        assert report["status"] == "observed" and report["partial"] and report["truncated"]
+        assert report["launch"][1]["openedr_requester_uid"] == 1000
+        assert len(report["activity"]) == 1 and "private_path" not in report["activity"][0]
+        activity.write_text("malformed record\n[]\n")
+        report = containment_lookup.lookup(launch_id, launches, activity)
+        assert report["status"] == "observed" and report["partial"] and len(report["activity"]) == 1
+        assert containment_lookup.lookup("f" * 32, launches, activity)["status"] == "launch_unavailable"
+        launches.write_text(json.dumps(creation) + "\n")
+        assert containment_lookup.lookup(launch_id, launches, activity)["status"] == "ambiguous_launch"
+        launches.write_text(json.dumps(decision) + "\n")
+        activity.unlink()
+        activity.symlink_to(launches)
+        try:
+            containment_lookup.lookup(launch_id, launches, activity)
+            raise AssertionError("Followed a symbolic link in the audit log")
+        except OSError as error:
+            assert error.errno == errno.ELOOP
 assert PROCESSES_ROUTE.fullmatch("/v1/containment/" + launch_id + "/processes")
 assert ACTIVITY_ROUTE.fullmatch("/v1/containment/" + launch_id + "/activity")
 creation = {
@@ -3306,6 +3346,7 @@ with (patch.object(ima.os.path, "lexists", return_value=True),
         assert verdicts == old["verdicts"]
 PY
 test -x "$work/package/usr/bin/all-os-openedr-health"
+test -x "$work/package/usr/bin/all-os-openedr-containment-evidence"
 python3 - <<'PY'
 import io
 import json

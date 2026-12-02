@@ -12,29 +12,12 @@ from urllib.error import URLError
 from urllib.parse import urlencode, urlsplit
 from urllib.request import HTTPRedirectHandler, HTTPSHandler, ProxyHandler, Request, build_opener
 
+from .containment_records import ACTIVITY_FIELDS, CONTAINMENT_EVENTS, CONTAINMENT_FIELDS, EVENT_FIELDS, MAX_ACTIVITY
 from .process_tree import BOOT_ID, KERNEL_ORDER, containment_process_tree, positive_integer
 
-EVENT_FIELDS = (
-    "openedr_source", "openedr_schema", "openedr_event", "openedr_event_id",
-    "openedr_host", "openedr_observed_at", "openedr_pid", "openedr_process",
-)
-CONTAINMENT_FIELDS = EVENT_FIELDS + (
-    "openedr_boot_id", "openedr_uid", "openedr_requester_uid", "openedr_executable_sha256",
-    "openedr_executable_verdict", "openedr_containment_application",
-    "openedr_containment_launch_id", "openedr_containment_pid",
-    "openedr_containment_pid_namespace", "openedr_containment_decision",
-    "openedr_containment_reason", "openedr_containment_exit_code", "openedr_containment_audit_session",
-)
-ACTIVITY_FIELDS = EVENT_FIELDS + (
-    "openedr_kernel_monotonic_ns", "openedr_containment_activity_class",
-    "openedr_containment_activity_operation", "openedr_containment_activity_result",
-    "openedr_containment_activity_errno", "openedr_containment_activity_file_access",
-)
-CONTAINMENT_EVENTS = ("executable.sandbox_created", "executable.launch_decision")
 CONTAINMENT_ROUTE = re.compile(r"/v1/containment/([0-9a-f]{32})")
 PROCESSES_ROUTE = re.compile(r"/v1/containment/([0-9a-f]{32})/processes")
 ACTIVITY_ROUTE = re.compile(r"/v1/containment/([0-9a-f]{32})/activity")
-MAX_ACTIVITY = 128
 MAX_RESPONSE = 1024 * 1024
 
 
