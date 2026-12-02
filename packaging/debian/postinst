@@ -13,7 +13,7 @@ fi
 if [ "$1" = configure ] && [ -d /run/systemd/system ]; then
     if [ -r /sys/kernel/security/apparmor/profiles ] &&
         [ -x /usr/sbin/apparmor_parser ]; then
-        for sensor in tcp dns containment-audit removable-copies; do
+        for sensor in tcp dns containment-audit removable-copies executable; do
             profile="all-os-openedr-$sensor-sensor"
             if [ -e "/etc/apparmor.d/disable/$profile" ] ||
                 [ -L "/etc/apparmor.d/disable/$profile" ] ||

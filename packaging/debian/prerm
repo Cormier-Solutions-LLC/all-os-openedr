@@ -21,7 +21,7 @@ PY
                 all-os-openedr-removable-storage.service all-os-openedr-removable-copies.service \
                 all-os-openedr-tcp.service all-os-openedr-dns.service all-os-openedr-protocol.service
             if [ -x /usr/sbin/apparmor_parser ] && [ -r /sys/kernel/security/apparmor/profiles ]; then
-                for sensor in tcp dns containment-audit removable-copies; do
+                for sensor in tcp dns containment-audit removable-copies executable; do
                     profile="all-os-openedr-$sensor-sensor"
                     if grep -Eq "^$profile \((enforce|complain)\)$" /sys/kernel/security/apparmor/profiles; then
                         printf 'profile %s {}\n' "$profile" | /usr/sbin/apparmor_parser -R -K

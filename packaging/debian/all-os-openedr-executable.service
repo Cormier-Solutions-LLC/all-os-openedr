@@ -1,5 +1,6 @@
 [Unit]
 Description=All OS OpenEDR executable evidence
+After=apparmor.service
 
 [Service]
 Type=simple
@@ -11,6 +12,8 @@ LogsDirectory=all-os-openedr-executable
 LogsDirectoryMode=0750
 UMask=0027
 NoNewPrivileges=yes
+AppArmorProfile=-all-os-openedr-executable-sensor
+InaccessiblePaths=-/openedr-fanotify
 ProtectSystem=strict
 ProtectHome=yes
 ProtectKernelTunables=yes

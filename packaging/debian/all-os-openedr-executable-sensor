@@ -1,0 +1,25 @@
+abi <abi/4.0>,
+#include <tunables/global>
+
+profile all-os-openedr-executable-sensor flags=(enforce,attach_disconnected.path=/openedr-fanotify) {
+  #include <abstractions/base>
+
+  capability sys_admin,
+  signal (receive) peer=unconfined,
+  signal (send, receive) peer=all-os-openedr-executable-sensor,
+
+  # The collector opens an operator-selected mount and reads executable
+  # descriptors by their connected paths or under the synthetic prefix.
+  # The service keeps its unprivileged UID and read-only filesystem view.
+  / r,
+  /** r,
+  /usr/bin/python3{,.13} ix,
+  /usr/lib/{python3,python3.13}/** m,
+  /usr/lib/@{multiarch}/** m,
+
+  /var/log/{private/,}all-os-openedr-executable/ r,
+  /var/log/{private/,}all-os-openedr-executable/events.lock rwk,
+  /var/log/{private/,}all-os-openedr-executable/events.jsonl{,.[1-3]} rw,
+
+  include if exists <local/all-os-openedr-executable-sensor>
+}
