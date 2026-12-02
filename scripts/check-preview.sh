@@ -1273,7 +1273,7 @@ with TemporaryDirectory() as directory:
     )) + "\n{incomplete")
     for segment in Path(directory).iterdir():
         segment.chmod(0o600)
-    with patch.object(containment_lookup, "trusted", side_effect=lambda metadata: not metadata.st_mode & 0o022):
+    with patch.object(containment_lookup, "trusted", side_effect=lambda metadata, owner: not metadata.st_mode & 0o022):
         report = containment_lookup.lookup(launch_id, launches, activity)
         assert report["status"] == "observed" and report["partial"] and report["truncated"]
         assert report["launch"][1]["openedr_requester_uid"] == 1000
@@ -1358,6 +1358,23 @@ with patch.object(index, "execute", side_effect=[[hit(anchor)], [hit(root, agent
     assert containment_process_tree(index, launch_id)["status"] == "root_unavailable"
 with patch.object(index, "execute", side_effect=[[hit(anchor)], [hit(root), hit(root)]]):
     assert containment_process_tree(index, launch_id)["status"] == "ambiguous_root"
+
+local_anchor = {**anchor, "openedr_containment_pid": 301, "openedr_containment_monitor_pid": 300,
+                "openedr_containment_fork_after_ns": 1000000, "openedr_containment_fork_before_ns": 1100000}
+local_events = [
+    {**row, "openedr_pid": int(row["openedr_pid"]), "openedr_parent_pid": int(row["openedr_parent_pid"]),
+     "openedr_kernel_monotonic_ns": 1050000, "openedr_thread_group_leader": True}
+    for row in (root, child, grandchild, exited)
+]
+foreign = {**local_events[1], "openedr_stream_id": "f" * 32, "openedr_process_id": "f" * 64}
+gap = {**endpoint, "openedr_stream_id": stream, "openedr_event": "process.stream_gap"}
+with patch.object(containment_lookup, "retained_records", side_effect=[
+    ([local_anchor], False), ([*local_events, foreign, gap], False),
+]):
+    local_tree = containment_lookup.lookup_processes(launch_id)
+    assert local_tree["status"] == "observed" and local_tree["partial"] and not local_tree["truncated"]
+    assert [node["openedr_process_id"] for node in local_tree["processes"]] == [root_id, child_id, grandchild_id]
+    assert len(local_tree["events"]) == 1 and "openedr_executable_path" not in local_tree["events"][0]
 
 network = parse_sandbox_activity(b"17 302 1065000 41 -1\n", "endpoint", boot, 999)
 assert network["openedr_containment_activity_class"] == "network"

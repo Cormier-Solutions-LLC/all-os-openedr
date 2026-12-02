@@ -6,39 +6,52 @@ import os
 import re
 import stat
 import sys
+from collections import deque
 from contextlib import ExitStack
 from pathlib import Path
 
 from .containment_records import ACTIVITY_FIELDS, CONTAINMENT_EVENTS, CONTAINMENT_FIELDS, MAX_ACTIVITY
-from .process_tree import BOOT_ID
+from .process_tree import BOOT_ID, MONOTONIC, PROCESS_FIELDS, empty_tree, positive_integer, trace_process_tree
 from .sandbox_audit import LOG as ACTIVITY_LOG, LOG_BACKUPS, LOG_MAX_BYTES
 
 LAUNCH_LOG = Path("/var/log/all-os-openedr-containment/launches.jsonl")
+LIFECYCLE_LOG = Path("/var/log/private/all-os-openedr-lifecycle/events.jsonl")
+LIFECYCLE_LIMIT = 65_536
 LAUNCH_ID = re.compile(r"[0-9a-f]{32}")
 CREATE_EVENT, DECISION_EVENT = CONTAINMENT_EVENTS
 SESSION = "openedr_containment_audit_session"
 CORRELATION = ("openedr_host", "openedr_boot_id", "openedr_uid", SESSION)
 
 
-def trusted(metadata):
-    return metadata.st_uid == 0 and not metadata.st_mode & 0o022
+def trusted(metadata, owner=0):
+    return metadata.st_uid == owner and not metadata.st_mode & 0o022
 
 
 def identity(metadata):
     return metadata.st_dev, metadata.st_ino
 
 
-def retained_records(path, matches, limit):
-    records, partial = [], False
+def retained_records(path, matches, limit, *, private=False):
+    records, partial = deque(maxlen=limit), False
     flags = os.O_RDONLY | os.O_NOFOLLOW | os.O_CLOEXEC
-    try:
-        directory = os.open(path.parent, flags | os.O_DIRECTORY)
-    except FileNotFoundError:
-        return records, partial
     with ExitStack() as handles:
+        try:
+            if private:
+                parent = os.open(path.parent.parent, flags | os.O_DIRECTORY)
+                handles.callback(os.close, parent)
+                metadata = os.fstat(parent)
+                if metadata.st_uid != 0 or metadata.st_mode & 0o077:
+                    raise ValueError("The lifecycle log requires a root-only private directory")
+                directory = os.open(path.parent.name, flags | os.O_DIRECTORY, dir_fd=parent)
+            else:
+                directory = os.open(path.parent, flags | os.O_DIRECTORY)
+        except FileNotFoundError:
+            return [], False
         handles.callback(os.close, directory)
-        if not trusted(os.fstat(directory)):
-            raise ValueError("Evidence directory must be root-owned and writable only by root")
+        directory_info = os.fstat(directory)
+        owner = directory_info.st_uid if private else 0
+        if not trusted(directory_info, owner):
+            raise ValueError("Evidence directory must be writable only by its trusted owner")
         names = [f"{path.name}.{index}" for index in range(LOG_BACKUPS, 0, -1)] + [path.name]
         segments = {}
         for name in names:
@@ -48,8 +61,8 @@ def retained_records(path, matches, limit):
                 continue
             source = handles.enter_context(os.fdopen(descriptor, "rb"))
             metadata = os.fstat(descriptor)
-            if not trusted(metadata) or not stat.S_ISREG(metadata.st_mode) or metadata.st_nlink != 1:
-                raise ValueError("Evidence must be a root-owned regular file with one link and root-only writes")
+            if not trusted(metadata, owner) or not stat.S_ISREG(metadata.st_mode) or metadata.st_nlink != 1:
+                raise ValueError("Evidence must be a regular file with one link and owner-only writes")
             segments[name] = source, metadata
         seen = set()
         for source, metadata in segments.values():
@@ -77,10 +90,11 @@ def retained_records(path, matches, limit):
                     partial = True
                     continue
                 if event.get("openedr_source") == "all-os-openedr" and matches(event):
-                    if len(records) < limit:
-                        records.append(event)
-                    else:
+                    if len(records) == limit:
                         partial = True
+                        if not private:
+                            continue
+                    records.append(event)
         for name in names:
             try:
                 current = identity(os.stat(name, dir_fd=directory, follow_symlinks=False))
@@ -88,13 +102,13 @@ def retained_records(path, matches, limit):
                 current = None
             previous = identity(segments[name][1]) if name in segments else None
             partial |= current != previous
-    return records, partial
+    return list(records), partial
 
 
 def public_fields(event, fields):
     return {
         field: value for field in fields if (value := event.get(field)) is not None
-        and (type(value) is int or (isinstance(value, str) and len(value) <= 256))
+        and (type(value) in (int, bool) or (isinstance(value, str) and len(value) <= 256))
     }
 
 
@@ -135,17 +149,51 @@ def lookup(launch_id, launch_log=LAUNCH_LOG, activity_log=ACTIVITY_LOG):
     }
 
 
+def lookup_processes(launch_id, launch_log=LAUNCH_LOG, lifecycle_log=LIFECYCLE_LOG):
+    creations, partial = retained_records(launch_log, lambda event:
+        event.get("openedr_event") == CREATE_EVENT and event.get("openedr_containment_launch_id") == launch_id, 2)
+    if len(creations) != 1:
+        return {**empty_tree(launch_id, "ambiguous_launch" if creations else "creation_unavailable"), "partial": partial}
+    anchor = creations[0]
+    host, boot = anchor.get("openedr_host"), anchor.get("openedr_boot_id")
+    lifecycle, lifecycle_partial = retained_records(lifecycle_log, lambda event:
+        event.get("openedr_host") == host and event.get("openedr_boot_id") == boot
+        and event.get("openedr_event") in {"process.fork", "process.exec", "process.task_exit", "process.stream_gap"},
+        LIFECYCLE_LIMIT, private=True)
+
+    def find(limit, exact, *, terms=(), window=None, ordered=False):
+        matched = [event for event in lifecycle
+                   if all(type(event.get(key)) is type(value) and event[key] == value for key, value in exact.items())
+                   and all(event.get(key) in values for key, values in terms)
+                   and (window is None or window[0] <= (positive_integer(event.get(MONOTONIC)) or 0) <= window[1])]
+        if ordered:
+            matched.sort(key=lambda event: (positive_integer(event.get(MONOTONIC)) or 0, str(event.get("openedr_event_id", ""))))
+        return matched[:limit]
+
+    tree = trace_process_tree(launch_id, anchor, find)
+    if tree["processes"]:
+        stream = tree["processes"][0]["openedr_stream_id"]
+        lifecycle_partial |= any(event.get("openedr_stream_id") == stream
+                                 and event.get("openedr_event") == "process.stream_gap" for event in lifecycle)
+    for key in ("processes", "events"):
+        tree[key] = [public_fields(event, PROCESS_FIELDS) for event in tree[key]]
+    return {**tree, "partial": partial or lifecycle_partial}
+
+
 def main():
     parser = argparse.ArgumentParser(prog="all-os-openedr-containment-evidence", description=__doc__)
     parser.add_argument("launch_id", help="32 lowercase hexadecimal digits from the launch decision")
+    parser.add_argument("--processes", action="store_true", help="show the retained process tree for this launch")
     args = parser.parse_args()
     if not LAUNCH_ID.fullmatch(args.launch_id):
         parser.error("Expected a 32-character lowercase hexadecimal launch ID")
     if os.geteuid() != 0:
         parser.exit(2, "Run the containment evidence lookup as a local administrator.\n")
     try:
-        result = lookup(args.launch_id)
+        result = lookup_processes(args.launch_id) if args.processes else lookup(args.launch_id)
     except (OSError, ValueError) as error:
         parser.exit(2, f"Could not read containment evidence: {error}\n")
     print(json.dumps(result, separators=(",", ":")))
+    if args.processes:
+        return 0 if result["status"] == "observed" else 1
     return 1 if result["status"] in {"launch_unavailable", "ambiguous_launch"} else 0

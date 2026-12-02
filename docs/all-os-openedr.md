@@ -447,6 +447,14 @@ If the lab can access the server's local filesystem, pass the server directory t
 sudo sh scripts/qualify-debian-containment-audit.sh workload-user /srv/local-fixture /mnt/nfs-fixture /srv/nfs-export
 ```
 
+Enable the packaged lifecycle service before launching a workload to inspect its local process tree. The command reads retained events from the service's private log directory. It matches the launch to its supervisor's kernel fork and follows process lifetime IDs from the same boot and collector stream.
+
+```sh
+sudo all-os-openedr-containment-evidence LAUNCH_ID --processes
+```
+
+The tree has the same process, depth, and event caps as the manager lookup. It reads at most 65,536 recent matching lifecycle records within the existing per-file byte limits. `partial` also marks a recorded gap in the selected collector stream. Ambiguous or missing roots return exit status 1 with a status in the JSON response.
+
 #### Use the launcher with a kernel-protected execution volume
 
 Apply the [IMA volume policy](#kernel-execution-approval-on-a-managed-volume) before deploying this service. Read the chosen ext4 volume's UUID with `findmnt -nr -o UUID --mountpoint /srv/openedr-exec`. Put that value in the launcher command and require the mount in the unit. The example replaces the service's previous launch command.
