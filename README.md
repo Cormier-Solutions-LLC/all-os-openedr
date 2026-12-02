@@ -12,7 +12,7 @@ This repository preserves the source and history of [ComodoSecurity/openedr](htt
 | OpenSearch | Wazuh alert forwarding example for an existing TLS-protected cluster |
 | Kubernetes | Helm chart and read-only management API for this telemetry |
 | macOS | Installer entry point stub |
-| Windows | Upstream Windows source. Downstream Windows binaries require separate redistribution clearance and a working build. |
+| Windows | Upstream Windows source. See the [build inputs and redistribution requirements](docs/all-os-openedr.md#production-interoperability-and-windows-distribution). |
 
 See the [installation and delivery guide](docs/all-os-openedr.md), [release notes](CHANGELOG.md), [downloads](https://github.com/Cormier-Solutions-LLC/all-os-openedr/releases), [project board](https://github.com/orgs/Cormier-Solutions-LLC/projects/5), and [milestones](https://github.com/Cormier-Solutions-LLC/all-os-openedr/milestones).
 

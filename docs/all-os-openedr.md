@@ -2,6 +2,14 @@
 
 This software is subject to the terms of the Comodo Available Source License Agreement. See [the license](../LICENSE.md) and [redistribution notices](../NOTICE.md). Downstream distributions are free. Git history identifies the upstream code and downstream changes.
 
+## Production interoperability and Windows distribution
+
+CASL section 1.1(b) restricts use with third-party products. Section 1.4 permits MSSP and SOC use and service offerings. For a production Wazuh and OpenSearch deployment, record the operating organization, whether the deployment is part of its MSSP or SOC operations, and the applicable license basis in the interoperability ticket. Obtain separate permission when the intended use falls outside the grant. [Upstream CASL](https://github.com/ComodoSecurity/openedr/blob/main/LICENSE.md) · [Interoperability tracking](https://github.com/Cormier-Solutions-LLC/all-os-openedr/issues/26)
+
+The upstream Windows build references Netfilter SDK through `nfwfpdrv.lib` and MadCodeHook through `madchook` and `madchookdrv`. Schedule A excludes both SDKs from the CASL grant. A downstream Windows package requires permission for the exact redistributable SDK components and a successful build from verified inputs. [Driver dependencies](https://github.com/ComodoSecurity/openedr/blob/30b36f203afbe5106c61812832bcd302d16c38fb/edrav2/iprj/edrdrv/build/vs2017/edrdrv.vcxproj) · [Windows common include and library paths](https://github.com/ComodoSecurity/openedr/blob/30b36f203afbe5106c61812832bcd302d16c38fb/edrav2/iprj/build/vs2019/common_libs_and_includes.props)
+
+The upstream Windows snapshot at `30b36f203afbe5106c61812832bcd302d16c38fb` references 569 Git LFS objects, including prebuilt libraries, debug symbols, and build utilities. An upstream fetch of the Windows x64 release zlib library returned an LFS quota error. Recover build inputs from the upstream store when available or rebuild from the corresponding vendor source under its terms. A rebuilt input needs its own provenance and ABI verification. The Linux release-source archive carries the CASL and redistribution notice and excludes the upstream Windows build tree.
+
 ## Debian 13
 
 Use the versioned `all-os-openedr_<version>_all.deb` asset from the [GitHub releases](https://github.com/Cormier-Solutions-LLC/all-os-openedr/releases). From the source checkout, build it with `sh packaging/debian/build.sh "$(cat VERSION)" ./dist` on Debian.

@@ -42,9 +42,20 @@ if timeout --kill-after=30s 10m sh scripts/build-bash-container.sh --no-cache --
 else
     printf 'Debian 13 Bash bundle unavailable for %s\n' "$version" >&2
 fi
-git archive --format=tar.gz --prefix="all-os-openedr-${version}/" \
-    --output="$output/all-os-openedr-preview-source-${version}.tar.gz" HEAD \
+source_prefix="all-os-openedr-${version}/"
+source_archive="$output/all-os-openedr-preview-source-${version}.tar.gz"
+git archive --format=tar.gz --prefix="$source_prefix" --output="$source_archive" HEAD \
     LICENSE.md NOTICE.md README.md CHANGELOG.md VERSION .dockerignore all_os_openedr deploy integrations packaging scripts docs/all-os-openedr.md
+tar -tzf "$source_archive" > "$work/source-members"
+grep -Fxq "${source_prefix}LICENSE.md" "$work/source-members"
+grep -Fxq "${source_prefix}NOTICE.md" "$work/source-members"
+tar -xOzf "$source_archive" "${source_prefix}NOTICE.md" > "$work/source-notice"
+grep -Fxq 'This software is subject to the terms of the Comodo Available Source License Agreement.' "$work/source-notice"
+if grep -Fvx "${source_prefix}packaging/debian/nautilus-intake/COPYING.LIB" "$work/source-members" |
+    grep -Eiq '/edrav2(/|$)|\.(dll|exe|lib|msi|pdb|sys)$'; then
+    printf 'Linux release source archive contains Windows build inputs\n' >&2
+    exit 1
+fi
 cp -R deploy/chart "$work/chart"
 cp LICENSE.md NOTICE.md "$work/chart/"
 helm package "$work/chart" --version "$version" --app-version "$version" --destination "$output"
