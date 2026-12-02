@@ -6,7 +6,7 @@ import os
 import re
 import stat
 import sys
-from collections import deque
+from collections import defaultdict, deque
 from contextlib import ExitStack
 from pathlib import Path
 
@@ -112,9 +112,17 @@ def public_fields(event, fields):
     }
 
 
-def lookup(launch_id, launch_log=LAUNCH_LOG, activity_log=ACTIVITY_LOG):
-    launches, partial = retained_records(launch_log, lambda event:
+def read_launches(launch_id, launch_log):
+    return retained_records(launch_log, lambda event:
         event.get("openedr_containment_launch_id") == launch_id and event.get("openedr_event") in CONTAINMENT_EVENTS, 3)
+
+
+def lookup(launch_id, launch_log=LAUNCH_LOG, activity_log=ACTIVITY_LOG):
+    launches, partial = read_launches(launch_id, launch_log)
+    return launch_activity(launch_id, launches, partial, activity_log)
+
+
+def launch_activity(launch_id, launches, partial, activity_log):
     result = {"launch_id": launch_id, "launch": [], "activity": [], "partial": partial, "truncated": False}
     if not launches:
         return {**result, "status": "launch_unavailable"}
@@ -152,6 +160,10 @@ def lookup(launch_id, launch_log=LAUNCH_LOG, activity_log=ACTIVITY_LOG):
 def lookup_processes(launch_id, launch_log=LAUNCH_LOG, lifecycle_log=LIFECYCLE_LOG):
     creations, partial = retained_records(launch_log, lambda event:
         event.get("openedr_event") == CREATE_EVENT and event.get("openedr_containment_launch_id") == launch_id, 2)
+    return launch_processes(launch_id, creations, partial, lifecycle_log)
+
+
+def launch_processes(launch_id, creations, partial, lifecycle_log):
     if len(creations) != 1:
         return {**empty_tree(launch_id, "ambiguous_launch" if creations else "creation_unavailable"), "partial": partial}
     anchor = creations[0]
@@ -180,17 +192,78 @@ def lookup_processes(launch_id, launch_log=LAUNCH_LOG, lifecycle_log=LIFECYCLE_L
     return {**tree, "partial": partial or lifecycle_partial}
 
 
+def timeline_events(tree, activity):
+    lifetimes = {}
+    for process in tree["processes"]:
+        birth = positive_integer(process.get(MONOTONIC))
+        pid = positive_integer(process.get("openedr_pid"))
+        if birth is not None and pid is not None:
+            lifetimes[process["openedr_process_id"]] = (pid, birth, birth)
+
+    for event in tree["events"]:
+        process_id = event.get("openedr_process_id")
+        stamp = positive_integer(event.get(MONOTONIC))
+        if process_id in lifetimes and stamp is not None:
+            pid, birth, last_seen = lifetimes[process_id]
+            if event.get("openedr_pid") == pid:
+                lifetimes[process_id] = (pid, birth, max(last_seen, stamp))
+
+    by_pid = defaultdict(list)
+    for process_id, (pid, birth, last_seen) in lifetimes.items():
+        by_pid[pid].append((birth, last_seen, process_id))
+
+    timeline = [*tree["processes"], *tree["events"]]
+    unattributed = 0
+    for event in activity:
+        stamp = positive_integer(event.get(MONOTONIC))
+        pid = positive_integer(event.get("openedr_pid"))
+        matches = [process_id for birth, last_seen, process_id in by_pid.get(pid, ())
+                   if stamp is not None and birth <= stamp <= last_seen]
+        if len(matches) == 1:
+            event = {**event, "openedr_process_id": matches[0]}
+        else:
+            unattributed += 1
+        timeline.append(event)
+    timeline.sort(key=lambda event: (positive_integer(event.get(MONOTONIC)) or 2**63,
+                                     str(event.get("openedr_event_id", ""))))
+    return timeline, unattributed
+
+
+def lookup_timeline(launch_id, launch_log=LAUNCH_LOG, activity_log=ACTIVITY_LOG, lifecycle_log=LIFECYCLE_LOG):
+    launches, partial = read_launches(launch_id, launch_log)
+    audit = launch_activity(launch_id, launches, partial, activity_log)
+    if audit["status"] == "ambiguous_launch":
+        tree = {**empty_tree(launch_id, "ambiguous_launch"), "partial": partial}
+    else:
+        creations = [event for event in launches if event["openedr_event"] == CREATE_EVENT]
+        tree = launch_processes(launch_id, creations, partial, lifecycle_log)
+    timeline, unattributed = timeline_events(tree, audit["activity"])
+    return {
+        "launch_id": launch_id, "status": "observed" if timeline else audit["status"], "launch": audit["launch"],
+        "root_process_id": tree["root_process_id"], "process_tree_status": tree["status"], "audit_status": audit["status"],
+        "partial": audit["partial"] or tree["partial"], "truncated": audit["truncated"] or tree["truncated"],
+        "unattributed_activity": unattributed, "timeline": timeline,
+    }
+
+
 def main():
     parser = argparse.ArgumentParser(prog="all-os-openedr-containment-evidence", description=__doc__)
     parser.add_argument("launch_id", help="32 lowercase hexadecimal digits from the launch decision")
-    parser.add_argument("--processes", action="store_true", help="show the retained process tree for this launch")
+    view = parser.add_mutually_exclusive_group()
+    view.add_argument("--processes", action="store_true", help="show the retained process tree for this launch")
+    view.add_argument("--timeline", action="store_true", help="show process and audit events in kernel timestamp order")
     args = parser.parse_args()
     if not LAUNCH_ID.fullmatch(args.launch_id):
         parser.error("Expected a 32-character lowercase hexadecimal launch ID")
     if os.geteuid() != 0:
         parser.exit(2, "Run the containment evidence lookup as a local administrator.\n")
     try:
-        result = lookup_processes(args.launch_id) if args.processes else lookup(args.launch_id)
+        if args.timeline:
+            result = lookup_timeline(args.launch_id)
+        elif args.processes:
+            result = lookup_processes(args.launch_id)
+        else:
+            result = lookup(args.launch_id)
     except (OSError, ValueError) as error:
         parser.exit(2, f"Could not read containment evidence: {error}\n")
     print(json.dumps(result, separators=(",", ":")))

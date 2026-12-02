@@ -455,6 +455,12 @@ sudo all-os-openedr-containment-evidence LAUNCH_ID --processes
 
 The tree has the same process, depth, and event caps as the manager lookup. It reads at most 65,536 recent matching lifecycle records within the existing per-file byte limits. `partial` also marks a recorded gap in the selected collector stream. Ambiguous or missing roots return exit status 1 with a status in the JSON response.
 
+With both lifecycle and containment audit collection enabled, use `--timeline` to inspect process starts, execs, exits, and redacted audit activity in kernel timestamp order. The launch decision appears separately with both source statuses. The command assigns a process ID to an audit event only when its PID and timestamp match exactly one lifetime between its observed fork and its last observed lifecycle event. It counts operations outside those bounds under `unattributed_activity`, including some operations from processes that are still running. The existing per-source result caps and evidence gap indicators apply.
+
+```sh
+sudo all-os-openedr-containment-evidence LAUNCH_ID --timeline
+```
+
 #### Use the launcher with a kernel-protected execution volume
 
 Apply the [IMA volume policy](#kernel-execution-approval-on-a-managed-volume) before deploying this service. Read the chosen ext4 volume's UUID with `findmnt -nr -o UUID --mountpoint /srv/openedr-exec`. Put that value in the launcher command and require the mount in the unit. The example replaces the service's previous launch command.
