@@ -1,0 +1,17 @@
+[build-system]
+requires = ["setuptools>=61", "wheel"]
+build-backend = "setuptools.build_meta"
+
+[project]
+name = "all-os-openedr-plugin-examples"
+version = "1.0.0"
+requires-python = ">=3.10"
+description = "Linux collector and local Wazuh sink examples for All OS OpenEDR"
+
+[project.entry-points."all_os_openedr.plugins"]
+linux-init = "openedr_plugin_examples:LINUX_INIT"
+wazuh-process-jsonl = "openedr_plugin_examples:WAZUH_PROCESS_JSONL"
+
+[tool.setuptools]
+py-modules = ["openedr_plugin_examples"]
+license-files = ["LICENSE.md", "NOTICE.md"]

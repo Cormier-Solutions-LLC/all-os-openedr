@@ -1306,6 +1306,32 @@ Agent plugins declare a name, API version, role and factory. Collectors provide 
 
 An operator can install a trusted Python distribution into the service's environment and select an entry point explicitly as `distribution:plugin-name`. Use the `all_os_openedr.plugins` entry point group and export a `Plugin` object from `all_os_openedr.plugins` with API version 1 and the role `collector` or `sink`. Plugins run in the agent process with its permissions. The agent loads only explicitly selected entry points.
 
+### Install the Debian collector and Wazuh sink examples
+
+From the versioned source archive on Debian 13 with the matching core package installed, build the example distribution in a root-owned environment. The build uses the Debian-packaged build dependencies and requires no Python package index.
+
+```sh
+sudo apt install python3-venv python3-setuptools python3-wheel
+sudo python3 -m venv --system-site-packages /opt/all-os-openedr-plugin-examples
+sudo install -d /opt/all-os-openedr-plugin-examples/source
+sudo install -m 0644 ./integrations/plugins/pyproject.toml \
+    ./integrations/plugins/openedr_plugin_examples.py LICENSE.md NOTICE.md \
+    /opt/all-os-openedr-plugin-examples/source/
+sudo /opt/all-os-openedr-plugin-examples/bin/python -m pip install \
+    --no-index --no-deps --no-build-isolation /opt/all-os-openedr-plugin-examples/source
+cd /usr/lib/all-os-openedr
+timeout 10s /opt/all-os-openedr-plugin-examples/bin/python -B -m all_os_openedr \
+    --collector all-os-openedr-plugin-examples:linux-init \
+    --sink all-os-openedr-plugin-examples:wazuh-process-jsonl \
+    --output "$HOME/openedr-plugin-check.jsonl" --once
+```
+
+The collector reuses the process sampler and keeps only PID 1 in the visible PID namespace. The sink accepts complete schema 1 process observations and writes the fields used by Wazuh rule 110101 to a local file. Extra fields are dropped. Use the [Wazuh agent stanza and manager rule](#direct-wazuh-ingestion-and-wazah-opensearch) to forward the service log. The agent handles network delivery, so the sink can write while Wazuh is offline and the service can retain its existing network restrictions.
+
+To run the example continuously, use a systemd drop-in for `all-os-openedr.service` to replace `ExecStart` with the example interpreter and selectors, omitting `--once` and `--output` to keep the packaged log path. Apply site-appropriate `MemoryMax` and `CPUQuota` in that drop-in. Plugins execute synchronously, so a slow or hung plugin can delay the agent. The smoke command's timeout bounds that one run. The polling interval controls when the next sample begins, and there is no per-plugin timeout in the in-process API. Use local, bounded work in plugin callbacks.
+
+Stop the example service when installing an updated plugin distribution. Review the supported API and roles, run the smoke command, and restart using the approved environment. An incompatible declaration stops startup. Restore the previous distribution and interpreter path to roll back, or remove the drop-in to resume using the packaged collector and sink. The existing log can be retained across these changes.
+
 ## macOS
 
 Run `sh packaging/macos/install.sh` for the installer stub. The native plan covers Apple silicon and Intel, the Endpoint Security entitlement, signed system extensions, notarization, and real-device install and removal tests.
