@@ -425,10 +425,16 @@ The lookup returns up to 128 records and reports truncation when the collection 
 
 The collector also records direct file mutations through `truncate`, `ftruncate`, `rename`, `renameat`, `renameat2`, `unlink`, and `unlinkat`. These calls report `write` access with the actual syscall result and any errno, using the existing event budget and fields. An isolated scratch-file mutation can succeed while a protected path remains inaccessible. [Linux amd64 syscall table](https://raw.githubusercontent.com/torvalds/linux/v6.12/arch/x86/entry/syscalls/syscall_64.tbl)
 
-On a disposable Debian 13 amd64 endpoint, enable collection for both brokers and use an account enrolled in ordinary downloads and protected intake. With Wazuh offline, run the fixture against disposable ext4 and mounted SMB directories writable by that account. Install a C compiler with static glibc support. The fixture checks both broker routes, correlates the app and child through the launch Audit session, and verifies the protected files retain their original names and contents.
+On a disposable Debian 13 amd64 endpoint, enable collection for both brokers and use an account enrolled in ordinary downloads and protected intake. With Wazuh offline, run the fixture against disposable ext4 and mounted SMB or NFSv4.2 directories writable by that account. Install a C compiler with static glibc support. The fixture checks both broker routes, correlates the app and child through the launch Audit session, and verifies the protected files retain their original names and contents. It then verifies that the same account can write to both files outside containment.
 
 ```sh
 sudo sh scripts/qualify-debian-containment-audit.sh workload-user /srv/local-fixture /mnt/smb-fixture
+```
+
+If the lab can access the server's local filesystem, pass the server directory that corresponds exactly to the mounted test directory as the fourth argument. For a mounted subdirectory, pass the matching server subdirectory. The fixture compares the mounted canary with its server-side copy before and after the launches and verifies that the control write reaches the server.
+
+```sh
+sudo sh scripts/qualify-debian-containment-audit.sh workload-user /srv/local-fixture /mnt/nfs-fixture /srv/nfs-export
 ```
 
 #### Use the launcher with a kernel-protected execution volume

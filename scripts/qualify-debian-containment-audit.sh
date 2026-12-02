@@ -2,8 +2,9 @@
 # Run only on a disposable enrolled Debian endpoint with the audit sensor enabled.
 set -eu
 
-if [ "$#" -ne 3 ] || [ "$(id -u)" -ne 0 ]; then
-    echo "Usage: sudo sh $0 ENROLLED_USER LOCAL_DIRECTORY MOUNTED_SMB_DIRECTORY" >&2
+if { [ "$#" -lt 3 ] || [ "$#" -gt 4 ]; } || [ "$(id -u)" -ne 0 ]; then
+    echo "Usage: sudo sh $0 ENROLLED_USER LOCAL_DIRECTORY MOUNTED_SHARE_DIRECTORY [SERVER_BACKING_DIRECTORY]" >&2
+    echo "If supplied, SERVER_BACKING_DIRECTORY must correspond exactly to MOUNTED_SHARE_DIRECTORY." >&2
     exit 2
 fi
 . /etc/os-release
@@ -20,9 +21,22 @@ test -d "$local_dir"
 test -d "$share_dir"
 test "$(findmnt -n -T "$local_dir" -o FSTYPE)" = ext4
 case "$(findmnt -n -T "$share_dir" -o FSTYPE)" in
-    cifs|smb3) ;;
-    *) echo "Use a disposable SMB mount for the share directory." >&2; exit 2 ;;
+    cifs|smb3) protocol=SMB ;;
+    nfs|nfs4)
+        case ",$(findmnt -n -T "$share_dir" -o OPTIONS)," in
+            *,vers=4.2,*) protocol=NFSv4.2 ;;
+            *) echo "Use a disposable NFS mount negotiated with NFSv4.2." >&2; exit 2 ;;
+        esac ;;
+    *) echo "Use a disposable SMB or NFSv4.2 mount for the share directory." >&2; exit 2 ;;
 esac
+backing_dir=
+if [ "$#" -eq 4 ]; then
+    backing_dir=$(realpath -e -- "$4")
+    case "$(findmnt -n -T "$backing_dir" -o FSTYPE)" in
+        ext4|xfs|btrfs) test -d "$backing_dir" ;;
+        *) echo "Use the server's local export directory as SERVER_BACKING_DIRECTORY." >&2; exit 2 ;;
+    esac
+fi
 require_offline() {
     for unit in wazuh-agent.service wazuh-manager.service; do
         state=$(systemctl show -p ActiveState --value "$unit")
@@ -72,6 +86,14 @@ share_file="$share_fixture/canary"
 for path in "$local_file" "$share_file"; do
     runuser -u "$account" -- sh -c 'printf "baseline\n" > "$1"' sh "$path"
 done
+backing_file=
+if [ -n "$backing_dir" ]; then
+    backing_file="$backing_dir/${share_fixture##*/}/canary"
+    if ! printf 'baseline\n' | cmp - "$backing_file"; then
+        echo "The server backing directory must map to the selected mounted directory, including any subdirectory." >&2
+        exit 2
+    fi
+fi
 
 cat > "$work/probe.c" <<'C'
 #define _GNU_SOURCE
@@ -215,5 +237,17 @@ for path in "$local_file" "$share_file"; do
     printf 'baseline\n' | runuser -u "$account" -- cmp - "$path"
     runuser -u "$account" -- test ! -e "$path.moved"
 done
+if [ -n "$backing_file" ]; then
+    printf 'baseline\n' | cmp - "$backing_file"
+    test ! -e "$backing_file.moved"
+fi
+for path in "$local_file" "$share_file"; do
+    runuser -u "$account" -- sh -c 'printf "write control\n" >> "$1"' sh "$path"
+    printf 'baseline\nwrite control\n' | runuser -u "$account" -- cmp - "$path"
+done
+if [ -n "$backing_file" ]; then
+    printf 'baseline\nwrite control\n' | cmp - "$backing_file"
+    echo "The server backing file matched the mounted canary before and after the same-account write control."
+fi
 require_offline
-echo "The protected ext4 and SMB canaries kept their names and contents with Wazuh offline."
+echo "The brokers preserved the protected ext4 and $protocol canaries with Wazuh offline. The same account could write both outside containment."
