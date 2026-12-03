@@ -1,0 +1,8 @@
+fentry:do_sys_openat2
+/uid == $1 && @mount_namespace[curtask->sessionid] &&
+ @mount_namespace[curtask->sessionid] == curtask->nsproxy->mnt_ns->ns.inum &&
+ !(curtask->thread_info.status & 0x0002) && @samples[curtask->sessionid] < 256/
+{
+  // This is the kernel copy of open_how. Reserve zero for a missing sample.
+  @open_flags[tid] = (uint64)args.how->flags + 1;
+}

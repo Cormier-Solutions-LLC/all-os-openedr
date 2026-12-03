@@ -19,6 +19,7 @@ from .ima_audit import append
 UNSET = 2**32 - 1
 LOG = Path("/var/log/all-os-openedr-containment-audit/events.jsonl")
 SCRIPT = "/usr/share/all-os-openedr/containment/decisions.bt"
+OPENAT2_SCRIPT = Path(__file__).with_name("containment-openat2.bt")
 # Debian 13's bpftrace emits this line only after all of the probes attach.
 PROBES_ATTACHED = "__BPFTRACE_NOTIFY_PROBES_ATTACHED"
 RECORD = re.compile(
@@ -34,6 +35,7 @@ FILE_ACCESS = {
     b"2": {b"1": "read_only", b"2": "write", b"3": "path_only"},
     b"85": {b"2": "write"},
     b"257": {b"1": "read_only", b"2": "write", b"3": "path_only"},
+    b"437": {b"1": "read_only", b"2": "write", b"3": "path_only"},
 }
 MAX_RECORDS = 128
 LOG_MAX_BYTES = 16 * 1024 * 1024
@@ -161,7 +163,13 @@ def main():
     os.umask(0o077)
     host = socket.gethostname()
     boot_id = Path("/proc/sys/kernel/random/boot_id").read_text().strip()
-    command = ["/usr/bin/bpftrace", "-q", "-B", "line", SCRIPT, str(uid)]
+    command = ["/usr/bin/bpftrace", "-q", "-B", "line"]
+    probe = subprocess.run([command[0], "-l", "fentry:do_sys_openat2"], capture_output=True, check=False)
+    if probe.returncode == 0 and b"fentry:vmlinux:do_sys_openat2" in probe.stdout.splitlines():
+        command.extend(("-e", Path(SCRIPT).read_text() + "\n" + OPENAT2_SCRIPT.read_text()))
+    else:
+        command.append(SCRIPT)
+    command.append(str(uid))
     environment = os.environ.copy()
     notify_socket = environment.pop("NOTIFY_SOCKET", "")
     if notify_socket:
