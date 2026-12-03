@@ -1236,6 +1236,19 @@ sudo all-os-openedr-response local-stop --launch-id LAUNCH_ID
 
 The broker tears down the selected sandbox and records `operator_stopped` in the terminal launch decision. The command reports success after it sees that decision. Other requests keep their own brokers and sandboxes. The local response log records the launch ID and confirmation under rule `110126` when forwarded. Unknown, completed, and previous-boot launches are rejected. If the broker does not acknowledge the stop within five seconds, inspect the launch evidence before retrying.
 
+To authorize the same response through Wazuh, add `"containment_stop": true` to the endpoint's root-owned response configuration. Use a sandbox creation alert under rule `110123` and confirm the target agent, launch ID, and boot ID. The signer needs the existing response signing key.
+
+```sh
+all-os-openedr-response sign stop-launch --endpoint "$ENDPOINT_ID" --agent 001 \
+  --alert "$ALERT_ID" --signer incident-operator --key "$SIGNING_KEY" \
+  --boot-id "$BOOT_ID" --launch-id "$LAUNCH_ID" > "$work/stop-launch.json"
+curl --fail-with-body --cacert "$WAZUH_CA" --header "@$WAZUH_AUTH_HEADER" \
+  --header 'Content-Type: application/json' --request PUT \
+  --data-binary "@$work/stop-launch.json" "$WAZUH_API/active-response?agents_list=001"
+```
+
+The endpoint checks the signed agent, endpoint, boot, delivery window, and replay watermark before contacting the selected live broker. The response receipt under rule `110126` includes the operator principal, originating alert, and launch ID. Use the `terminated` receipt to confirm the stop. [Wazuh Active Response API](https://documentation.wazuh.com/current/user-manual/api/reference.html)
+
 On a disposable enrolled Debian 13 amd64 endpoint, run the qualification with writable ext4 and SMB or NFSv4.2 directories and the server directory backing the mounted fixture.
 
 ```sh
