@@ -22,6 +22,7 @@ from datetime import datetime, timezone
 from pathlib import Path, PurePosixPath
 
 from .apparmor_policy import trusted_file
+from .containment_control import OperatorStopped, stop_control
 from .executable import SIGNED_CATALOG, file_version, inspect_descriptor, read_catalog, shared_catalog_target
 from .file_provenance import visible_text
 from .ima_policy import IMA_ATTRIBUTE, IMA_SHA256_PREFIX, select_filesystem
@@ -209,8 +210,10 @@ def run_backend(command, descriptors, status_fd, timeout, on_created, *, streams
                     if remaining <= 0:
                         raise subprocess.TimeoutExpired(command, timeout)
                     time.sleep(min(0.05, remaining))
-                if cancelled():
-                    raise ClientDisconnected
+                # A local stop arriving after exit cannot change the completed result.
+                with suppress(OperatorStopped):
+                    if cancelled():
+                        raise ClientDisconnected
                 return process.returncode
             finally:
                 if process.poll() is None:
@@ -668,9 +671,25 @@ def contain_snapshot(snapshot, options, event, report, *, delegated, streams=Non
     with ExitStack() as resources:
         if hasattr(options, "console_streams"):
             streams = resources.enter_context(options.console_streams())
-        exit_code, outcome, pid = sandbox(snapshot, options.arguments, options.timeout, script, on_created,
-                                          streams=streams, document=document, export=export, cancelled=cancelled,
-                                          libraries=libraries, display=display, x11=x11)
+        control = None
+        launch_id = event.get("openedr_containment_launch_id")
+        if delegated and launch_id and "openedr_requester_uid" in event:
+            control = resources.enter_context(stop_control(launch_id))
+
+        def check_cancelled():
+            if control is not None:
+                control.check()
+            return cancelled is not None and cancelled()
+
+        try:
+            exit_code, outcome, pid = sandbox(snapshot, options.arguments, options.timeout, script, on_created,
+                                              streams=streams, document=document, export=export,
+                                              cancelled=check_cancelled if control is not None else cancelled,
+                                              libraries=libraries, display=display, x11=x11)
+        except OperatorStopped:
+            report(event, "blocked", "operator_stopped", **creation, openedr_containment_exit_code=LAUNCH_FAILED)
+            control.acknowledge()
+            return LAUNCH_FAILED
     details = {**creation, "openedr_containment_exit_code": exit_code}
     if pid is not None:
         details["openedr_containment_pid"] = pid

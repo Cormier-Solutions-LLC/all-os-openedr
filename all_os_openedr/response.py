@@ -24,6 +24,7 @@ from datetime import datetime, timezone
 from pathlib import Path, PurePosixPath
 
 from .apparmor_policy import trusted_file
+from .containment_control import CONTROL_DIRECTORY, STOP, STOPPED, peer_uid
 from .executable import SHA256, file_version, inspect_descriptor
 from .file_provenance import actor_snapshot
 from .ima_policy import open_candidate, select_filesystem
@@ -230,10 +231,11 @@ def isolation_rules(lease, address, port, milliseconds, replace):
 def audit(result, request=None, reason=None):
     file_action = request and request.get("action") in FILE_ACTIONS
     process_action = request and request.get("action") == "terminate"
+    launch_stop = request and request.get("action") == "local-stop"
     event_name = "response.network_isolation"
     if file_action:
         event_name = "response.file_quarantine"
-    elif process_action:
+    elif process_action or launch_stop:
         event_name = "response.process_termination"
     event = {
         "openedr_source": "all-os-openedr",
@@ -252,6 +254,8 @@ def audit(result, request=None, reason=None):
             event["openedr_response_volume_uuid"] = request["volume"]
         if process_action:
             event.update({f"openedr_response_process_{key}": request[key] for key in PROCESS_FIELDS})
+        if launch_stop:
+            event["openedr_containment_launch_id"] = request["launch_id"]
         duration = request.get("seconds", 0)
         if duration:
             event["openedr_response_deadline_ms"] = request["issued_ms"] + duration * 1000
@@ -450,7 +454,27 @@ def apply_process_response(request, targets):
         os.close(pidfd)
 
 
-def serve(local_release, local_restore=None, *, expected_lease=None):
+def apply_local_stop(request):
+    launch_id = request["launch_id"]
+    broker_uid = pwd.getpwnam("openedr-broker").pw_uid
+    with socket.socket(socket.AF_UNIX, socket.SOCK_STREAM) as channel:
+        channel.settimeout(5)
+        try:
+            channel.connect(str(CONTROL_DIRECTORY / launch_id))
+        except (FileNotFoundError, ConnectionRefusedError):
+            raise ValueError("launch_not_running") from None
+        require(broker_uid != 0 and peer_uid(channel) == broker_uid, "unexpected_containment_broker")
+        audit("authorized", request)
+        try:
+            channel.sendall(STOP)
+            require(channel.recv(1) == STOPPED, "launch_finished_without_operator_stop")
+        except (TimeoutError, BrokenPipeError, ConnectionResetError):
+            raise ValueError("operator_stop_unconfirmed") from None
+    audit("terminated", request, "operator_stopped")
+    print(f"stopped {launch_id}")
+
+
+def serve(local_release, local_restore=None, *, expected_lease=None, local_stop=None):
     request = None
     audit_ready = False
     os.umask(0o077)
@@ -458,6 +482,10 @@ def serve(local_release, local_restore=None, *, expected_lease=None):
         private_directory(STATE)
         private_directory(LOG.parent)
         audit_ready = True
+        if local_stop is not None:
+            request = {"action": "local-stop", "launch_id": local_stop}
+            apply_local_stop(request)
+            return 0
         if not local_release and local_restore is None:
             candidate, payload, signature = approval_from_wazuh()
         with (STATE / "lock").open("a") as lock:
@@ -541,6 +569,8 @@ def main():
     local_release.add_argument("--lease", help="release only the specified network isolation lease")
     local_restore = options.add_parser("local-restore")
     local_restore.add_argument("--lease", required=True, help="quarantine ID printed by the signer")
+    local_stop = options.add_parser("local-stop")
+    local_stop.add_argument("--launch-id", required=True, help="live brokered containment launch ID")
     signer = options.add_parser("sign")
     signer.add_argument("action", choices=RESPONSE_ACTIONS)
     signer.add_argument("--endpoint", required=True)
@@ -571,6 +601,10 @@ def main():
         if parsed.lease is not None and not matches(ENDPOINT, parsed.lease):
             parser.error("invalid network isolation lease ID")
         return serve(True, expected_lease=parsed.lease)
+    if parsed.operation == "local-stop":
+        if not matches(ENDPOINT, parsed.launch_id):
+            parser.error("invalid containment launch ID")
+        return serve(False, local_stop=parsed.launch_id)
     if parsed.operation == "local-restore" and not matches(ENDPOINT, parsed.lease):
         parser.error("invalid quarantine ID")
     return serve(False, parsed.lease if parsed.operation == "local-restore" else None)

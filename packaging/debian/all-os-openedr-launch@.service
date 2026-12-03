@@ -13,6 +13,9 @@ NoNewPrivileges=yes
 ProtectHome=yes
 ProtectSystem=strict
 PrivateTmp=yes
+RuntimeDirectory=all-os-openedr-containment-control
+RuntimeDirectoryMode=0700
+RuntimeDirectoryPreserve=yes
 TemporaryFileSystem=/run/all-os-openedr-export:rw,nosuid,nodev,noexec,size=16M,mode=1777
 UMask=0077
 # Allow the 120-second console deadline plus request setup and cleanup.
