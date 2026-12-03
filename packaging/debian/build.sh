@@ -76,6 +76,8 @@ install -m 0755 "$root/packaging/debian/all-os-openedr-ima-audit" \
     "$root/packaging/debian/clean-python-cache" "$stage/usr/lib/all-os-openedr/"
 install -m 0644 "$root/packaging/debian/containment-decisions.bt" \
     "$stage/usr/share/all-os-openedr/containment/decisions.bt"
+install -m 0644 "$root/packaging/debian/containment-openat2.bt" \
+    "$stage/usr/lib/all-os-openedr/all_os_openedr/containment-openat2.bt"
 install -m 0644 "$root/packaging/debian/removable-copies.bt" "$stage/usr/share/all-os-openedr/storage/"
 install -m 0644 "$root/packaging/debian/tcp-observations.bt" "$stage/usr/share/all-os-openedr/network/"
 # These hooks have different argument lists with the same skb member.

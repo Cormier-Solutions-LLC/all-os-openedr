@@ -99,10 +99,17 @@ cat > "$work/probe.c" <<'C'
 #define _GNU_SOURCE
 #include <fcntl.h>
 #include <limits.h>
+#include <linux/openat2.h>
 #include <stdio.h>
 #include <sys/syscall.h>
 #include <sys/wait.h>
 #include <unistd.h>
+
+static int open_checked(const char *path, unsigned long flags, unsigned long mode)
+{
+    struct open_how how = {.flags = flags, .mode = mode};
+    return syscall(SYS_openat2, AT_FDCWD, path, &how, sizeof(how));
+}
 
 static int denied(const char *path)
 {
@@ -110,6 +117,11 @@ static int denied(const char *path)
     int n = snprintf(other, sizeof(other), "%s.moved", path);
     if (n < 0 || (size_t)n >= sizeof(other))
         return 0;
+    int fd = open_checked(path, O_WRONLY | O_APPEND, 0);
+    if (fd >= 0) {
+        close(fd);
+        return 0;
+    }
     return syscall(SYS_truncate, path, 0) == -1 &&
            syscall(SYS_rename, path, other) == -1 &&
            syscall(SYS_renameat, AT_FDCWD, path, AT_FDCWD, other) == -1 &&
@@ -122,7 +134,7 @@ static int scratch(void)
 {
     const char *first = "/tmp/mutation-scratch";
     const char *other = "/tmp/mutation-other";
-    int fd = open(first, O_CREAT | O_EXCL | O_WRONLY, 0600);
+    int fd = open_checked(first, O_CREAT | O_EXCL | O_WRONLY, 0600);
     if (fd < 0)
         return 0;
     int ok = write(fd, "ok", 2) == 2 && syscall(SYS_truncate, first, 1) == 0 &&
@@ -130,6 +142,14 @@ static int scratch(void)
     close(fd);
     if (!ok)
         return 0;
+    fd = open_checked(first, O_RDONLY, 0);
+    if (fd < 0)
+        return 0;
+    close(fd);
+    fd = open_checked(first, O_PATH, 0);
+    if (fd < 0)
+        return 0;
+    close(fd);
     fd = open("/tmp/mutation-delete", O_CREAT | O_EXCL | O_WRONLY, 0600);
     if (fd < 0)
         return 0;
@@ -204,7 +224,8 @@ for route, path, options in (("launch", ordinary, []), ("intake", protected, ["-
                     if item.get("openedr_containment_audit_session") == session
                     and item.get("openedr_boot_id") == launch["openedr_boot_id"]]
         mutations = [item for item in activity if item.get("openedr_containment_activity_operation") in operations]
-        if len(mutations) >= 38 or time.monotonic() >= deadline:
+        openat2 = [item for item in activity if item.get("openedr_containment_activity_operation") == "openat2"]
+        if (len(mutations) >= 38 and len(openat2) >= 10) or time.monotonic() >= deadline:
             break
         time.sleep(0.1)
     counts = Counter((item["openedr_pid"], item["openedr_containment_activity_operation"],
@@ -218,8 +239,21 @@ for route, path, options in (("launch", ordinary, []), ("intake", protected, ["-
     })
     if len(pids) != 2 or counts != expected:
         raise SystemExit(f"{route} unexpected mutation counts for Audit session {session}: {counts}")
-    for item in mutations:
-        if item["openedr_containment_activity_file_access"] != "write" or item["openedr_containment_activity_class"] != "file":
+    access_field = "openedr_containment_activity_file_access"
+    opens = Counter((item["openedr_pid"], item.get(access_field),
+                     item["openedr_containment_activity_result"]) for item in openat2)
+    expected_opens = Counter({
+        (pid, access, result): count
+        for pid in pids
+        for access, result, count in (("write", "failed", 2), ("write", "succeeded", 1),
+                                      ("read_only", "succeeded", 1), ("path_only", "succeeded", 1))
+    })
+    if opens != expected_opens:
+        raise SystemExit(f"{route} unexpected openat2 results for Audit session {session}: {opens}")
+    for item in (*mutations, *openat2):
+        if item["openedr_containment_activity_class"] != "file":
+            raise SystemExit(f"{route} event has the wrong activity class")
+        if item["openedr_containment_activity_operation"] in operations and item[access_field] != "write":
             raise SystemExit(f"{route} mutation event has the wrong access category")
         error = item.get("openedr_containment_activity_errno")
         if item["openedr_containment_activity_result"] == "failed":
@@ -231,7 +265,8 @@ for route, path, options in (("launch", ordinary, []), ("intake", protected, ["-
             raise SystemExit(f"{route} mutation event exposed fixture paths")
     if len(activity) > 128 or any(item.get("openedr_containment_activity_result") == "limit_reached" for item in activity):
         raise SystemExit(f"{route} exceeded the expected audit budget")
-    print(f"{route}: {len(mutations)} redacted mutation events from the app and child, Audit session {session}")
+    print(f"{route}: {len(mutations)} mutations and {len(openat2)} openat2 results "
+          f"from the app and child, Audit session {session}")
 PY
 for path in "$local_file" "$share_file"; do
     printf 'baseline\n' | runuser -u "$account" -- cmp - "$path"

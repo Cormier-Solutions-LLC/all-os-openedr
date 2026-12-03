@@ -1415,6 +1415,9 @@ for probe, outcome, code, expected in (
     (b"257", b"3", b"3", "path_only"),
     (b"257", b"3", b"0", None),
     (b"437", b"-2", b"0", None),
+    (b"437", b"3", b"1", "read_only"),
+    (b"437", b"-2", b"2", "write"),
+    (b"437", b"3", b"3", "path_only"),
     (b"41", b"3", b"0", None),
 ):
     access_record = parse_sandbox_activity(b"17 302 1067000 %s %s %s\n" % (probe, outcome, code), "endpoint", boot, 999)
@@ -1446,8 +1449,10 @@ with TemporaryDirectory() as directory, socket.socket(socket.AF_UNIX, socket.SOC
             patch.object(sandbox_audit.platform, "machine", return_value="x86_64"), \
             patch.object(sandbox_audit.pwd, "getpwnam", return_value=SimpleNamespace(pw_uid=999)), \
             patch.object(sandbox_audit, "exclusive_log", return_value=nullcontext()), \
+            patch.object(sandbox_audit.subprocess, "run", return_value=SimpleNamespace(returncode=0, stdout=b"")), \
             patch.object(sandbox_audit.subprocess, "Popen", return_value=nullcontext(tracer)) as spawn:
         assert sandbox_audit.main() == 1  # An unexpected clean tracer exit must trigger recovery.
+    assert spawn.call_args.args[0][-2:] == [sandbox_audit.SCRIPT, "999"]
     environment = spawn.call_args.kwargs["env"]
     assert "NOTIFY_SOCKET" not in environment and environment[sandbox_audit.PROBES_ATTACHED] == "1"
     assert receiver.recv(256) == b"READY=1\nSTATUS=Containment audit probes attached"
@@ -3236,6 +3241,8 @@ test -x "$work/package/usr/lib/all-os-openedr/all-os-openedr-launch-broker"
 test -x "$work/package/usr/lib/all-os-openedr/all-os-openedr-containment-audit"
 cmp packaging/debian/containment-decisions.bt \
     "$work/package/usr/share/all-os-openedr/containment/decisions.bt"
+cmp packaging/debian/containment-openat2.bt \
+    "$work/package/usr/lib/all-os-openedr/all_os_openedr/containment-openat2.bt"
 cmp packaging/debian/all-os-openedr-containment-audit.service \
     "$work/package/usr/lib/systemd/system/all-os-openedr-containment-audit.service"
 cmp packaging/debian/all-os-openedr-launch.socket \
