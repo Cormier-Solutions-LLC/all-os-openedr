@@ -1061,7 +1061,7 @@ for overrides in ({"launch_id": "../broker"}, {"boot_id": "prior"}, {"seconds": 
 with patch("all_os_openedr.response.BOOT_ID") as boot, \
         patch("all_os_openedr.response.socket.socket") as connection, \
         patch("all_os_openedr.response.pwd.getpwnam", return_value=SimpleNamespace(pw_uid=999)), \
-        patch("all_os_openedr.response.peer_uid", return_value=999), \
+        patch("all_os_openedr.response.peer_uid", return_value=999) as peer, \
         patch("all_os_openedr.response.approval_age") as age, \
         patch("all_os_openedr.response.consume_approval") as consume, \
         patch("all_os_openedr.response.audit") as receipt:
@@ -1077,10 +1077,31 @@ with patch("all_os_openedr.response.BOOT_ID") as boot, \
     consume.assert_not_called()
     boot.read_text.return_value = stop_approval["boot_id"]
     channel = connection.return_value.__enter__.return_value
+    channel.connect.side_effect = FileNotFoundError
+    try:
+        apply_containment_stop(stop_approval, allowed=True)
+    except ValueError as error:
+        assert str(error) == "launch_not_running"
+    else:
+        raise AssertionError("Signed containment stop accepted a missing broker")
+    channel.connect.side_effect = None
+    peer.return_value = 0
+    try:
+        apply_containment_stop(stop_approval, allowed=True)
+    except ValueError as error:
+        assert str(error) == "unexpected_containment_broker"
+    else:
+        raise AssertionError("Signed containment stop accepted an untrusted broker")
+    consume.assert_not_called()
+    channel.sendall.assert_not_called()
+    receipt.assert_not_called()
+    channel.connect.reset_mock()
+    age.reset_mock()
+    peer.return_value = 999
     channel.recv.return_value = b"1"
     apply_containment_stop(stop_approval, allowed=True)
     consume.assert_called_once_with(stop_approval)
-    assert age.call_count == 2
+    assert age.call_count == 3
     channel.connect.assert_called_once_with("/run/all-os-openedr-containment-control/" + stop_approval["launch_id"])
     channel.sendall.assert_called_once_with(b"S")
     assert [item.args[0] for item in receipt.call_args_list] == ["authorized", "terminated"]

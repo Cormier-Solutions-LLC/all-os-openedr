@@ -1247,7 +1247,7 @@ curl --fail-with-body --cacert "$WAZUH_CA" --header "@$WAZUH_AUTH_HEADER" \
   --data-binary "@$work/stop-launch.json" "$WAZUH_API/active-response?agents_list=001"
 ```
 
-The endpoint checks the signed agent, endpoint, boot, delivery window, and replay watermark before contacting the selected live broker. The response receipt under rule `110126` includes the operator principal, originating alert, and launch ID. Use the `terminated` receipt to confirm the stop. [Wazuh Active Response API](https://documentation.wazuh.com/current/user-manual/api/reference.html)
+The endpoint checks the signed agent, endpoint, boot, and delivery window before connecting to the selected launch. It advances the replay watermark only after authenticating the live broker, then sends the stop. The response receipt under rule `110126` includes the operator principal, originating alert, and launch ID. Use the `terminated` receipt to confirm the stop. [Wazuh Active Response API](https://documentation.wazuh.com/current/user-manual/api/reference.html)
 
 On a disposable enrolled Debian 13 amd64 endpoint, run the qualification with writable ext4 and SMB or NFSv4.2 directories and the server directory backing the mounted fixture.
 

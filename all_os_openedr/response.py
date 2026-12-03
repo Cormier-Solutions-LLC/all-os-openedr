@@ -471,7 +471,6 @@ def apply_containment_stop(request, *, allowed=False):
         require(allowed is True, "containment_stop_disabled")
         require(BOOT_ID.read_text().strip() == request["boot_id"], "containment_boot_mismatch")
         approval_age(request)
-        consume_approval(request)
     broker_uid = pwd.getpwnam("openedr-broker").pw_uid
     with socket.socket(socket.AF_UNIX, socket.SOCK_STREAM) as channel:
         channel.settimeout(5)
@@ -480,6 +479,9 @@ def apply_containment_stop(request, *, allowed=False):
         except (FileNotFoundError, ConnectionRefusedError):
             raise ValueError("launch_not_running") from None
         require(broker_uid != 0 and peer_uid(channel) == broker_uid, "unexpected_containment_broker")
+        if signed:
+            approval_age(request)
+            consume_approval(request)
         audit("authorized", request)
         if signed:
             approval_age(request)
