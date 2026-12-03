@@ -1587,7 +1587,7 @@ def service(connection, *, intake_only=False):
     try:
         send_message(connection, {**reply, "exit_code": code})
     except (BrokenPipeError, ConnectionResetError):
-        if reply.get("reason") != "client_disconnected":
+        if reply.get("reason") not in ("client_disconnected", "operator_stopped"):
             raise
         return
     if exported is not None and connection.recv(1) == b"E":

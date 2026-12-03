@@ -1226,6 +1226,22 @@ The endpoint rechecks the actor and enrollment, sends `SIGKILL` through the Linu
 
 Use the current OpenSearch template for new indices or add the process response mappings to the current dedicated index. The receipts record the PID, UID, boot ID, actor ID, unit, source alert, and response ID.
 
+### Stop a contained launch from the Debian console
+
+As a local administrator, use the launch ID from a sandbox creation record or local investigation. The console connects to the live ordinary launch or protected intake broker. This works with Wazuh offline and after the creation record has rotated out of the retained logs.
+
+```sh
+sudo all-os-openedr-response local-stop --launch-id LAUNCH_ID
+```
+
+The broker tears down the selected sandbox and records `operator_stopped` in the terminal launch decision. The command reports success after it sees that decision. Other requests keep their own brokers and sandboxes. The local response log records the launch ID and confirmation under rule `110126` when forwarded. Unknown, completed, and previous-boot launches are rejected. If the broker does not acknowledge the stop within five seconds, inspect the launch evidence before retrying.
+
+On a disposable enrolled Debian 13 amd64 endpoint, run the qualification with writable ext4 and SMB or NFSv4.2 directories and the server directory backing the mounted fixture.
+
+```sh
+sudo sh scripts/qualify-debian-local-stop.sh workload-user /srv/local-fixture /mnt/share-fixture /srv/share-export
+```
+
 The [Debian EDR milestone](https://github.com/Cormier-Solutions-LLC/all-os-openedr/milestone/14) tracks Windows feature parity, including process lifetime and lineage, prevention, containment, and recovery.
 
 ## Enterprise Linux and Fedora RPM preview

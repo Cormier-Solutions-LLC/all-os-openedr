@@ -34,10 +34,12 @@ login_shell_version=$(sh "$root/packaging/debian/bash-containment/build-local.sh
 stage=$(mktemp -d)
 trap 'rm -rf -- "$stage"' EXIT
 install -d "$stage/DEBIAN" "$stage/etc/apparmor.d/abstractions" "$stage/usr/lib/all-os-openedr/all_os_openedr" \
+    "$stage/usr/lib/tmpfiles.d" \
     "$stage/usr/lib/systemd/system" "$stage/usr/share/doc/all-os-openedr" \
     "$stage/usr/bin" "$stage/usr/share/all-os-openedr/wazuh" "$stage/usr/share/all-os-openedr/samba" \
     "$stage/usr/share/all-os-openedr/containment" "$stage/usr/share/all-os-openedr/storage" \
     "$stage/usr/share/all-os-openedr/network" "$stage/usr/share/applications" "$stage/usr/share/nautilus-python/extensions"
+install -m 0644 "$root/packaging/debian/all-os-openedr-containment-control.conf" "$stage/usr/lib/tmpfiles.d/"
 cat > "$stage/DEBIAN/control" <<EOF
 Package: all-os-openedr
 Version: $package_version
