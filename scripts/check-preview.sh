@@ -65,7 +65,7 @@ from all_os_openedr.process_tree import containment_process_tree
 from all_os_openedr.protocol_observations import CLOSED_SOCKET, HEADER_BYTES, SYN, Packet, ProtocolTrace
 from all_os_openedr.removable_copies import PATH_BYTES, TransferLog, TransferTrace, Volume
 from all_os_openedr.removable_storage import Mount, RemovableStorage
-from all_os_openedr.response import apply, apply_process_response, decode_token, move_without_replacing, serve
+from all_os_openedr.response import apply, apply_containment_stop, apply_process_response, decode_token, move_without_replacing, serve
 from all_os_openedr import containment_lookup, sandbox_audit
 from all_os_openedr.sandbox_audit import ActivityBudget, parse_event as parse_sandbox_activity
 from all_os_openedr.removal_guard import changed_since_boot, removal_blockers, workspace_profile_loaded
@@ -1044,6 +1044,67 @@ approval = {
 }
 encoded = base64.urlsafe_b64encode(json.dumps(approval).encode()).decode()
 assert decode_token(f"v1.{encoded}.")[0] == approval
+stop_approval = {
+    **approval, "action": "stop-launch", "launch_id": "e" * 32,
+    "boot_id": "a431703b-1fb1-43c3-9344-4cfac8e9ef6c",
+}
+encoded = base64.urlsafe_b64encode(json.dumps(stop_approval).encode()).decode()
+assert decode_token(f"v1.{encoded}.")[0] == stop_approval
+for overrides in ({"launch_id": "../broker"}, {"boot_id": "prior"}, {"seconds": 10}, {"pid": 19}):
+    encoded = base64.urlsafe_b64encode(json.dumps({**stop_approval, **overrides}).encode()).decode()
+    try:
+        decode_token(f"v1.{encoded}.")
+    except ValueError:
+        pass
+    else:
+        raise AssertionError(f"Accepted an invalid containment stop approval: {overrides}")
+with patch("all_os_openedr.response.BOOT_ID") as boot, \
+        patch("all_os_openedr.response.socket.socket") as connection, \
+        patch("all_os_openedr.response.pwd.getpwnam", return_value=SimpleNamespace(pw_uid=999)), \
+        patch("all_os_openedr.response.peer_uid", return_value=999) as peer, \
+        patch("all_os_openedr.response.approval_age") as age, \
+        patch("all_os_openedr.response.consume_approval") as consume, \
+        patch("all_os_openedr.response.audit") as receipt:
+    boot.read_text.return_value = "different"
+    for allowed, failure in ((False, "containment_stop_disabled"), (True, "containment_boot_mismatch")):
+        try:
+            apply_containment_stop(stop_approval, allowed=allowed)
+        except ValueError as error:
+            assert str(error) == failure
+        else:
+            raise AssertionError(f"Containment stop passed {failure}")
+    connection.assert_not_called()
+    consume.assert_not_called()
+    boot.read_text.return_value = stop_approval["boot_id"]
+    channel = connection.return_value.__enter__.return_value
+    channel.connect.side_effect = FileNotFoundError
+    try:
+        apply_containment_stop(stop_approval, allowed=True)
+    except ValueError as error:
+        assert str(error) == "launch_not_running"
+    else:
+        raise AssertionError("Signed containment stop accepted a missing broker")
+    channel.connect.side_effect = None
+    peer.return_value = 0
+    try:
+        apply_containment_stop(stop_approval, allowed=True)
+    except ValueError as error:
+        assert str(error) == "unexpected_containment_broker"
+    else:
+        raise AssertionError("Signed containment stop accepted an untrusted broker")
+    consume.assert_not_called()
+    channel.sendall.assert_not_called()
+    receipt.assert_not_called()
+    channel.connect.reset_mock()
+    age.reset_mock()
+    peer.return_value = 999
+    channel.recv.return_value = b"1"
+    apply_containment_stop(stop_approval, allowed=True)
+    consume.assert_called_once_with(stop_approval)
+    assert age.call_count == 3
+    channel.connect.assert_called_once_with("/run/all-os-openedr-containment-control/" + stop_approval["launch_id"])
+    channel.sendall.assert_called_once_with(b"S")
+    assert [item.args[0] for item in receipt.call_args_list] == ["authorized", "terminated"]
 process_approval = {
     **approval, "action": "terminate", "pid": 778, "uid": 1200,
     "boot_id": "a431703b-1fb1-43c3-9344-4cfac8e9ef6c", "actor_id": "d" * 64, "unit": "workload.service",

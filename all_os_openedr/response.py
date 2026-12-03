@@ -50,7 +50,8 @@ UNIT_NAME = re.compile(r"[A-Za-z0-9][A-Za-z0-9_.@-]{0,119}\.service")
 QUARANTINE = ".openedr-quarantine"
 FILE_ACTIONS = ("quarantine", "restore")
 PROCESS_FIELDS = ("pid", "uid", "boot_id", "actor_id", "unit")
-RESPONSE_ACTIONS = ("isolate", "release", *FILE_ACTIONS, "terminate")
+LAUNCH_FIELDS = ("launch_id", "boot_id")
+RESPONSE_ACTIONS = ("isolate", "release", *FILE_ACTIONS, "terminate", "stop-launch")
 RENAME_NOREPLACE = 1
 BOOT_ID = Path("/proc/sys/kernel/random/boot_id")
 CGROUP_ROOT = Path("/sys/fs/cgroup")
@@ -94,8 +95,10 @@ def load_config(*, check_enrollment=True):
             "unsafe_configuration_directory")
     config = json.loads(restricted_file(CONFIG))
     required = {"endpoint", "agent", "manager"}
-    require(isinstance(config, dict) and required <= config.keys() <= required | {"quarantine", "process_targets"},
+    require(isinstance(config, dict) and required <= config.keys()
+            <= required | {"quarantine", "process_targets", "containment_stop"},
             "invalid_endpoint_config")
+    require(type(config.get("containment_stop", False)) is bool, "invalid_containment_stop_policy")
     require(matches(ENDPOINT, config["endpoint"]) and matches(AGENT, config["agent"]),
             "invalid_endpoint_config")
     if check_enrollment:
@@ -136,6 +139,8 @@ def decode_token(token):
         required += ("volume", "path", "sha256")
     elif action == "terminate":
         required += PROCESS_FIELDS
+    elif action == "stop-launch":
+        required += LAUNCH_FIELDS
     fields(request, required, "invalid_approval_fields")
     for key, pattern in (("endpoint", ENDPOINT), ("agent", AGENT), ("alert", ALERT_ID),
                          ("signer", IDENTITY), ("lease", ENDPOINT)):
@@ -148,6 +153,9 @@ def decode_token(token):
                 and type(request["uid"]) is int and 0 < request["uid"] < 0xFFFFFFFF
                 and matches(VOLUME_ID, request["boot_id"]) and matches(SHA256, request["actor_id"])
                 and matches(UNIT_NAME, request["unit"]), "invalid_process_target")
+    elif action == "stop-launch":
+        require(matches(ENDPOINT, request["launch_id"]) and matches(VOLUME_ID, request["boot_id"]),
+                "invalid_containment_target")
     seconds = request["seconds"]
     require(type(seconds) is int and
             (1 <= seconds <= MAX_DURATION if action == "isolate" else seconds == 0),
@@ -231,7 +239,7 @@ def isolation_rules(lease, address, port, milliseconds, replace):
 def audit(result, request=None, reason=None):
     file_action = request and request.get("action") in FILE_ACTIONS
     process_action = request and request.get("action") == "terminate"
-    launch_stop = request and request.get("action") == "local-stop"
+    launch_stop = request and request.get("action") in ("local-stop", "stop-launch")
     event_name = "response.network_isolation"
     if file_action:
         event_name = "response.file_quarantine"
@@ -256,6 +264,8 @@ def audit(result, request=None, reason=None):
             event.update({f"openedr_response_process_{key}": request[key] for key in PROCESS_FIELDS})
         if launch_stop:
             event["openedr_containment_launch_id"] = request["launch_id"]
+            if "boot_id" in request:
+                event["openedr_boot_id"] = request["boot_id"]
         duration = request.get("seconds", 0)
         if duration:
             event["openedr_response_deadline_ms"] = request["issued_ms"] + duration * 1000
@@ -454,8 +464,13 @@ def apply_process_response(request, targets):
         os.close(pidfd)
 
 
-def apply_local_stop(request):
+def apply_containment_stop(request, *, allowed=False):
     launch_id = request["launch_id"]
+    signed = request["action"] == "stop-launch"
+    if signed:
+        require(allowed is True, "containment_stop_disabled")
+        require(BOOT_ID.read_text().strip() == request["boot_id"], "containment_boot_mismatch")
+        approval_age(request)
     broker_uid = pwd.getpwnam("openedr-broker").pw_uid
     with socket.socket(socket.AF_UNIX, socket.SOCK_STREAM) as channel:
         channel.settimeout(5)
@@ -464,14 +479,20 @@ def apply_local_stop(request):
         except (FileNotFoundError, ConnectionRefusedError):
             raise ValueError("launch_not_running") from None
         require(broker_uid != 0 and peer_uid(channel) == broker_uid, "unexpected_containment_broker")
+        if signed:
+            approval_age(request)
+            consume_approval(request)
         audit("authorized", request)
+        if signed:
+            approval_age(request)
         try:
             channel.sendall(STOP)
             require(channel.recv(1) == STOPPED, "launch_finished_without_operator_stop")
         except (TimeoutError, BrokenPipeError, ConnectionResetError):
             raise ValueError("operator_stop_unconfirmed") from None
     audit("terminated", request, "operator_stopped")
-    print(f"stopped {launch_id}")
+    if not signed:
+        print(f"stopped {launch_id}")
 
 
 def serve(local_release, local_restore=None, *, expected_lease=None, local_stop=None):
@@ -484,7 +505,7 @@ def serve(local_release, local_restore=None, *, expected_lease=None, local_stop=
         audit_ready = True
         if local_stop is not None:
             request = {"action": "local-stop", "launch_id": local_stop}
-            apply_local_stop(request)
+            apply_containment_stop(request)
             return 0
         if not local_release and local_restore is None:
             candidate, payload, signature = approval_from_wazuh()
@@ -513,6 +534,8 @@ def serve(local_release, local_restore=None, *, expected_lease=None, local_stop=
                 apply_file_response(request, config.get("quarantine"))
             elif request["action"] == "terminate":
                 apply_process_response(request, config.get("process_targets"))
+            elif request["action"] == "stop-launch":
+                apply_containment_stop(request, allowed=config.get("containment_stop"))
             else:
                 apply(request, address, port)
         return 0
@@ -530,7 +553,7 @@ def serve(local_release, local_restore=None, *, expected_lease=None, local_stop=
 
 def sign(options):
     lease = options.lease
-    if options.action in ("isolate", "quarantine", "terminate") and lease is None:
+    if options.action in ("isolate", "quarantine", "terminate", "stop-launch") and lease is None:
         lease = uuid.uuid4().hex
     request = {
         "action": options.action, "endpoint": options.endpoint, "agent": options.agent,
@@ -542,10 +565,15 @@ def sign(options):
     elif any(value is not None for value in (options.volume, options.path, options.sha256)):
         raise ValueError("File response fields require quarantine or restore")
     process = {field: getattr(options, field) for field in PROCESS_FIELDS}
+    launch = {field: getattr(options, field) for field in LAUNCH_FIELDS}
     if options.action == "terminate":
         request.update(process)
-    elif any(value is not None for value in process.values()):
+    elif any(value is not None for field, value in process.items() if field != "boot_id" or options.action != "stop-launch"):
         raise ValueError("Process response fields require terminate")
+    if options.action == "stop-launch":
+        request.update(launch)
+    elif options.launch_id is not None:
+        raise ValueError("Launch ID requires stop-launch")
     payload = json.dumps(request, separators=(",", ":")).encode()
     encoded = base64.urlsafe_b64encode(payload).decode()
     decode_token(f"v1.{encoded}.")
@@ -554,7 +582,8 @@ def sign(options):
         input=payload, stdout=subprocess.PIPE, check=True,
     ).stdout
     token = f"v1.{encoded}.{base64.urlsafe_b64encode(signature).decode()}"
-    label = {"quarantine": "Quarantine ID", "restore": "Quarantine ID", "terminate": "Response ID"}.get(
+    label = {"quarantine": "Quarantine ID", "restore": "Quarantine ID", "terminate": "Response ID",
+             "stop-launch": "Response ID"}.get(
         options.action, "Lease",
     )
     print(f"{label} {lease}", file=sys.stderr)
@@ -588,6 +617,7 @@ def main():
     signer.add_argument("--boot-id", help="endpoint boot ID recorded in the alert")
     signer.add_argument("--actor-id", help="PID-backed actor ID recorded in the alert")
     signer.add_argument("--unit", help="enrolled systemd service unit in system.slice")
+    signer.add_argument("--launch-id", help="containment launch ID recorded in the alert")
     parsed = parser.parse_args()
     if parsed.operation == "sign":
         try:
