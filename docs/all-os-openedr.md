@@ -1180,6 +1180,15 @@ sudo smbstatus --json
 
 Reload alone can leave an existing write handle usable. Confirm the denied account has no remaining connections to the protected share and a fresh connection is denied. If a denied connection remains, recheck the loaded configuration and repeat the share-specific eviction before recording success. Connections for allowed accounts and unrelated shares can stay open. Roll back by restoring the previous validated fragment, reloading, and having the reinstated account reconnect. The policy takes effect on the SMB server with Wazuh offline. This control uses account identity. Unenrolled clients do not provide OpenEDR with the executable identity behind a write. [Debian Samba control commands](https://manpages.debian.org/trixie/samba-common-bin/smbcontrol.1.en.html) · [Offline revocation qualification](https://github.com/Cormier-Solutions-LLC/all-os-openedr/issues/223)
 
+For a temporary write freeze, render the same share with `--freeze-writes` and retain its existing account and client restrictions. The new fragment clears the effective `write list` and keeps the authorized readers and writers eligible for read-only connections. Save the prior fragment, validate the replacement with `testparm -s`, and check that the named share shows `read only = Yes` and an empty write list.
+
+```sh
+sudo smbcontrol smbd reload-config
+sudo smbcontrol smbd close-share protected-archive
+```
+
+This disconnects every existing connection to the named share so that cached write access cannot survive the policy change. Verify that an authorized account can reconnect and read, that new writes are denied, and that protected data is intact. To restore writes, replace the prior validated fragment, reload Samba, and close the named share again so clients reconnect with the restored permissions. Both operations work with Wazuh offline.
+
 Install `/usr/share/all-os-openedr/samba/rsyslog.conf` as a root-owned file under `/etc/rsyslog.d/`, validate with `rsyslogd -N1`, and reload the service. Merge the packaged `samba-localfile.xml` into the Wazuh agent on the Samba server. On the Wazuh manager, install `openedr-samba_decoders.xml` in the local decoders directory and `110114-openedr-samba_rules.xml` in the local rules directory. These files are under `/usr/share/all-os-openedr/wazuh/`. Confirm rule IDs 110114 through 110117 are available, validate the configuration, and restart the affected Wazuh components.
 
 Rsyslog routes the share's original VFS audit payloads under the dedicated `openedr_smb_audit` tag. Wazuh alerts on failed file mutation calls and failed opens that requested mutation access. It retains the captured operation, share, account, client address, and audit line. The VFS log reports operation failures and their intent. It can differ from the SMB status returned to the client, so use client or server protocol evidence when an exact denial reason matters. Protect access to these logs and apply the retention policy for your environment. [Samba full-audit format](https://manpages.debian.org/trixie/samba/vfs_full_audit.8.en.html)

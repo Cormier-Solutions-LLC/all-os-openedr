@@ -437,6 +437,10 @@ with TemporaryDirectory() as temporary:
     assert "    hosts deny = ALL" in clients
     assert "    invalid users = blocked" in clients
     assert "    write list = @archive-writers" in clients
+    frozen = render_share("archive", export, readers, writers, ("blocked",), freeze_writes=True, allowed_clients=(
+        "192.0.2.7", "198.51.100.0/25", "2001:db8::7",
+    )).splitlines()
+    assert frozen == ["    write list =" if line == "    write list = @archive-writers" else line for line in clients]
     for value in ("ALL", "workstation", "192.0.2.7/24", "192.0.2.7,ALL", "fe80::1%eth0", "2001:db8::/64",
                   "192.0.2.7\n[global]"):
         try:
