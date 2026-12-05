@@ -29,6 +29,7 @@ from .launch_broker import (
 
 
 WAZUH_STATE = "/var/ossec/var/run/wazuh-agentd.state"
+SYSTEMD_RUNTIME = Path("/run/systemd/system")
 HEALTH_LOG = Path("/var/log/all-os-openedr-health/checks.jsonl")
 HEALTH_LOG_BYTES = 1024 * 1024
 HEALTH_LOG_BACKUPS = 3
@@ -180,7 +181,23 @@ def forwarder_health():
     statuses = [line.removeprefix(b"status=") for line in data.splitlines() if line.startswith(b"status=")]
     if len(data) > STATE_MAX_BYTES or len(statuses) != 1:
         return "state_invalid"
-    return WAZUH_STATUSES.get(statuses[0], "state_invalid")
+    status = WAZUH_STATUSES.get(statuses[0], "state_invalid")
+    if status != "connected" or not SYSTEMD_RUNTIME.is_dir():
+        return status
+    try:
+        result = subprocess.run(
+            ["/usr/bin/systemctl", "show", "--no-pager", "--property=LoadState,ActiveState", "wazuh-agent.service"],
+            capture_output=True, text=True, timeout=3, check=True,
+        )
+    except (OSError, subprocess.SubprocessError):
+        return "service_unavailable"
+    properties = dict(line.split("=", 1) for line in result.stdout.splitlines() if "=" in line)
+    active = properties.get("ActiveState")
+    if properties.get("LoadState") not in {"loaded", "masked"}:
+        return "service_unavailable"
+    if active in {"inactive", "failed", "deactivating"}:
+        return "service_inactive"
+    return "connected" if active in {"active", "reloading"} else "service_unavailable"
 
 
 def sensor_status(properties):
