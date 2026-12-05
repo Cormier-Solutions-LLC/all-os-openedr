@@ -60,6 +60,21 @@
     <options>no_full_log</options>
     <group>openedr_sensor_health,</group>
   </rule>
+  <rule id="110142" level="5">
+    <if_sid>110128</if_sid>
+    <field name="openedr_health_local" type="pcre2">^ready$</field>
+    <field name="openedr_health_forwarder" type="pcre2">^(?!connected$).+$</field>
+    <description>All OS OpenEDR Wazuh forwarding is degraded and local protection is ready</description>
+    <options>no_full_log</options>
+    <group>openedr_sensor_health,</group>
+  </rule>
+  <rule id="110143" level="8">
+    <if_sid>110128</if_sid>
+    <field name="openedr_health_local" type="pcre2">^degraded$</field>
+    <description>All OS OpenEDR local protection or sensor health is degraded</description>
+    <options>no_full_log</options>
+    <group>openedr_sensor_health,</group>
+  </rule>
   <rule id="110129" level="3">
     <if_sid>110100</if_sid>
     <field name="openedr_event" type="pcre2">^endpoint\.executable_policy$</field>

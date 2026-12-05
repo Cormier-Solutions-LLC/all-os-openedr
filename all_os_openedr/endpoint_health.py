@@ -229,9 +229,12 @@ def sample():
     forwarder = forwarder_health()
     sensors = sensor_health()
     sensors_ready = all(state in HEALTHY_SENSOR_STATES for state in sensors.values())
-    ready = (broker == "ready" and intake in {"ready", "not_configured"} and ima in {"enforcing", "intake_read_enforcing"}
-             and native in {"enforcing", "not_configured"}
-             and forwarder == "connected" and sensors_ready)
+    local_ready = (
+        broker == "ready" and intake in {"ready", "not_configured"}
+        and ima in {"enforcing", "intake_read_enforcing"}
+        and native in {"enforcing", "not_configured"} and sensors_ready
+    )
+    ready = local_ready and forwarder == "connected"
     report = {
         "openedr_source": "all-os-openedr",
         "openedr_schema": 1,
@@ -240,6 +243,7 @@ def sample():
         "openedr_host": socket.gethostname(),
         "openedr_observed_at": datetime.now(timezone.utc).isoformat(),
         "openedr_health_status": "ready" if ready else "degraded",
+        "openedr_health_local": "ready" if local_ready else "degraded",
         "openedr_health_broker": broker,
         "openedr_health_intake": intake,
         "openedr_health_ima": ima,

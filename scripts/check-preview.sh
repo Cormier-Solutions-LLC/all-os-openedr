@@ -2880,9 +2880,13 @@ with patch("all_os_openedr.endpoint_health.broker_health", return_value=("ready"
     with patch("all_os_openedr.endpoint_health.forwarder_health", return_value="disconnected"):
         degraded = sample()
     assert degraded["openedr_health_status"] == "degraded" and degraded["openedr_health_ima"] == "enforcing"
-    assert sample()["openedr_health_status"] == "ready"
+    assert degraded["openedr_health_local"] == "ready" and degraded["openedr_health_forwarder"] == "disconnected"
+    healthy = sample()
+    assert healthy["openedr_health_status"] == healthy["openedr_health_local"] == "ready"
     sensor_failure = sample()
     assert sensor_failure["openedr_health_status"] == sensor_failure["openedr_health_sensors"] == "degraded"
+    assert sensor_failure["openedr_health_local"] == "degraded"
+    assert sensor_failure["openedr_health_forwarder"] == "connected"
     assert sensor_failure["openedr_health_sensor_tcp"] == "inactive"
     assert sensor_failure["openedr_health_sensor_dns"] == "disabled"
     missing_sensor = sample()
@@ -2894,7 +2898,7 @@ with patch("all_os_openedr.endpoint_health.broker_health", return_value=("ready"
         patch("all_os_openedr.endpoint_health.forwarder_health", return_value="connected"), \
         patch("all_os_openedr.endpoint_health.sensor_health", return_value={"process": "active"}):
     intake_failure = sample()
-    assert intake_failure["openedr_health_status"] == "degraded"
+    assert intake_failure["openedr_health_status"] == intake_failure["openedr_health_local"] == "degraded"
     assert intake_failure["openedr_health_broker"] == "ready"
     assert intake_failure["openedr_health_intake"] == "broker_unavailable"
     assert sample()["openedr_health_status"] == "ready"
@@ -2907,7 +2911,7 @@ with (patch("all_os_openedr.endpoint_health.broker_health", return_value=("ready
     failed = sample()
     assert failed["openedr_health_ima"] == "intake_read_enforcing"
     assert failed["openedr_health_native"] == "not_enforced"
-    assert failed["openedr_health_status"] == "degraded"
+    assert failed["openedr_health_status"] == failed["openedr_health_local"] == "degraded"
     assert sample()["openedr_health_status"] == "ready"
 sensor_cases = {
     "process": ("loaded", "disabled", "inactive", "dead"),
@@ -2984,6 +2988,10 @@ assert re.fullmatch(launch_rules.findtext("rule[@id='110127']/field"), degraded[
 assert re.fullmatch(launch_rules.findtext("rule[@id='110128']/field"), degraded["openedr_health_status"])
 assert re.fullmatch(launch_rules.findtext("rule[@id='110128']/field"), sensor_failure["openedr_health_status"])
 assert launch_rules.findtext("rule[@id='110128']/if_sid") == "110127"
+for rule_id, record in (("110142", degraded), ("110143", sensor_failure), ("110143", intake_failure)):
+    health_rule = launch_rules.find(f"rule[@id='{rule_id}']")
+    assert health_rule.findtext("if_sid") == "110128"
+    assert all(re.fullmatch(field.text, record[field.attrib["name"]]) for field in health_rule.findall("field"))
 health_feed = ElementTree.parse(integration / "health-localfile.xml")
 assert health_feed.findtext("location") == "/var/log/all-os-openedr-health/checks.jsonl"
 assert health_feed.findtext("log_format") == "json"
@@ -3043,6 +3051,7 @@ for key, field_type in (
     ("openedr_response_process_actor_id", "keyword"),
     ("openedr_response_process_unit", "keyword"),
     ("openedr_health_status", "keyword"),
+    ("openedr_health_local", "keyword"),
     ("openedr_health_broker", "keyword"),
     ("openedr_health_ima", "keyword"),
     ("openedr_health_forwarder", "keyword"),
