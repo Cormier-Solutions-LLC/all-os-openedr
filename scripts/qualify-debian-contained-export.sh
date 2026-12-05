@@ -89,6 +89,8 @@ share_fixture=
 remote_outbox=
 launch_override=
 intake_override=
+launch_audit_mount=
+intake_audit_mount=
 restore_overrides() {
     if [ -n "$launch_override$intake_override" ]; then
         if [ -n "$launch_override" ]; then rm -f -- "$launch_override"; fi
@@ -100,6 +102,11 @@ restore_overrides() {
 }
 cleanup() {
     restore_overrides
+    for audit_mount in "$launch_audit_mount" "$intake_audit_mount"; do
+        if [ -n "$audit_mount" ] && mountpoint -q "$audit_mount"; then
+            umount -- "$audit_mount"
+        fi
+    done
     if [ -n "$remote_outbox" ]; then
         for route in launch intake; do
             for name in inplace rename fifo existing symlink; do
@@ -282,7 +289,7 @@ expect_block() {
     status=0
     invoke "$program" inplace "$out" "$@" > "$work/outage.log" 2>&1 || status=$?
     test "$status" -eq 125 || { cat "$work/outage.log"; exit 1; }
-    grep -F "blocked $blocked_reason " "$work/outage.log"
+    grep -F "blocked $blocked_reason " "$work/outage.log" || { cat "$work/outage.log"; exit 1; }
     runuser -u "$account" -- test ! -e "$out"
     runuser -u "$account" -- test ! -L "$out"
 }
@@ -330,26 +337,38 @@ if [ "$audit_recovery" -eq 1 ]; then
 fi
 
 if [ "$audit_startup_recovery" -eq 1 ]; then
+    if systemctl is-active --quiet all-os-openedr-health.timer all-os-openedr-health.service; then
+        echo "Stop the endpoint health timer and service before testing a full audit destination." >&2
+        exit 2
+    fi
     require_idle_brokers
     expect_broker_health ready
     for route in launch intake; do
-        install_broker_override "$route" "StandardError=append:$work/$route.audit" 'LimitFSIZE=1024'
+        directory="$work/$route-audit"
+        case "$route" in
+            launch) launch_audit_mount=$directory ;;
+            intake) intake_audit_mount=$directory ;;
+        esac
+        mkdir -- "$directory"
+        mount -t tmpfs -o size=4096,mode=0700,nosuid,nodev,noexec tmpfs "$directory"
+        printf '%3071s\n' '' > "$directory/launches.jsonl"
+        install_broker_override "$route" "StandardError=append:$directory/launches.jsonl"
     done
     systemctl daemon-reload
     for route in launch intake; do
         expect_block "$route" audit_unavailable
-        python3 - "$work/$route.audit" <<'PY'
+        python3 - "$work/$route-audit/launches.jsonl" <<'PY'
 import json
 import sys
 from pathlib import Path
 
 data = Path(sys.argv[1]).read_bytes()
-assert len(data) == 1024, len(data)
-admission, separator, partial_creation = data.partition(b"\n")
+assert len(data) == 4096, len(data)
+admission, separator, partial_creation = data[3072:].partition(b"\n")
 assert separator and json.loads(admission)["openedr_event"] == "executable.launch_requested"
 assert b'"openedr_event":"executable.sandbox_created"' in partial_creation
 assert b"\n" not in partial_creation
-print("Launch admission recorded. The sandbox creation audit record reached the file limit.")
+print("Launch admission recorded. The sandbox creation audit record filled the audit filesystem.")
 PY
     done
     runuser -u "$account" -- sha256sum -c - < "$work/protected.sha256"
