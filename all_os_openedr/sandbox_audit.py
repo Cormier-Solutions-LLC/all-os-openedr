@@ -30,7 +30,9 @@ FILE_MUTATIONS = {
     b"76": "truncate", b"77": "ftruncate", b"82": "rename", b"87": "unlink",
     b"263": "unlinkat", b"264": "renameat", b"316": "renameat2",
 }
-OPERATIONS = {b"2": "open", b"41": "socket", b"85": "creat", b"257": "openat", b"437": "openat2", **FILE_MUTATIONS}
+SOCKET_OPERATIONS = {b"41": "socket", b"53": "socketpair"}
+SOCKET_FAMILIES = {b"1": "unix", b"2": "ipv4", b"3": "ipv6"}
+OPERATIONS = {b"2": "open", b"85": "creat", b"257": "openat", b"437": "openat2", **SOCKET_OPERATIONS, **FILE_MUTATIONS}
 FILE_ACCESS = {
     b"2": {b"1": "read_only", b"2": "write", b"3": "path_only"},
     b"85": {b"2": "write"},
@@ -66,7 +68,7 @@ def parse_event(line, host, boot_id, uid):
     match = RECORD.fullmatch(line)
     if match is None:
         return None
-    session, pid, stamp, probe, outcome, access = match.groups()
+    session, pid, stamp, probe, outcome, category = match.groups()
     operation = OPERATIONS.get(probe)
     if operation is None and probe != b"limit":
         return None
@@ -90,11 +92,17 @@ def parse_event(line, host, boot_id, uid):
         record["openedr_containment_activity_result"] = "limit_reached"
         return record
     record["openedr_containment_activity_operation"] = operation
-    record["openedr_containment_activity_class"] = "network" if operation == "socket" else "file"
+    is_socket = probe in SOCKET_OPERATIONS
+    record["openedr_containment_activity_class"] = "network" if is_socket else "file"
     record["openedr_containment_activity_result"] = "failed" if outcome < 0 else "succeeded"
-    mode = "write" if probe in FILE_MUTATIONS else FILE_ACCESS.get(probe, {}).get(access)
-    if mode:
-        record["openedr_containment_activity_file_access"] = mode
+    if is_socket:
+        family = SOCKET_FAMILIES.get(category)
+        if family is not None:
+            record["openedr_containment_activity_socket_family"] = family
+    else:
+        mode = "write" if probe in FILE_MUTATIONS else FILE_ACCESS.get(probe, {}).get(category)
+        if mode:
+            record["openedr_containment_activity_file_access"] = mode
     if outcome < 0:
         record["openedr_containment_activity_errno"] = -outcome
     return record
@@ -136,6 +144,7 @@ class ActivityBudget:
             }.items() if key not in (
                 "openedr_containment_activity_class", "openedr_containment_activity_operation",
                 "openedr_containment_activity_errno", "openedr_containment_activity_file_access",
+                "openedr_containment_activity_socket_family",
             )}
         self.sessions[session] = first_seen, seen + 1, reported
         return record

@@ -36,7 +36,7 @@ rawtracepoint:sys_exit
   // Linux amd64 syscall numbers. Keep the whitelist aligned with sandbox_audit.py.
   $regs = (struct pt_regs *)arg0;
   $operation = (int32)$regs->orig_ax;
-  if ($operation != 2 && $operation != 41 && $operation != 76 && $operation != 77 &&
+  if ($operation != 2 && $operation != 41 && $operation != 53 && $operation != 76 && $operation != 77 &&
       $operation != 82 && $operation != 85 && $operation != 87 && $operation != 257 &&
       $operation != 263 && $operation != 264 && $operation != 316 && $operation != 437) {
     return;
@@ -61,21 +61,30 @@ rawtracepoint:sys_exit
   }
   // Limit traffic to the collector. Its single writer owns the exact event cap.
   if ($count < 256) {
-    // Report only an access category.
-    $access = 0;
-    if ($operation == 85) {
-      $access = 2;
+    // Emit only a small category: socket family or file access, depending on the syscall.
+    $category = 0;
+    if ($operation == 41 || $operation == 53) {
+      $family = (uint32)$regs->di;
+      if ($family == 1) { // AF_UNIX
+        $category = 1;
+      } else if ($family == 2) { // AF_INET
+        $category = 2;
+      } else if ($family == 10) { // AF_INET6
+        $category = 3;
+      }
+    } else if ($operation == 85) {
+      $category = 2;
     } else if ($have_flags) {
       $mode = $flags & 3; // O_ACCMODE
       if ($flags & 0x200000) { // O_PATH
-        $access = 3;
+        $category = 3;
       } else if ($mode == 1 || $mode == 2 || ($flags & 0x400240)) { // __O_TMPFILE, O_TRUNC, O_CREAT
-        $access = 2;
+        $category = 2;
       } else if ($mode == 0) {
-        $access = 1;
+        $category = 1;
       }
     }
-    printf("%u %u %llu %u %ld %u\n", $session, pid, nsecs(monotonic), $operation, (int64)arg1, $access);
+    printf("%u %u %llu %u %ld %u\n", $session, pid, nsecs(monotonic), $operation, (int64)arg1, $category);
   } else if ($count == 256) {
     printf("%u %u %llu limit 0\n", $session, pid, nsecs(monotonic));
   }

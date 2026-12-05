@@ -97,10 +97,12 @@ fi
 
 cat > "$work/probe.c" <<'C'
 #define _GNU_SOURCE
+#include <errno.h>
 #include <fcntl.h>
 #include <limits.h>
 #include <linux/openat2.h>
 #include <stdio.h>
+#include <sys/socket.h>
 #include <sys/syscall.h>
 #include <sys/wait.h>
 #include <unistd.h>
@@ -161,15 +163,40 @@ static int scratch(void)
            syscall(SYS_unlinkat, AT_FDCWD, "/tmp/mutation-delete", 0) == 0;
 }
 
+static int denied_socket(int family)
+{
+    int fd = socket(family, SOCK_STREAM, 0);
+    if (fd < 0)
+        return errno == EPERM;
+    close(fd);
+    return 0;
+}
+
+static int socket_checks(void)
+{
+    int pair[2];
+    if (!denied_socket(AF_INET) || !denied_socket(AF_INET6))
+        return 0;
+    if (socketpair(AF_INET6, SOCK_STREAM, 0, pair) != -1 || errno != EPERM)
+        return 0;
+    if (socketpair(AF_UNIX, SOCK_STREAM, 0, pair) != 0)
+        return 0;
+    char received;
+    int ok = write(pair[0], "p", 1) == 1 && read(pair[1], &received, 1) == 1 && received == 'p';
+    close(pair[0]);
+    close(pair[1]);
+    return ok;
+}
+
 int main(int argc, char **argv)
 {
-    if (argc != 3 || !denied(argv[1]) || !denied(argv[2]) || !scratch())
+    if (argc != 3 || !denied(argv[1]) || !denied(argv[2]) || !scratch() || !socket_checks())
         return 1;
     pid_t child = fork();
     if (child < 0)
         return 2;
     if (child == 0)
-        _exit(!(denied(argv[1]) && denied(argv[2]) && scratch()));
+        _exit(!(denied(argv[1]) && denied(argv[2]) && scratch() && socket_checks()));
     int status;
     return !(waitpid(child, &status, 0) == child && WIFEXITED(status) && !WEXITSTATUS(status));
 }
@@ -225,7 +252,8 @@ for route, path, options in (("launch", ordinary, []), ("intake", protected, ["-
                     and item.get("openedr_boot_id") == launch["openedr_boot_id"]]
         mutations = [item for item in activity if item.get("openedr_containment_activity_operation") in operations]
         openat2 = [item for item in activity if item.get("openedr_containment_activity_operation") == "openat2"]
-        if (len(mutations) >= 38 and len(openat2) >= 10) or time.monotonic() >= deadline:
+        sockets = [item for item in activity if item.get("openedr_containment_activity_operation") in {"socket", "socketpair"}]
+        if (len(mutations) >= 38 and len(openat2) >= 10 and len(sockets) >= 8) or time.monotonic() >= deadline:
             break
         time.sleep(0.1)
     counts = Counter((item["openedr_pid"], item["openedr_containment_activity_operation"],
@@ -263,10 +291,32 @@ for route, path, options in (("launch", ordinary, []), ("intake", protected, ["-
             raise SystemExit(f"{route} successful mutation includes errno")
         if any(token in json.dumps(item) for token in (local, share, "mutation-scratch", "mutation-delete")):
             raise SystemExit(f"{route} mutation event exposed fixture paths")
+    family_field = "openedr_containment_activity_socket_family"
+    socket_outcomes = (
+        ("socket", "ipv4", "failed", 1), ("socket", "ipv6", "failed", 1),
+        ("socketpair", "ipv6", "failed", 1), ("socketpair", "unix", "succeeded", None),
+    )
+    expected_sockets = Counter((pid, *outcome) for pid in pids for outcome in socket_outcomes)
+
+    def socket_counts(events):
+        return Counter(
+            (item["openedr_pid"], item["openedr_containment_activity_operation"], item.get(family_field),
+             item["openedr_containment_activity_result"], item.get("openedr_containment_activity_errno"))
+            for item in events if item.get("openedr_containment_activity_class") == "network"
+        )
+
+    if socket_counts(sockets) != expected_sockets or any(access_field in item for item in sockets):
+        raise SystemExit(f"{route} unexpected socket evidence for Audit session {session}: {socket_counts(sockets)}")
     if len(activity) > 128 or any(item.get("openedr_containment_activity_result") == "limit_reached" for item in activity):
         raise SystemExit(f"{route} exceeded the expected audit budget")
-    print(f"{route}: {len(mutations)} mutations and {len(openat2)} openat2 results "
-          f"from the app and child, Audit session {session}")
+    local_output = subprocess.check_output(["/usr/bin/all-os-openedr-containment-evidence", launch_id], timeout=15)
+    evidence = json.loads(local_output)
+    if evidence["status"] != "observed" or evidence["truncated"] or socket_counts(evidence["activity"]) != expected_sockets:
+        raise SystemExit(f"{route} local lookup did not preserve the redacted socket evidence")
+    if any(path.encode() in local_output for path in (local, share)):
+        raise SystemExit(f"{route} local lookup exposed a protected path")
+    print(f"{route}: {len(mutations)} mutations, {len(openat2)} openat2 results and "
+          f"{len(sockets)} local socket results from the app and child, Audit session {session}")
 PY
 for path in "$local_file" "$share_file"; do
     printf 'baseline\n' | runuser -u "$account" -- cmp - "$path"
