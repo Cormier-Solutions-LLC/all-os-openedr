@@ -4,6 +4,7 @@ import argparse
 import array
 import codecs
 import ctypes
+import errno
 import fcntl
 import grp
 import hashlib
@@ -214,20 +215,54 @@ def read_export(path):
         return data
 
 
+def supports_named_export(directory):
+    mount_id = fd_field(directory, "mnt_id").encode("ascii")
+    with open("/proc/self/mountinfo", "rb") as mounts:
+        for line in mounts:
+            if line.partition(b" ")[0] == mount_id:
+                _, _, details = line.partition(b" - ")
+                fields = details.split()
+                return len(fields) == 3 and fields[0] == b"nfs4" and b"vers=4.2" in fields[2].split(b",")
+    return False
+
+
 def save_export(connection, path, size):
     directory = os.open(path.parent, os.O_PATH | os.O_DIRECTORY | os.O_CLOEXEC)
+    staging = None
     try:
-        flags = os.O_TMPFILE | os.O_WRONLY | os.O_CLOEXEC
-        with os.fdopen(os.open(".", flags, 0o600, dir_fd=directory), "wb") as output:
+        flags = os.O_WRONLY | os.O_CLOEXEC
+        try:
+            fd = os.open(".", flags | os.O_TMPFILE, 0o600, dir_fd=directory)
+        except OSError as error:
+            if error.errno != errno.EOPNOTSUPP:
+                raise
+            # SMB can report synthetic owner and mode values. Limit named staging
+            # to the qualified NFS client, where the server supplies those attributes.
+            if not supports_named_export(directory):
+                raise
+            parent = os.fstat(directory)
+            if parent.st_uid != os.geteuid() or parent.st_mode & 0o077:
+                raise PermissionError("This export filesystem requires a private directory owned by the requesting user")
+            name = f".openedr-export-{uuid.uuid4().hex}"
+            fd = os.open(name, flags | os.O_CREAT | os.O_EXCL | os.O_NOFOLLOW, 0o600, dir_fd=directory)
+            staging = name
+        with os.fdopen(fd, "wb") as output:
+            metadata = os.fstat(fd)
+            if metadata.st_uid != os.geteuid() or metadata.st_mode & 0o077:
+                raise PermissionError("The export filesystem did not create a private file")
             connection.settimeout(3)
             connection.sendall(b"E")
             for chunk in receive_chunks(connection, size, time.monotonic() + 3):
                 output.write(chunk)
             output.flush()
-            os.fsync(output.fileno())
-            os.link(f"/proc/self/fd/{output.fileno()}", path.name, dst_dir_fd=directory, follow_symlinks=True)
+            os.fsync(fd)
+            os.link(f"/proc/self/fd/{fd}", path.name, dst_dir_fd=directory, follow_symlinks=True)
     finally:
-        os.close(directory)
+        try:
+            if staging is not None:
+                os.unlink(staging, dir_fd=directory)
+        finally:
+            os.close(directory)
 
 
 @contextmanager
@@ -2041,7 +2076,7 @@ def client_main(args=None, *, input_enabled=True, expected_document=None, report
                 try:
                     save_export(connection, options.export, reply["export_size"])
                 except (OSError, ValueError):
-                    print("Could not save the export as a new local file", file=sys.stderr)
+                    print("Could not save the export as a new file", file=sys.stderr)
                     return LAUNCH_FAILED
     except KeyboardInterrupt:
         return 130

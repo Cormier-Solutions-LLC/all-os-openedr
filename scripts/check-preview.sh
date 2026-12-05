@@ -2205,56 +2205,93 @@ for payload in (b"", b"example\0document\xff"):
                     raise AssertionError("Accepted oversized or truncated document upload")
             except ValueError:
                 pass
-with TemporaryDirectory() as directory:
-    destination = Path(directory) / "edited document"
-    payload = b"edited\0bytes\xff"
-    peer, worker = socket.socketpair()
-    with peer, worker:
-        peer.sendall(payload)
-        save_export(worker, destination, len(payload))
-        assert peer.recv(1) == b"E"
-        assert destination.read_bytes() == payload
-        assert destination.stat().st_mode & 0o777 == 0o600
-        assert read_export(destination) == payload
-        staged = destination.with_name("staged output")
-        replacement = destination.with_name("temporary output")
-        staged.touch()
-        replacement.write_bytes(payload)
-        replacement.replace(staged)
-        assert read_export(staged) == payload
-        fifo = destination.with_name("output fifo")
-        os.mkfifo(fifo)
-        linked = destination.with_name("output hard link")
-        os.link(staged, linked)
-        alias = destination.with_name("linked document")
-        alias.symlink_to(destination)
-        for unsafe in (fifo, alias, linked, Path(directory)):
-            try:
-                read_export(unsafe)
-            except (OSError, ValueError):
-                pass
-            else:
-                raise AssertionError(f"Accepted non-regular or linked export: {unsafe}")
-        for existing in (destination, alias):
-            peer.sendall(b"changed")
-            try:
-                save_export(worker, existing, 7)
-            except FileExistsError:
-                pass
-            else:
-                raise AssertionError("Export overwrote an existing path")
-            assert peer.recv(1) == b"E"
-            assert destination.read_bytes() == payload and alias.is_symlink()
-        absent = destination.with_name("missing document")
-        peer.sendall(b"partial")
-        peer.shutdown(socket.SHUT_WR)
-        try:
-            save_export(worker, absent, 8)
-        except ValueError:
-            pass
-        else:
-            raise AssertionError("Export accepted truncated data")
-        assert not absent.exists()
+real_export_open = os.open
+
+def reject_anonymous_export(path, flags, *args, **kwargs):
+    if flags & os.O_TMPFILE == os.O_TMPFILE:
+        raise OSError(errno.EOPNOTSUPP, "anonymous temporary files unavailable")
+    return real_export_open(path, flags, *args, **kwargs)
+
+for anonymous_unavailable in (False, True):
+    open_hook = patch("all_os_openedr.launch_broker.os.open", side_effect=reject_anonymous_export)
+    mount_hook = patch("all_os_openedr.launch_broker.supports_named_export", return_value=True)
+    with ExitStack() as export_patches:
+        if anonymous_unavailable:
+            export_patches.enter_context(open_hook)
+            export_patches.enter_context(mount_hook)
+        with TemporaryDirectory() as directory:
+            destination = Path(directory) / "edited document"
+            payload = b"edited\0bytes\xff"
+            peer, worker = socket.socketpair()
+            with peer, worker:
+                peer.sendall(payload)
+                save_export(worker, destination, len(payload))
+                assert peer.recv(1) == b"E"
+                assert destination.read_bytes() == payload
+                assert destination.stat().st_mode & 0o777 == 0o600
+                assert read_export(destination) == payload
+                staged = destination.with_name("staged output")
+                replacement = destination.with_name("temporary output")
+                staged.touch()
+                replacement.write_bytes(payload)
+                replacement.replace(staged)
+                assert read_export(staged) == payload
+                fifo = destination.with_name("output fifo")
+                os.mkfifo(fifo)
+                linked = destination.with_name("output hard link")
+                os.link(staged, linked)
+                alias = destination.with_name("linked document")
+                alias.symlink_to(destination)
+                for unsafe in (fifo, alias, linked, Path(directory)):
+                    try:
+                        read_export(unsafe)
+                    except (OSError, ValueError):
+                        pass
+                    else:
+                        raise AssertionError(f"Accepted non-regular or linked export: {unsafe}")
+                for existing in (destination, alias):
+                    peer.sendall(b"changed")
+                    try:
+                        save_export(worker, existing, 7)
+                    except FileExistsError:
+                        pass
+                    else:
+                        raise AssertionError("Export overwrote an existing path")
+                    assert peer.recv(1) == b"E"
+                    assert destination.read_bytes() == payload and alias.is_symlink()
+                absent = destination.with_name("missing document")
+                peer.sendall(b"partial")
+                peer.shutdown(socket.SHUT_WR)
+                try:
+                    save_export(worker, absent, 8)
+                except ValueError:
+                    pass
+                else:
+                    raise AssertionError("Export accepted truncated data")
+                assert not absent.exists()
+            assert not list(Path(directory).glob(".openedr-export-*"))
+            if anonymous_unavailable:
+                Path(directory).chmod(0o755)
+                connection = Mock()
+                try:
+                    save_export(connection, absent, 8)
+                except PermissionError:
+                    pass
+                else:
+                    raise AssertionError("Export accepted a nonprivate outbox on a filesystem without anonymous files")
+                connection.sendall.assert_not_called()
+                assert not absent.exists()
+                assert not list(Path(directory).glob(".openedr-export-*"))
+                Path(directory).chmod(0o700)
+                with patch("all_os_openedr.launch_broker.supports_named_export", return_value=False):
+                    try:
+                        save_export(connection, absent, 8)
+                    except OSError as error:
+                        assert error.errno == errno.EOPNOTSUPP
+                    else:
+                        raise AssertionError("Used named staging on an unqualified filesystem")
+                connection.sendall.assert_not_called()
+                assert not list(Path(directory).glob(".openedr-export-*"))
     reply = {"decision": "isolated", "reason": "catalog_unknown", "event_id": "a" * 32, "exit_code": 0}
     validate_reply({**reply, "export_size": len(payload)}, True)
     for invalid in (reply, {**reply, "export_size": True}, {**reply, "export_size": DOCUMENT_LIMIT + 1}):
