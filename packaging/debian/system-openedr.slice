@@ -1,0 +1,9 @@
+[Unit]
+Description=All OS OpenEDR containment resource limits
+
+[Slice]
+CPUWeight=50
+MemoryHigh=20%
+MemoryMax=25%
+MemorySwapMax=0
+TasksMax=192
