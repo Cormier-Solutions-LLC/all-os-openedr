@@ -161,10 +161,21 @@ class ClientDisconnected(Exception):
     """The local client ended an interactive launch session."""
 
 
+class AuditUnavailable(Exception):
+    """The containment audit destination rejected a record."""
+
+
 def run_backend(command, descriptors, status_fd, timeout, on_created, *, streams=None, cancelled=None):
+    audit_failed = threading.Event()
+
     def observe(identity):
-        with suppress(OSError):
+        try:
             on_created(identity)
+        except AuditUnavailable:
+            audit_failed.set()
+        except OSError:
+            # A client notification can fail independently of the audit record.
+            pass
 
     observer = None
     stdin, stdout, *diagnostics = streams if streams is not None else (subprocess.DEVNULL, subprocess.DEVNULL)
@@ -202,10 +213,10 @@ def run_backend(command, descriptors, status_fd, timeout, on_created, *, streams
                     worker = threading.Thread(target=observe, args=(identity,))
                     worker.start()
                     observer = worker
-                if cancelled is None:
-                    return process.wait(timeout=max(0, deadline - time.monotonic()))
                 while process.poll() is None:
-                    if cancelled():
+                    if audit_failed.is_set():
+                        raise AuditUnavailable
+                    if cancelled is not None and cancelled():
                         raise ClientDisconnected
                     remaining = deadline - time.monotonic()
                     if remaining <= 0:
@@ -213,9 +224,9 @@ def run_backend(command, descriptors, status_fd, timeout, on_created, *, streams
                     time.sleep(min(0.05, remaining))
                 # A local stop arriving after exit cannot change the completed result.
                 with suppress(OperatorStopped):
-                    if cancelled():
+                    if cancelled is not None and cancelled():
                         raise ClientDisconnected
-                return process.returncode
+                returncode = process.returncode
             finally:
                 if process.poll() is None:
                     process.kill()
@@ -223,6 +234,9 @@ def run_backend(command, descriptors, status_fd, timeout, on_created, *, streams
         # The subprocess is gone before waiting for the audit sink. Preserve record order.
         if observer is not None:
             observer.join()
+    if audit_failed.is_set():
+        raise AuditUnavailable
+    return returncode
 
 
 def script_runtime(snapshot):
@@ -536,6 +550,8 @@ def sandbox(snapshot, arguments, timeout, script, on_created, *, streams=None, d
             return LAUNCH_FAILED, "client_disconnected", None
         except subprocess.TimeoutExpired:
             return LAUNCH_FAILED, "sandbox_timeout", None
+        except AuditUnavailable:
+            return LAUNCH_FAILED, "audit_unavailable", None
         except OSError:
             return LAUNCH_FAILED, "sandbox_backend_unavailable", None
         pid = namespace_status(status, code)
@@ -660,11 +676,14 @@ def contain_snapshot(snapshot, options, event, report, *, delegated, streams=Non
 
     def on_created(identity):
         creation.update(identity)
-        write_record({
-            **event, **identity,
-            "openedr_event": "executable.sandbox_created",
-            "openedr_event_id": uuid.uuid4().hex,
-        })
+        try:
+            write_record({
+                **event, **identity,
+                "openedr_event": "executable.sandbox_created",
+                "openedr_event_id": uuid.uuid4().hex,
+            })
+        except OSError as error:
+            raise AuditUnavailable from error
         announce_ready = getattr(options, "announce_ready", None)
         if announce_ready is not None:
             announce_ready()

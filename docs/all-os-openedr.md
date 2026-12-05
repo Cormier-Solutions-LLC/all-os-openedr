@@ -1117,6 +1117,8 @@ For configured download intake, a separate root-only request checks the actual i
 
 Each broker writes an audit record before accepting an authorized launch. If its local audit destination rejects the write, the broker returns `audit_unavailable` before starting the application. Health checks write a separate probe record through the same service and report local degradation if the write fails. Check the storage and the systemd standard-error destination for the affected broker. Decisions and health checks work while Wazuh is offline. On a disposable endpoint, add `--audit-recovery` to the [protected-file qualification fixture](../scripts/qualify-debian-contained-export.sh) to verify refusal and recovery.
 
+If the audit destination fails during sandbox startup, the broker stops the containment session and returns `audit_unavailable`. If the process has already exited, the broker still withholds its export. On a disposable endpoint with the health timer stopped, add `--audit-startup-recovery` to verify that both services handle this failure after the initial audit record was written. The fixture restores the normal audit destination and rechecks protected files before it exits.
+
 Both broker probes validate the configured verdict catalog using the same path ownership, file permissions, and endpoint target checks as a launch. A failed catalog check reports `catalog_invalid` and skips the sandbox canary.
 
 Forwarding status reflects the fresh local Wazuh agent connection. Confirm end-to-end delivery by checking for the event ID on the manager.
