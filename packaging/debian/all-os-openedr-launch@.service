@@ -4,6 +4,8 @@ PartOf=all-os-openedr-launch.socket
 CollectMode=inactive-or-failed
 
 [Service]
+Slice=system-openedr.slice
+OOMPolicy=kill
 User=openedr-broker
 ExecStart=/usr/lib/all-os-openedr/all-os-openedr-launch-broker
 StandardInput=socket

@@ -3537,6 +3537,12 @@ with (patch.object(ima.os.path, "lexists", return_value=True),
     with ima.approval_verdicts(policy.CATALOG, Path(scope["filesystem"]), UUID(scope["uuid"])) as verdicts:
         assert verdicts == old["verdicts"]
 PY
+units="$work/package/usr/lib/systemd/system"
+cmp packaging/debian/system-openedr.slice "$units/system-openedr.slice"
+for broker in launch intake; do
+    grep -qx 'Slice=system-openedr.slice' "$units/all-os-openedr-$broker@.service"
+    grep -qx 'OOMPolicy=kill' "$units/all-os-openedr-$broker@.service"
+done
 test -x "$work/package/usr/bin/all-os-openedr-health"
 test -x "$work/package/usr/bin/all-os-openedr-containment-evidence"
 python3 - <<'PY'
