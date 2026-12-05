@@ -7,6 +7,7 @@ import re
 import stat
 from contextlib import suppress
 from pathlib import Path
+from time import monotonic
 
 from .file_provenance import (
     FILE_DESCRIPTOR, OPEN_EXEC, OVERFLOW, PIDFD, FanotifyFilesystem, actor_snapshot, visible_text,
@@ -15,6 +16,7 @@ from .file_provenance import (
 
 MAX_EXECUTABLE_SIZE = 32 * 1024 * 1024
 MAX_CATALOG_SIZE = 1024 * 1024
+CATALOG_RETRY_SECONDS = 1
 BLOCK_SIZE = 128 * 1024
 SHA256 = re.compile(r"[0-9a-f]{64}")
 POLICY_TARGET = re.compile(r"[0-9a-f]{32}")
@@ -180,6 +182,7 @@ class ExecutableOpen(FanotifyFilesystem):
         super().__init__(filesystem, output)
         self.catalog = executable_catalog
         self.catalog_version = None
+        self.catalog_retry_at = 0
         self.catalog_id, self.verdicts = None, {}
 
     def refresh_catalog(self):
@@ -193,9 +196,11 @@ class ExecutableOpen(FanotifyFilesystem):
             self.catalog_version, self.catalog_id, self.verdicts = None, None, {}
             return
         version = (target, metadata.st_dev, metadata.st_ino, *file_version(metadata))
-        if version != self.catalog_version:
-            self.catalog_id, self.verdicts = read_catalog(self.catalog, target=target, allow_unscoped_policy=not shared)
-            self.catalog_version = version
+        if version == self.catalog_version and (self.catalog_id is not None or monotonic() < self.catalog_retry_at):
+            return
+        self.catalog_id, self.verdicts = read_catalog(self.catalog, target=target, allow_unscoped_policy=not shared)
+        self.catalog_version = version
+        self.catalog_retry_at = monotonic() + CATALOG_RETRY_SECONDS if self.catalog_id is None else 0
 
     def materialize(self, mask, pid, records):
         if mask & OVERFLOW:

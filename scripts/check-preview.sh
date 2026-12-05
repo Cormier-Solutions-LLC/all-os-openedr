@@ -672,6 +672,7 @@ with TemporaryDirectory() as temporary:
     catalog_path.write_bytes(b'{"schema":1,"verdicts":{}}')
     sensor = ExecutableOpen.__new__(ExecutableOpen)
     sensor.catalog, sensor.catalog_version, sensor.catalog_id, sensor.verdicts = catalog_path, None, None, {}
+    sensor.catalog_retry_at = 0
 
     def read_sample_catalog(path, *, target=None, allow_unscoped_policy=True):
         data = path.read_bytes()
@@ -710,6 +711,20 @@ with TemporaryDirectory() as temporary:
             sensor.refresh_catalog()
             assert sensor.catalog_id is None and sensor.verdicts == {}
     catalog_path.write_bytes(policy_payload)
+    with patch("all_os_openedr.executable.monotonic", return_value=100) as clock, \
+            patch("all_os_openedr.executable.read_catalog", return_value=(None, {})) as read:
+        sensor.refresh_catalog()
+        assert sensor.catalog_id is None and sensor.verdicts == {}
+        clock.return_value = 100.5
+        sensor.refresh_catalog()
+        assert read.call_count == 1
+        clock.return_value = 101
+        read.side_effect = read_sample_catalog
+        sensor.refresh_catalog()
+        assert sensor.catalog_id == hashlib.sha256(policy_payload).hexdigest()
+        assert sensor.verdicts == policy_catalog["verdicts"]
+        sensor.refresh_catalog()
+        assert read.call_count == 2
     event = {}
     report = Mock()
     with patch("all_os_openedr.containment.trusted_file"), \
