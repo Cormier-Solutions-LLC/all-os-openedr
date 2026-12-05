@@ -2,6 +2,7 @@
 
 import argparse
 import grp
+from ipaddress import ip_network
 import re
 from pathlib import Path
 
@@ -48,7 +49,18 @@ def account_name(value):
     return value
 
 
-def render_share(name, path, readers, writers, denied_users=()):
+def client_rule(value):
+    if not re.fullmatch(r"[0-9A-Fa-f:.]+(?:/[0-9]+)?", value):
+        raise ValueError("Use a literal client IP address or CIDR network")
+    network = ip_network(value, strict=True)
+    if network.prefixlen == network.max_prefixlen:
+        return str(network.network_address)
+    if network.version == 6:
+        raise ValueError("List IPv6 client addresses individually")
+    return f"{network.network_address}/{network.netmask}"
+
+
+def render_share(name, path, readers, writers, denied_users=(), *, allowed_clients=()):
     if readers.gr_gid == writers.gr_gid:
         raise ValueError("Configure distinct reader and writer groups")
     settings = [
@@ -60,6 +72,9 @@ def render_share(name, path, readers, writers, denied_users=()):
     ]
     if denied_users:
         settings.append(f"    invalid users = {' '.join(dict.fromkeys(denied_users))}")
+    clients = dict.fromkeys(client_rule(value) for value in allowed_clients)
+    if clients:
+        settings.extend((f"    hosts allow = {' '.join(clients)}", "    hosts deny = ALL"))
     settings.extend((
         f"    write list = @{writers.gr_name}",
         "    admin users =",
@@ -86,10 +101,12 @@ def main():
     parser.add_argument("--writers-group", required=True, type=local_group)
     parser.add_argument("--deny-user", action="append", default=[], type=account_name,
                         help="deny a local account on this share, including members of the writer group")
+    parser.add_argument("--allow-client", action="append", default=[], metavar="IP_OR_CIDR",
+                        help="permit this source address or IPv4 network to access the share")
     options = parser.parse_args()
     try:
         print(render_share(options.share, options.directory, options.readers_group, options.writers_group,
-                           options.deny_user))
+                           options.deny_user, allowed_clients=options.allow_client))
     except ValueError as error:
         parser.error(str(error))
     return 0
