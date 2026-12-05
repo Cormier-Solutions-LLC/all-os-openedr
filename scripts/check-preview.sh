@@ -1479,6 +1479,12 @@ assert network["openedr_containment_activity_class"] == "network"
 assert network["openedr_containment_activity_result"] == "failed"
 assert network["openedr_containment_activity_errno"] == 1
 assert network["openedr_containment_audit_session"] == 17
+family_field = "openedr_containment_activity_socket_family"
+assert family_field not in network
+for probe, family, code in ((b"41", "ipv4", b"2"), (b"41", "ipv6", b"3"), (b"53", "unix", b"1")):
+    observed = parse_sandbox_activity(b"17 302 1065000 %s 0 %s\n" % (probe, code), "endpoint", boot, 999)
+    assert observed[family_field] == family and observed["openedr_containment_activity_class"] == "network"
+assert family_field not in parse_sandbox_activity(b"17 302 1065000 53 -1 0\n", "endpoint", boot, 999)
 opened = parse_sandbox_activity(b"17 302 1067000 257 3\n", "endpoint", boot, 999)
 assert opened["openedr_containment_activity_class"] == "file"
 assert opened["openedr_containment_activity_result"] == "succeeded"
@@ -1561,11 +1567,12 @@ clock = [2000000]
 budget_started = clock[0]
 budget = ActivityBudget(lambda: clock[0])
 recorded = [result for idx in range(320)
-            if (result := budget.admit({**write_attempt, "openedr_pid": 302 + idx % 4})) is not None]
+            if (result := budget.admit({**observed, "openedr_pid": 302 + idx % 4})) is not None]
 assert len(recorded) == 129
 assert recorded[-1]["openedr_containment_activity_result"] == "limit_reached"
 assert "openedr_containment_activity_operation" not in recorded[-1]
 assert access_field not in recorded[-1]
+assert family_field not in recorded[-1]
 assert budget.admit(cap) is None
 reordered = ActivityBudget(lambda: clock[0])
 assert reordered.admit(cap) == cap
@@ -1602,11 +1609,12 @@ assert capacity.admit({**network, "openedr_containment_audit_session": sandbox_a
                        "openedr_kernel_monotonic_ns": clock[0]}) is None
 with patch.object(index, "execute", side_effect=[
     [hit({**anchor, "openedr_uid": "999", "openedr_containment_audit_session": "17"})],
-    [hit({**network, "openedr_executable_path": "/omit-from-activity"}), hit(write_attempt), hit(cap)],
+    [hit({**observed, "openedr_executable_path": "/omit-from-activity"}), hit(write_attempt), hit(cap)],
 ]) as query:
     activity = index.containment_activity(launch_id)
     assert activity["status"] == "observed" and activity["truncated"] and len(activity["events"]) == 2
     assert "openedr_executable_path" not in activity["events"][0]
+    assert activity["events"][0][family_field] == "unix"
     assert activity["events"][1][access_field] == "write"
     filters = query.call_args.args[0]["query"]["bool"]["filter"]
     assert {"term": {"agent.id": "001"}} in filters
@@ -3100,6 +3108,7 @@ for key, field_type in (
     ("openedr_containment_activity_result", "keyword"),
     ("openedr_containment_activity_errno", "integer"),
     ("openedr_containment_activity_file_access", "keyword"),
+    ("openedr_containment_activity_socket_family", "keyword"),
     ("openedr_requester_uid", "long"),
 ):
     assert fields[key]["type"] == field_type

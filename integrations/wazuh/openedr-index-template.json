@@ -1,7 +1,7 @@
 {
   "index_patterns": ["openedr-alerts-v1-*"],
   "priority": 200,
-  "version": 28,
+  "version": 29,
   "template": {
     "mappings": {
       "dynamic": false,
@@ -162,6 +162,7 @@
             "openedr_containment_activity_result": {"type": "keyword"},
             "openedr_containment_activity_errno": {"type": "integer"},
             "openedr_containment_activity_file_access": {"type": "keyword"},
+            "openedr_containment_activity_socket_family": {"type": "keyword"},
             "openedr_ima_uid": {"type": "long"},
             "openedr_ima_auid": {"type": "long"},
             "openedr_ima_audit_serial": {"type": "keyword"},
