@@ -35,22 +35,28 @@ verify_observation() {
         sleep 1
     done
     python3 -B - "$log" "$1" <<'PY'
+import ctypes
 import json
+import os
 from pathlib import Path
-import subprocess
+import signal
 import sys
 import time
 
 log = Path(sys.argv[1])
 label = sys.argv[2]
 offset = log.stat().st_size if log.exists() else 0
-probe = subprocess.Popen([
-    sys.executable, "-B", "-c",
-    "import ctypes,time; assert ctypes.CDLL(None).prctl(15,b'oedr-ubuntu',0,0,0)==0; time.sleep(20)",
-])
+# Set comm before forking so the collector cannot sample the child under Python's name.
+if ctypes.CDLL(None).prctl(15, b"oedr-ubuntu", 0, 0, 0) != 0:
+    raise SystemExit("could not set the probe process name")
+probe_pid = os.fork()
+if probe_pid == 0:
+    time.sleep(45)
+    os._exit(0)
+
 try:
-    deadline = time.monotonic() + 16
-    while time.monotonic() < deadline and probe.poll() is None:
+    deadline = time.monotonic() + 30
+    while time.monotonic() < deadline:
         if log.exists():
             with log.open("rb") as stream:
                 stream.seek(offset)
@@ -60,7 +66,7 @@ try:
                     event = json.loads(line)
                 except json.JSONDecodeError:
                     continue
-                if (event.get("openedr_pid") == probe.pid and event.get("openedr_process") == "oedr-ubuntu"
+                if (event.get("openedr_pid") == probe_pid and event.get("openedr_process") == "oedr-ubuntu"
                         and event.get("openedr_event") == "process.observed"
                         and event.get("openedr_source") == "all-os-openedr"):
                     print(f"{label}: {event['openedr_event_id']}")
@@ -68,9 +74,11 @@ try:
         time.sleep(.25)
     raise SystemExit(f"{label}: no matching observation")
 finally:
-    if probe.poll() is None:
-        probe.terminate()
-    probe.wait()
+    try:
+        os.kill(probe_pid, signal.SIGTERM)
+    except ProcessLookupError:
+        pass
+    os.waitpid(probe_pid, 0)
 PY
     test "$(stat -c '%a' "$log")" = 640
 }
