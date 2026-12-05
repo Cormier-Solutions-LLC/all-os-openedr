@@ -116,6 +116,7 @@ def write_filter(target, *, local_sockets=False):
     for name in (
         "io_uring_setup", "ptrace", "process_vm_readv", "process_vm_writev",
         "pidfd_open", "pidfd_getfd", "process_madvise", "process_mrelease", "bpf", "perf_event_open",
+        "add_key", "request_key", "keyctl",
     ):
         policy.add_rule(denied, name)
     policy.export_bpf(target)

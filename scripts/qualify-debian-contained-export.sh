@@ -111,14 +111,33 @@ if [ "$share_outbox" -eq 1 ]; then
     outbox="$remote_outbox"
 fi
 cat > "$work/probe.c" <<'C'
+#define _GNU_SOURCE
+#include <errno.h>
 #include <fcntl.h>
 #include <stdio.h>
 #include <string.h>
 #include <sys/stat.h>
+#include <sys/syscall.h>
+#include <sys/wait.h>
 #include <unistd.h>
+
+static int check_keyring_denials(int contained)
+{
+    const long calls[] = {SYS_add_key, SYS_request_key, SYS_keyctl};
+    for (size_t i = 0; i < sizeof(calls) / sizeof(calls[0]); i++) {
+        /* Invalid arguments make this probe side-effect-free outside containment. */
+        long first = calls[i] == SYS_keyctl ? -1L : 0L;
+        if (syscall(calls[i], first, 0L, 0L, 0L, 0L) != -1 || errno == ENOSYS ||
+            (errno == EPERM) != contained)
+            return 9;
+    }
+    return 0;
+}
 
 int main(int argc, char **argv)
 {
+    if (argc == 2 && strcmp(argv[1], "keyring-control") == 0)
+        return check_keyring_denials(0);
     if (argc != 6 || strcmp(argv[4], "/run/openedr/document") ||
         strcmp(argv[5], "/run/openedr/export"))
         return 2;
@@ -142,6 +161,15 @@ int main(int argc, char **argv)
         return 5;
     close(input);
 
+    if (check_keyring_denials(1))
+        return 9;
+    pid_t child = fork();
+    if (child == 0)
+        _exit(check_keyring_denials(1));
+    int child_status;
+    if (child < 0 || waitpid(child, &child_status, 0) != child || child_status != 0)
+        return 10;
+
     if (strcmp(argv[1], "fifo") == 0)
         return !(unlink(argv[5]) == 0 && mkfifo(argv[5], 0600) == 0);
     int atomic = strcmp(argv[1], "rename") == 0;
@@ -159,6 +187,10 @@ int main(int argc, char **argv)
 C
 cc -O2 -Wall -Wextra -Werror -static -o "$work/probe" "$work/probe.c"
 chmod 0755 "$work/probe"
+runuser -u openedr-broker -- "$work/probe" keyring-control || {
+    echo "Cannot distinguish the sandbox filter from native keyring syscall behavior on this endpoint." >&2
+    exit 2
+}
 runuser -u "$account" -- sh -c 'cat > "$1"; chmod 0700 "$1"' sh "$protected" < "$work/probe"
 local_file="$local_fixture/canary"
 remote="$share_fixture/canary"
@@ -210,7 +242,7 @@ for route in launch intake; do
     runuser -u "$account" -- test -L "$alias"
     printf 'existing output\n' | runuser -u "$account" -- cmp - "$existing"
     test -z "$(runuser -u "$account" -- find "$outbox" -maxdepth 1 -name '.openedr-export-*' -print)"
-    printf '%s: in-place and atomic exports passed. FIFO and occupied destination were refused.\n' "$route"
+    printf '%s: keyring calls were blocked in the app and child. In-place and atomic exports passed. FIFO and occupied destination were refused.\n' "$route"
 done
 require_offline
 runuser -u "$account" -- sha256sum -c - < "$work/protected.sha256"
