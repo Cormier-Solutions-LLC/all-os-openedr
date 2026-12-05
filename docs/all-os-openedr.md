@@ -1337,6 +1337,17 @@ Apply the following request bodies with a cluster operator identity. Map the rol
 
 The optional policy attaches to new dedicated indices and deletes them by index age. Choose the retention interval with the cluster owner before applying it. The index template maps the preview fields explicitly and leaves extra fields out of the mappings.
 
+Before provisioning persistent accounts, a cluster operator can qualify the role definitions on the intended indexer with a synthetic alert. The first bulk write must create the generated index and inherit the shipped mappings. If the OpenEDR template is absent, the check stages it for the generated index alone. The check verifies that duplicate writes produce one searchable document, the reader cannot write, the writer cannot search, and both accounts are denied outside their scope. It removes its temporary accounts, roles, template, and indices when it exits.
+
+```sh
+python3 scripts/qualify-opensearch-roles.py \
+  --url "$OPENEDR_OPENSEARCH_URL" --ca "$OPENEDR_OPENSEARCH_CA_FILE" \
+  --admin-cert "$OPENSEARCH_ADMIN_CERT" --admin-key "$OPENSEARCH_ADMIN_KEY" \
+  --integration-dir integrations/wazuh
+```
+
+Use the cluster's trusted CA and an operator-managed client certificate with permission to manage temporary indices and security roles. Run the check from the private cluster network. A successful check qualifies indexer access. The separate endpoint-to-index acceptance test below requires the staged Wazuh forwarder.
+
 Install the [Logstash pipeline](../integrations/wazuh/openedr-opensearch.conf) on a host with read-only access to the manager's `alerts.json`. Merge the entry from [openedr-pipelines.yml](../integrations/wazuh/openedr-pipelines.yml) into the host's pipeline settings. Persist Logstash's data directory and the separate `OPENEDR_SINCEDB_PATH` position file. Supply `OPENEDR_OPENSEARCH_URL`, the approved CA at `OPENEDR_OPENSEARCH_CA_FILE`, and `OPENEDR_OPENSEARCH_USERNAME` and `OPENEDR_OPENSEARCH_PASSWORD` from the Logstash keystore. Size the persistent queue and upstream alert retention for the length of outage the site needs to tolerate.
 
 Validate the configuration, generate a benign observation, and query the dedicated index as the reader for its `data.openedr_event_id`. The UTC observation date determines the index and the event ID determines the document key, so an identical alert replay updates the same document. An observation emitted again with a new UTC date can appear in another daily index. Check that the writer receives 403 outside the dedicated index pattern before enabling the route.
