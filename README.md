@@ -5,6 +5,7 @@ This repository preserves the source and history of [ComodoSecurity/openedr](htt
 | Component | Current scope |
 | --- | --- |
 | Debian 13 | Versioned package for kernel process tracking, file provenance, removable-storage monitoring and opt-in transfer tracing, configuration monitoring, executable evidence, [offline application containment](docs/all-os-openedr.md#enroll-a-debian-13-endpoint-for-offline-containment), IMA and AppArmor enforcement, Samba writer authorization, opt-in TCP, DNS, HTTP and FTP observations, and network isolation |
+| Ubuntu LTS | Core process collector with [systemd qualification on Ubuntu 24.04 and 26.04 amd64](docs/all-os-openedr.md#ubuntu-lts-core-collector) |
 | Enterprise Linux and Fedora | RPM source builds with container qualification on Rocky Linux 9 and 10 and Fedora 44 |
 | Arch Linux | Versioned pacman package and opt-in systemd service for x86_64 |
 | Alpine Linux | APK source build and opt-in OpenRC service qualified in Alpine 3.23 and 3.24 containers |

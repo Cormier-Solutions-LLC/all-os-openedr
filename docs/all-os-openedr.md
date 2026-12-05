@@ -10,6 +10,28 @@ The upstream Windows build references Netfilter SDK through `nfwfpdrv.lib` and M
 
 The upstream Windows snapshot at `30b36f203afbe5106c61812832bcd302d16c38fb` references 569 Git LFS objects, including prebuilt libraries, debug symbols, and build utilities. An upstream fetch of the Windows x64 release zlib library returned an LFS quota error. Recover build inputs from the upstream store when available or rebuild from the corresponding vendor source under its terms. A rebuilt input needs its own provenance and ABI verification. The Linux release-source archive carries the CASL and redistribution notice and excludes the upstream Windows build tree.
 
+## Ubuntu LTS core collector
+
+Install the versioned core `.deb` on Ubuntu 24.04 or 26.04 amd64, then explicitly enable the systemd collector.
+
+```sh
+version='<downloaded-version>'
+sudo apt install "./all-os-openedr_${version}_all.deb"
+sudo systemctl enable --now all-os-openedr.service
+sudo systemctl status all-os-openedr.service
+```
+
+The collector writes process observations to `/var/log/all-os-openedr/events.jsonl`. The Ubuntu qualification covers clean install, service restart during a package upgrade, logging across a reboot, and evidence retention after purge. [Ubuntu qualification matrix](https://github.com/Cormier-Solutions-LLC/all-os-openedr/issues/18)
+
+To repeat the lifecycle test on a fresh disposable Ubuntu VM, use two versioned core packages. After the prepare phase passes, reboot the VM before running the finish phase, which purges the package.
+
+```sh
+state=$(sudo mktemp -d /var/tmp/openedr-ubuntu-test.XXXXXXXX)
+sudo sh scripts/qualify-ubuntu-systemd.sh prepare "$state" "$OLD_DEB" "$NEW_DEB"
+# Reboot the disposable VM, then set state to the same directory.
+sudo sh scripts/qualify-ubuntu-systemd.sh finish "$state"
+```
+
 ## Debian 13
 
 Use the versioned `all-os-openedr_<version>_all.deb` asset from the [GitHub releases](https://github.com/Cormier-Solutions-LLC/all-os-openedr/releases). From the source checkout, build it with `sh packaging/debian/build.sh "$(cat VERSION)" ./dist` on Debian.
