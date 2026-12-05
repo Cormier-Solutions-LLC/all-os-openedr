@@ -60,7 +60,7 @@ def client_rule(value):
     return f"{network.network_address}/{network.netmask}"
 
 
-def render_share(name, path, readers, writers, denied_users=(), *, allowed_clients=()):
+def render_share(name, path, readers, writers, denied_users=(), *, allowed_clients=(), freeze_writes=False):
     if readers.gr_gid == writers.gr_gid:
         raise ValueError("Configure distinct reader and writer groups")
     settings = [
@@ -76,7 +76,7 @@ def render_share(name, path, readers, writers, denied_users=(), *, allowed_clien
     if clients:
         settings.extend((f"    hosts allow = {' '.join(clients)}", "    hosts deny = ALL"))
     settings.extend((
-        f"    write list = @{writers.gr_name}",
+        "    write list =" if freeze_writes else f"    write list = @{writers.gr_name}",
         "    admin users =",
         "    force user =",
         "    force group =",
@@ -103,10 +103,12 @@ def main():
                         help="deny a local account on this share, including members of the writer group")
     parser.add_argument("--allow-client", action="append", default=[], metavar="IP_OR_CIDR",
                         help="permit this source address or IPv4 network to access the share")
+    parser.add_argument("--freeze-writes", action="store_true",
+                        help="make this share read-only for both authorized groups")
     options = parser.parse_args()
     try:
         print(render_share(options.share, options.directory, options.readers_group, options.writers_group,
-                           options.deny_user, allowed_clients=options.allow_client))
+                           options.deny_user, allowed_clients=options.allow_client, freeze_writes=options.freeze_writes))
     except ValueError as error:
         parser.error(str(error))
     return 0
