@@ -2,8 +2,13 @@
 # Run on a disposable, enrolled Debian endpoint with document and export grants.
 set -eu
 
+share_outbox=0
+if [ "${1:-}" = --share-outbox ]; then
+    share_outbox=1
+    shift
+fi
 if [ "$#" -ne 3 ] || [ "$(id -u)" -ne 0 ]; then
-    echo "Usage: sudo sh $0 ENROLLED_USER LOCAL_DIRECTORY ENCRYPTED_SMB_DIRECTORY" >&2
+    echo "Usage: sudo sh $0 [--share-outbox] ENROLLED_USER LOCAL_DIRECTORY SHARE_DIRECTORY" >&2
     exit 2
 fi
 . /etc/os-release
@@ -20,12 +25,19 @@ test -d "$local_dir"
 test -d "$share_dir"
 test "$(findmnt -n -T "$local_dir" -o FSTYPE)" = ext4
 case "$(findmnt -n -T "$share_dir" -o FSTYPE)" in
-    cifs|smb3) ;;
-    *) echo "Use a disposable SMB mount." >&2; exit 2 ;;
-esac
-case ",$(findmnt -n -T "$share_dir" -o OPTIONS)," in
-    *,seal,*) ;;
-    *) echo "Use an SMB mount with encryption enabled (seal)." >&2; exit 2 ;;
+    cifs|smb3)
+        case ",$(findmnt -n -T "$share_dir" -o OPTIONS)," in
+            *,seal,*) ;;
+            *) echo "Use an SMB mount with encryption enabled (seal)." >&2; exit 2 ;;
+        esac
+        ;;
+    nfs4)
+        case ",$(findmnt -n -T "$share_dir" -o OPTIONS)," in
+            *,vers=4.2,*) ;;
+            *) echo "Use a disposable NFSv4.2 mount." >&2; exit 2 ;;
+        esac
+        ;;
+    *) echo "Use a disposable NFSv4.2 or encrypted SMB mount." >&2; exit 2 ;;
 esac
 
 require_offline() {
@@ -64,7 +76,16 @@ work=$(mktemp -d /srv/openedr-export-test.XXXXXXXX)
 protected=
 local_fixture=
 share_fixture=
+remote_outbox=
 cleanup() {
+    if [ -n "$remote_outbox" ]; then
+        for route in launch intake; do
+            for name in inplace rename fifo existing symlink; do
+                runuser -u "$account" -- rm -f -- "$remote_outbox/$route-$name"
+            done
+        done
+        runuser -u "$account" -- rmdir -- "$remote_outbox"
+    fi
     if [ -n "$protected" ]; then rm -f -- "$protected"; fi
     for fixture in "$local_fixture" "$share_fixture"; do
         if [ -n "$fixture" ]; then
@@ -80,6 +101,15 @@ install -d -m 0700 -o "$uid" "$work/user"
 protected=$(runuser -u "$account" -- mktemp "$intake/export.XXXXXXXX")
 local_fixture=$(runuser -u "$account" -- mktemp -d "$local_dir/openedr-export.XXXXXXXX")
 share_fixture=$(runuser -u "$account" -- mktemp -d "$share_dir/openedr-export.XXXXXXXX")
+outbox="$work/user"
+if [ "$share_outbox" -eq 1 ]; then
+    test "$(findmnt -n -T "$share_dir" -o FSTYPE)" = nfs4 || {
+        echo "Share outbox qualification requires NFSv4.2." >&2
+        exit 2
+    }
+    remote_outbox=$(runuser -u "$account" -- mktemp -d "$share_dir/openedr-outbox.XXXXXXXX")
+    outbox="$remote_outbox"
+fi
 cat > "$work/probe.c" <<'C'
 #include <fcntl.h>
 #include <stdio.h>
@@ -137,7 +167,7 @@ runuser -u "$account" -- sh -c 'printf "original document\n" > "$1"' sh "$origin
 for path in "$local_file" "$remote"; do
     runuser -u "$account" -- sh -c 'printf "protected baseline\n" > "$1"' sh "$path"
 done
-sha256sum "$local_file" "$remote" "$original" > "$work/protected.sha256"
+runuser -u "$account" -- sha256sum "$local_file" "$remote" "$original" > "$work/protected.sha256"
 invoke() {
     program=$1 mode=$2 out=$3
     shift 3
@@ -152,28 +182,36 @@ for route in launch intake; do
         program="$protected"
     fi
     for mode in inplace rename; do
-        out="$work/user/$route-$mode"
+        out="$outbox/$route-$mode"
         invoke "$program" "$mode" "$out" "$@" > "$work/control.log" 2>&1 || { cat "$work/control.log"; exit 1; }
         grep -F 'isolated catalog_unknown' "$work/control.log"
-        printf 'converted document\n' | cmp - "$out"
-        test "$(stat -c %a "$out")" = 600
+        printf 'converted document\n' | runuser -u "$account" -- cmp - "$out"
+        test "$(runuser -u "$account" -- stat -c %a "$out")" = 600
     done
-    out="$work/user/$route-fifo"
+    out="$outbox/$route-fifo"
     status=0
     invoke "$program" fifo "$out" "$@" > "$work/refused.log" 2>&1 || status=$?
     test "$status" -eq 125 || { cat "$work/refused.log"; exit 1; }
     grep -F 'export_unavailable' "$work/refused.log"
-    test ! -e "$out"
-    test ! -L "$out"
-    existing="$work/user/$route-existing"
+    runuser -u "$account" -- test ! -e "$out"
+    runuser -u "$account" -- test ! -L "$out"
+    existing="$outbox/$route-existing"
     runuser -u "$account" -- sh -c 'printf "existing output\n" > "$1"' sh "$existing"
     status=0
     invoke "$program" rename "$existing" "$@" > "$work/occupied.log" 2>&1 || status=$?
     test "$status" -eq 125 || { cat "$work/occupied.log"; exit 1; }
-    grep -F 'Could not save the export as a new local file' "$work/occupied.log"
-    printf 'existing output\n' | cmp - "$existing"
+    grep -F 'Could not save the export as a new file' "$work/occupied.log"
+    printf 'existing output\n' | runuser -u "$account" -- cmp - "$existing"
+    alias="$outbox/$route-symlink"
+    runuser -u "$account" -- ln -s -- "$existing" "$alias"
+    status=0
+    invoke "$program" rename "$alias" "$@" > "$work/symlink.log" 2>&1 || status=$?
+    test "$status" -eq 125 || { cat "$work/symlink.log"; exit 1; }
+    runuser -u "$account" -- test -L "$alias"
+    printf 'existing output\n' | runuser -u "$account" -- cmp - "$existing"
+    test -z "$(runuser -u "$account" -- find "$outbox" -maxdepth 1 -name '.openedr-export-*' -print)"
     printf '%s: in-place and atomic exports passed. FIFO and occupied destination were refused.\n' "$route"
 done
 require_offline
-sha256sum -c "$work/protected.sha256"
-echo 'Protected ext4 and encrypted SMB files and the selected source kept their original contents with Wazuh offline.'
+runuser -u "$account" -- sha256sum -c - < "$work/protected.sha256"
+echo 'Protected ext4 and mounted share files and the selected source kept their original contents with Wazuh offline.'
