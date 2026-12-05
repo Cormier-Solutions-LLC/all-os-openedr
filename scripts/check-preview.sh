@@ -429,6 +429,22 @@ with TemporaryDirectory() as temporary:
     assert "server smb encrypt = required" in share
     assert "full_audit:success = none" in share
     assert "invalid users" not in share
+    assert "hosts allow" not in share and "hosts deny" not in share
+    clients = render_share("archive", export, readers, writers, ("blocked",), allowed_clients=(
+        "192.0.2.7", "192.0.2.7/32", "198.51.100.0/25", "2001:db8::7/128",
+    )).splitlines()
+    assert "    hosts allow = 192.0.2.7 198.51.100.0/255.255.255.128 2001:db8::7" in clients
+    assert "    hosts deny = ALL" in clients
+    assert "    invalid users = blocked" in clients
+    assert "    write list = @archive-writers" in clients
+    for value in ("ALL", "workstation", "192.0.2.7/24", "192.0.2.7,ALL", "fe80::1%eth0", "2001:db8::/64",
+                  "192.0.2.7\n[global]"):
+        try:
+            render_share("archive", export, readers, writers, allowed_clients=(value,))
+        except ValueError:
+            pass
+        else:
+            raise AssertionError("Accepted an invalid Samba client address or network")
     denied = render_share("archive", export, readers, writers, ("blocked", "retired", "blocked"))
     assert "    invalid users = blocked retired" in denied.splitlines()
     assert "    write list = @archive-writers" in denied.splitlines()
