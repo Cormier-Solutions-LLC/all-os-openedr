@@ -36,7 +36,7 @@ from .console_terminal import (
 )
 from .containment import (
     EXPORT_NAME, IMMUTABLE_SEALS, LAUNCH_FAILED, MEMFD_NOEXEC, PYTHON_EXECUTABLE, emit, launch, launch_download, launch_event,
-    read_launch_catalog, sandbox, valid_runtime_libraries,
+    read_launch_catalog, sandbox, valid_runtime_libraries, write_record,
 )
 from .download_intake import (
     check_call, clear_ambient, file_identity, intake_mount_flags, intake_snapshot, open_beneath, open_terminal_selection,
@@ -116,7 +116,7 @@ exit 37
 HEALTH_RESULTS = frozenset({
     "ready", "policy_invalid", "catalog_invalid", "execution_volume_unavailable", "execution_volume_mismatch",
     "sandbox_backend_unavailable", "sandbox_filter_unavailable", "sandbox_timeout", "sandbox_failed",
-    "runtime_unavailable", "canary_failed",
+    "runtime_unavailable", "canary_failed", "audit_unavailable",
     "not_configured", "intake_unavailable", "intake_executable",
 })
 
@@ -1251,8 +1251,9 @@ def service(connection, *, intake_only=False):
         reply.update(decision=decision, reason=reason)
 
     def block(reason):
-        report(event, "blocked", reason)
-        send_message(connection, {**reply, "exit_code": LAUNCH_FAILED})
+        with suppress(OSError):
+            emit(event, "blocked", reason)
+        send_message(connection, {**reply, "decision": "blocked", "reason": reason, "exit_code": LAUNCH_FAILED})
 
     try:
         request = receive_message(connection, 3)
@@ -1267,7 +1268,12 @@ def service(connection, *, intake_only=False):
         if uid != 0:
             block("request_not_authorized")
         else:
-            send_message(connection, probe_broker(intake_only=True) if intake_only else probe_broker())
+            try:
+                write_record({**event, "openedr_event": "executable.broker_audit_probe"})
+            except OSError:
+                send_message(connection, {"broker": "audit_unavailable", "ima": "unknown"})
+            else:
+                send_message(connection, probe_broker(intake_only=True) if intake_only else probe_broker())
         return
     if not intake_only and request.keys() == {"graphical_intake"} and request["graphical_intake"] is True:
         directory = None
@@ -1466,6 +1472,13 @@ def service(connection, *, intake_only=False):
     if ((python_source and not options.allow_python) or (node_source and not options.allow_node)
             or (perl_source and not options.allow_perl)):
         block("interpreter_not_allowed")
+        return
+    try:
+        write_record({
+            **event, "openedr_event": "executable.launch_requested", "openedr_event_id": uuid.uuid4().hex,
+        })
+    except OSError:
+        block("audit_unavailable")
         return
     if node_console:
         options.console_streams = lambda: private_terminal(

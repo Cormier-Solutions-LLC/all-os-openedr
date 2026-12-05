@@ -5,16 +5,18 @@ set -eu
 share_outbox=0
 backend_recovery=0
 catalog_recovery=0
+audit_recovery=0
 while :; do
     case "${1:-}" in
         --share-outbox) share_outbox=1; shift ;;
         --backend-recovery) backend_recovery=1; shift ;;
         --catalog-recovery) catalog_recovery=1; shift ;;
+        --audit-recovery) audit_recovery=1; shift ;;
         *) break ;;
     esac
 done
 if [ "$#" -ne 3 ] || [ "$(id -u)" -ne 0 ]; then
-    echo "Usage: sudo sh $0 [--share-outbox] [--backend-recovery] [--catalog-recovery] ENROLLED_USER LOCAL_DIRECTORY SHARE_DIRECTORY" >&2
+    echo "Usage: sudo sh $0 [--share-outbox] [--backend-recovery] [--catalog-recovery] [--audit-recovery] ENROLLED_USER LOCAL_DIRECTORY SHARE_DIRECTORY" >&2
     exit 2
 fi
 . /etc/os-release
@@ -114,7 +116,7 @@ cleanup() {
     rm -rf -- "$work"
 }
 trap cleanup EXIT
-if [ "$backend_recovery$catalog_recovery" != 00 ]; then
+if [ "$backend_recovery$catalog_recovery$audit_recovery" != 000 ]; then
     trap 'exit 129' HUP
     trap 'exit 130' INT
     trap 'exit 143' TERM
@@ -249,7 +251,7 @@ PY
 }
 
 exercise_dependency_outage() {
-    dependency=$1
+    service_setting=$1
     health_reason=$2
     blocked_reason=$3
     test -z "$(systemctl list-units --state=active --no-legend 'all-os-openedr-launch@*.service' 'all-os-openedr-intake@*.service')"
@@ -262,7 +264,7 @@ exercise_dependency_outage() {
             intake) intake_override=$path ;;
         esac
         mkdir -p -- "$directory"
-        (set -C; printf '[Service]\nInaccessiblePaths=%s\n' "$dependency" > "$path")
+        (set -C; printf '[Service]\n%s\n' "$service_setting" > "$path")
     done
     systemctl daemon-reload
     expect_broker_health "$health_reason"
@@ -301,12 +303,16 @@ print(catalog)
 PY
 )
     sha256sum "$catalog" > "$work/catalog.sha256"
-    exercise_dependency_outage "$catalog" catalog_invalid catalog_unavailable
+    exercise_dependency_outage "InaccessiblePaths=$catalog" catalog_invalid catalog_unavailable
     sha256sum -c "$work/catalog.sha256"
 fi
 
+if [ "$audit_recovery" -eq 1 ]; then
+    exercise_dependency_outage 'StandardError=file:/dev/full' audit_unavailable audit_unavailable
+fi
+
 if [ "$backend_recovery" -eq 1 ]; then
-    exercise_dependency_outage /usr/bin/bwrap sandbox_backend_unavailable sandbox_backend_unavailable
+    exercise_dependency_outage InaccessiblePaths=/usr/bin/bwrap sandbox_backend_unavailable sandbox_backend_unavailable
     PYTHONPATH=/usr/lib/all-os-openedr python3 -B - "$work" <<'PY'
 import sys
 from pathlib import Path
