@@ -18,12 +18,22 @@ boot=/proc/sys/kernel/random/boot_id
 log=/var/log/all-os-openedr/events.jsonl
 
 verify_observation() {
-    systemctl is-active --quiet "$unit"
-    service_pid=$(systemctl show -p MainPID --value "$unit")
-    awk '/^Uid:/ { if ($2 == 0) exit 1; uid = 1 }
-         /^CapEff:/ { if ($2 !~ /^0+$/) exit 1; caps = 1 }
-         /^NoNewPrivs:/ { if ($2 != 1) exit 1; privs = 1 }
-         END { if (!(uid && caps && privs)) exit 1 }' "/proc/$service_pid/status"
+    attempts=0
+    until service_pid=$(systemctl show -p MainPID --value "$unit") &&
+        test "$service_pid" -gt 0 &&
+        awk '/^Uid:/ { if ($2 == 0) exit 1; uid = 1 }
+             /^CapEff:/ { if ($2 !~ /^0+$/) exit 1; caps = 1 }
+             /^NoNewPrivs:/ { if ($2 != 1) exit 1; privs = 1 }
+             END { if (!(uid && caps && privs)) exit 1 }' "/proc/$service_pid/status" 2>/dev/null &&
+        systemctl is-active --quiet "$unit"
+    do
+        attempts=$((attempts + 1))
+        if [ "$attempts" -ge 15 ]; then
+            echo "$1: collector did not reach the expected active, unprivileged state" >&2
+            return 1
+        fi
+        sleep 1
+    done
     python3 -B - "$log" "$1" <<'PY'
 import json
 from pathlib import Path
