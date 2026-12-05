@@ -4,15 +4,17 @@ set -eu
 
 share_outbox=0
 backend_recovery=0
+catalog_recovery=0
 while :; do
     case "${1:-}" in
         --share-outbox) share_outbox=1; shift ;;
         --backend-recovery) backend_recovery=1; shift ;;
+        --catalog-recovery) catalog_recovery=1; shift ;;
         *) break ;;
     esac
 done
 if [ "$#" -ne 3 ] || [ "$(id -u)" -ne 0 ]; then
-    echo "Usage: sudo sh $0 [--share-outbox] [--backend-recovery] ENROLLED_USER LOCAL_DIRECTORY SHARE_DIRECTORY" >&2
+    echo "Usage: sudo sh $0 [--share-outbox] [--backend-recovery] [--catalog-recovery] ENROLLED_USER LOCAL_DIRECTORY SHARE_DIRECTORY" >&2
     exit 2
 fi
 . /etc/os-release
@@ -83,7 +85,7 @@ share_fixture=
 remote_outbox=
 launch_override=
 intake_override=
-restore_backend() {
+restore_overrides() {
     if [ -n "$launch_override$intake_override" ]; then
         if [ -n "$launch_override" ]; then rm -f -- "$launch_override"; fi
         if [ -n "$intake_override" ]; then rm -f -- "$intake_override"; fi
@@ -93,7 +95,7 @@ restore_backend() {
     fi
 }
 cleanup() {
-    restore_backend
+    restore_overrides
     if [ -n "$remote_outbox" ]; then
         for route in launch intake; do
             for name in inplace rename fifo existing symlink; do
@@ -112,7 +114,7 @@ cleanup() {
     rm -rf -- "$work"
 }
 trap cleanup EXIT
-if [ "$backend_recovery" -eq 1 ]; then
+if [ "$backend_recovery$catalog_recovery" != 00 ]; then
     trap 'exit 129' HUP
     trap 'exit 130' INT
     trap 'exit 143' TERM
@@ -246,7 +248,10 @@ print(f"Both containment health probes report {expected}.")
 PY
 }
 
-if [ "$backend_recovery" -eq 1 ]; then
+exercise_dependency_outage() {
+    dependency=$1
+    health_reason=$2
+    blocked_reason=$3
     test -z "$(systemctl list-units --state=active --no-legend 'all-os-openedr-launch@*.service' 'all-os-openedr-intake@*.service')"
     expect_broker_health ready
     for route in launch intake; do
@@ -257,10 +262,10 @@ if [ "$backend_recovery" -eq 1 ]; then
             intake) intake_override=$path ;;
         esac
         mkdir -p -- "$directory"
-        (set -C; printf '[Service]\nInaccessiblePaths=/usr/bin/bwrap\n' > "$path")
+        (set -C; printf '[Service]\nInaccessiblePaths=%s\n' "$dependency" > "$path")
     done
     systemctl daemon-reload
-    expect_broker_health sandbox_backend_unavailable
+    expect_broker_health "$health_reason"
     for route in launch intake; do
         set --
         program="$work/probe"
@@ -268,18 +273,40 @@ if [ "$backend_recovery" -eq 1 ]; then
             set -- --intake-only
             program="$protected"
         fi
-        out="$work/user/$route-backend-unavailable"
+        out="$work/user/$route-$blocked_reason"
         status=0
-        invoke "$program" inplace "$out" "$@" > "$work/backend.log" 2>&1 || status=$?
-        test "$status" -eq 125 || { cat "$work/backend.log"; exit 1; }
-        grep -F 'blocked sandbox_backend_unavailable' "$work/backend.log"
+        invoke "$program" inplace "$out" "$@" > "$work/outage.log" 2>&1 || status=$?
+        test "$status" -eq 125 || { cat "$work/outage.log"; exit 1; }
+        grep -F "blocked $blocked_reason " "$work/outage.log"
         runuser -u "$account" -- test ! -e "$out"
         runuser -u "$account" -- test ! -L "$out"
     done
     runuser -u "$account" -- sha256sum -c - < "$work/protected.sha256"
-    restore_backend
+    restore_overrides
     expect_broker_health ready
     require_offline
+}
+
+if [ "$catalog_recovery" -eq 1 ]; then
+    catalog=$(PYTHONPATH=/usr/lib/all-os-openedr python3 -B - <<'PY'
+import re
+from pathlib import Path
+from all_os_openedr.launch_broker import read_policy
+
+_, _, configured, _, _ = read_policy()
+catalog = Path(configured).resolve(strict=True)
+if not catalog.is_file() or not re.fullmatch(r"/etc/[A-Za-z0-9_./-]+", str(catalog)):
+    raise SystemExit("Use a regular executable verdict catalog under /etc with a plain pathname.")
+print(catalog)
+PY
+)
+    sha256sum "$catalog" > "$work/catalog.sha256"
+    exercise_dependency_outage "$catalog" catalog_invalid catalog_unavailable
+    sha256sum -c "$work/catalog.sha256"
+fi
+
+if [ "$backend_recovery" -eq 1 ]; then
+    exercise_dependency_outage /usr/bin/bwrap sandbox_backend_unavailable sandbox_backend_unavailable
     PYTHONPATH=/usr/lib/all-os-openedr python3 -B - "$work" <<'PY'
 import sys
 from pathlib import Path
