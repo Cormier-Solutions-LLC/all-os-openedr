@@ -70,6 +70,7 @@ from all_os_openedr import containment_lookup, sandbox_audit
 from all_os_openedr.sandbox_audit import ActivityBudget, parse_event as parse_sandbox_activity
 from all_os_openedr.removal_guard import changed_since_boot, removal_blockers, workspace_profile_loaded
 from all_os_openedr.samba_policy import account_name, export_directory, render_share, share_name
+from all_os_openedr.nfs_policy import client_network, export_path, render_export
 from all_os_openedr.tcp_observations import TCPTrace
 
 with TemporaryDirectory() as work:
@@ -473,6 +474,30 @@ with TemporaryDirectory() as temporary:
         pass
     else:
         raise AssertionError("Accepted the same group for readers and writers")
+    nfs_path = export_path(str(archive))
+    nfs_clients = [client_network(value) for value in ("192.0.2.7/32", "2001:db8::/64", "192.0.2.7")]
+    writable = render_export(nfs_path, nfs_clients, security="krb5p")
+    assert writable == (
+        f"{nfs_path} 192.0.2.7(sec=krb5p,rw,sync,root_squash,mountpoint,no_subtree_check)"
+        " 2001:db8::/64(sec=krb5p,rw,sync,root_squash,mountpoint,no_subtree_check)"
+    )
+    assert render_export(nfs_path, nfs_clients, security="krb5p", freeze_writes=True) == writable.replace(",rw,", ",ro,")
+    for value in ("*", "0.0.0.0/0", "::/0", "192.0.2.7/24", "192.0.2.7(rw)", "fe80::1%eth0"):
+        try:
+            client_network(value)
+        except ArgumentTypeError:
+            pass
+        else:
+            raise AssertionError("Accepted a nonliteral or unrestricted NFS client")
+    alias = archive.parent / "nfs-alias"
+    alias.symlink_to(archive, target_is_directory=True)
+    for value in ("/", str(alias), f"{archive}/../{archive.name}", str(archive / "not-present")):
+        try:
+            export_path(value)
+        except ArgumentTypeError:
+            pass
+        else:
+            raise AssertionError("Accepted an unsafe NFS export path")
 
 def kernel_event(kind, cpu, sequence, stamp, payload):
     event = PROC.pack(kind, cpu, stamp) + payload
@@ -3479,6 +3504,7 @@ cmp packaging/debian/all-os-openedr-executable-sensor "$work/package/etc/apparmo
 grep -Fx 'AppArmorProfile=-all-os-openedr-executable-sensor' \
     "$work/package/usr/lib/systemd/system/all-os-openedr-executable.service"
 test -x "$work/package/usr/bin/all-os-openedr-samba-policy"
+test -x "$work/package/usr/bin/all-os-openedr-nfs-policy"
 test -x "$work/package/usr/bin/all-os-openedr-response"
 test -x "$work/package/usr/bin/all-os-openedr-executable-policy"
 sed "s|/usr/lib/all-os-openedr|$work/package/usr/lib/all-os-openedr|g" \

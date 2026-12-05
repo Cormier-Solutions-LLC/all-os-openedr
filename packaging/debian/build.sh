@@ -65,6 +65,7 @@ install -m 0755 "$root/packaging/debian/all-os-openedr-audit-rules" \
     "$root/packaging/debian/all-os-openedr-run" \
     "$root/packaging/debian/all-os-openedr-apparmor-policy" \
     "$root/packaging/debian/all-os-openedr-response" \
+    "$root/packaging/debian/all-os-openedr-nfs-policy" \
     "$root/packaging/debian/all-os-openedr-samba-policy" "$stage/usr/bin/"
 install -m 0750 "$root/integrations/wazuh/all-os-openedr-response" "$stage/usr/share/all-os-openedr/wazuh/"
 install -m 0644 "$root/packaging/debian/all-os-openedr-contain-download.desktop" \

@@ -1152,6 +1152,17 @@ Keep writable directories and files distinct from protected data at the storage 
 
 The same client-side AppArmor rules worked on a Debian 13 NFSv4.2 mount over TCP with `sec=sys`. The profile blocked appends to protected paths and allowed a write to a separate outbox on the export. Use the actual NFS mount path for the profile and service dependencies. Confirm the workload account can edit the chosen test files before applying the profile. [NFSv4.2 qualification evidence](https://github.com/Cormier-Solutions-LLC/all-os-openedr/issues/221#issuecomment-7305007277)
 
+### Freeze writes on a protected NFS export
+
+On a Debian 13 NFS server, mount the protected filesystem at its dedicated export path. The policy requires that path to remain a mountpoint. List every permitted client address or CIDR network. The generated entry uses synchronous writes, root squashing, and Kerberos privacy by default. Configure Kerberos before applying it, or specify `--security sys` for a trusted network that uses UID and GID authentication.
+
+```sh
+all-os-openedr-nfs-policy --directory /srv/protected-archive \
+    --allow-client 192.0.2.12 --allow-client 2001:db8::12 > protected-archive.exports
+```
+
+Install the reviewed entry under `/etc/exports.d/` with a `.exports` suffix. Keep other exports of the same backing filesystem consistent with the protection policy. To freeze writes, save the current fragment, generate the same entry with `--freeze-writes`, then replace the fragment. Apply it with `sudo exportfs -rav` after reviewing the server's configured entries. This command reconciles the entire export table with the saved configuration. Verify the named export with `exportfs -s` and check that the mounted client can read while its writes fail. To restore writes, restore the prior fragment and reconcile again. The policy operates on the NFS server while Wazuh is offline. [Debian NFS export options](https://manpages.debian.org/trixie/nfs-kernel-server/exports.5.en.html) · [Debian export table administration](https://manpages.debian.org/trixie/nfs-kernel-server/exportfs.8.en.html)
+
 ### Enforce writer authorization on a Samba server
 
 On a standalone Samba server running Debian 13, configure separate Unix reader and writer groups and give authenticated Samba accounts only the membership they need. Samba checks writer-group membership on the server, so onboarding the SMB client to OpenEDR is optional for this control. The backing filesystem must also grant writes to approved identities. Keep the protected data out of any other export that grants broader writes.
