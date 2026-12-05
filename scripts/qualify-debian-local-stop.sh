@@ -124,6 +124,7 @@ import select
 import subprocess
 import sys
 import time
+import uuid
 from contextlib import ExitStack
 from pathlib import Path
 
@@ -133,6 +134,7 @@ audit_log = Path("/var/log/all-os-openedr-response/actions.jsonl")
 boot_id = Path("/proc/sys/kernel/random/boot_id").read_text().strip()
 digest = hashlib.sha256(Path(ordinary).read_bytes()).hexdigest()
 response = ["/usr/bin/all-os-openedr-response", "local-stop", "--launch-id"]
+list_response = ["/usr/bin/all-os-openedr-response", "local-list"]
 routes = ((ordinary, []), (intake, ["--intake-only"]))
 
 
@@ -192,6 +194,8 @@ def start(stack, route):
 
 unknown = subprocess.run([*response, "a" * 32], capture_output=True, timeout=8)
 assert unknown.returncode and b"launch_not_running" in unknown.stderr, unknown
+denied = subprocess.run(["runuser", "-u", account, "--", *list_response], capture_output=True, timeout=8)
+assert denied.returncode and b"requires root" in denied.stderr, denied
 for target_index in (0, 1):
     audit_offset = audit_log.stat().st_size
     with ExitStack() as stack:
@@ -202,10 +206,19 @@ for target_index in (0, 1):
         assert not target_poll.poll(0) and not survivor_poll.poll(0)
         rotated = launch_log.with_name(f"{launch_log.name}.stop-fixture-{os.getpid()}")
         assert not rotated.exists()
+        stale = Path("/run/all-os-openedr-containment-control") / uuid.uuid4().hex
         launch_log.rename(rotated)
         try:
+            subprocess.run(["runuser", "-u", "openedr-broker", "--", "python3", "-c",
+                            "import os, socket, sys; os.umask(0o077); "
+                            "s = socket.socket(socket.AF_UNIX); s.bind(sys.argv[1]); s.close()", str(stale)],
+                           check=True, timeout=5)
+            assert stale.exists()
+            listed = subprocess.check_output(list_response, timeout=5).decode().splitlines()
+            assert launch in listed and other_launch in listed and stale.name not in listed, listed
             stopped = subprocess.run([*response, launch], capture_output=True, timeout=8)
         finally:
+            stale.unlink(missing_ok=True)
             rotated.rename(launch_log)
         assert stopped.returncode == 0 and stopped.stdout.decode().strip() == f"stopped {launch}", stopped
         _, error = target.communicate(timeout=5)
@@ -215,6 +228,8 @@ for target_index in (0, 1):
             time.sleep(0.05)
         assert len(target_poll.poll(0)) == 2, "The selected app or child is still running"
         assert not survivor_poll.poll(0), "The concurrent launch was stopped"
+        listed = subprocess.check_output(list_response, timeout=5).decode().splitlines()
+        assert launch not in listed and other_launch in listed, listed
         _, error = survivor.communicate(input=b"Y", timeout=8)
         assert survivor.returncode == 37 and f"isolated catalog_unknown {other_launch}".encode() in error, error
         repeat = subprocess.run([*response, launch], capture_output=True, timeout=8)
@@ -222,7 +237,7 @@ for target_index in (0, 1):
     receipts = [event["openedr_response_result"] for event in records(audit_log, audit_offset)
                 if event.get("openedr_containment_launch_id") == launch]
     assert receipts == ["authorized", "terminated", "rejected"], receipts
-    print(f"Route {target_index + 1}: stopped the selected app and child after log rotation. "
+    print(f"Route {target_index + 1}: listed both launches and stopped the selected app and child after log rotation. "
           "The other route returned status 37.")
 PY
 

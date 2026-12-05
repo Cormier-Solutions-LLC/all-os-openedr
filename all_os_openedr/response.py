@@ -464,6 +464,34 @@ def apply_process_response(request, targets):
         os.close(pidfd)
 
 
+def live_containment_launches():
+    broker_uid = pwd.getpwnam("openedr-broker").pw_uid
+    try:
+        directory = CONTROL_DIRECTORY.lstat()
+    except FileNotFoundError:
+        return []
+    require(broker_uid != 0 and directory.st_uid == broker_uid
+            and stat.S_ISDIR(directory.st_mode) and not directory.st_mode & 0o077,
+            "unsafe_containment_control_directory")
+    launches = []
+    for path in CONTROL_DIRECTORY.iterdir():
+        if not matches(ENDPOINT, path.name):
+            continue
+        try:
+            info = path.lstat()
+            if info.st_uid != broker_uid or not stat.S_ISSOCK(info.st_mode) or info.st_mode & 0o077:
+                continue
+            # Authenticate the current listener without sending a control command.
+            with socket.socket(socket.AF_UNIX, socket.SOCK_STREAM) as channel:
+                channel.setblocking(False)
+                channel.connect(str(path))
+                if peer_uid(channel) == broker_uid:
+                    launches.append(path.name)
+        except (FileNotFoundError, ConnectionRefusedError, BlockingIOError):
+            continue
+    return sorted(launches)
+
+
 def apply_containment_stop(request, *, allowed=False):
     launch_id = request["launch_id"]
     signed = request["action"] == "stop-launch"
@@ -600,6 +628,7 @@ def main():
     local_restore.add_argument("--lease", required=True, help="quarantine ID printed by the signer")
     local_stop = options.add_parser("local-stop")
     local_stop.add_argument("--launch-id", required=True, help="live brokered containment launch ID")
+    options.add_parser("local-list", help="list live brokered containment launch IDs")
     signer = options.add_parser("sign")
     signer.add_argument("action", choices=RESPONSE_ACTIONS)
     signer.add_argument("--endpoint", required=True)
@@ -627,6 +656,13 @@ def main():
         return 0
     if os.geteuid() != 0:
         parser.error("this operation requires root")
+    if parsed.operation == "local-list":
+        try:
+            for launch_id in live_containment_launches():
+                print(launch_id)
+        except (KeyError, OSError, ValueError) as error:
+            parser.error(f"cannot list containment launches: {error}")
+        return 0
     if parsed.operation == "local-release":
         if parsed.lease is not None and not matches(ENDPOINT, parsed.lease):
             parser.error("invalid network isolation lease ID")

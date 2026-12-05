@@ -1228,9 +1228,10 @@ Use the current OpenSearch template for new indices or add the process response 
 
 ### Stop a contained launch from the Debian console
 
-As a local administrator, use the launch ID from a sandbox creation record or local investigation. The console connects to the live ordinary launch or protected intake broker. This works with Wazuh offline and after the creation record has rotated out of the retained logs.
+As a local administrator, list live launch IDs from the endpoint console or use the ID from a sandbox creation record. The list reports brokers that answer on their control sockets at the time of the check. A launch can finish before you send the stop. Both commands work with Wazuh offline and after the creation record has rotated out of the retained logs.
 
 ```sh
+sudo all-os-openedr-response local-list
 sudo all-os-openedr-response local-stop --launch-id LAUNCH_ID
 ```
 
