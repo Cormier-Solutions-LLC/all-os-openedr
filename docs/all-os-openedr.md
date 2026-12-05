@@ -1115,6 +1115,8 @@ The native health check tests execution and executable mappings under each enrol
 
 For configured download intake, a separate root-only request checks the actual intake service. The service verifies the enrolled `noexec` directories and runs its own sandbox canary. A stopped socket, unavailable directory, executable mount, or failed sandbox degrades the sample even when the ordinary launch broker is ready. `not_configured` indicates that the policy declares no protected intake. Use `--check-intake USER` for the per-account kernel read tests.
 
+Each broker writes an audit record before accepting an authorized launch. If its local audit destination rejects the write, the broker returns `audit_unavailable` before starting the application. Health checks write a separate probe record through the same service and report local degradation if the write fails. Check the storage and the systemd standard-error destination for the affected broker. Decisions and health checks work while Wazuh is offline. On a disposable endpoint, add `--audit-recovery` to the [protected-file qualification fixture](../scripts/qualify-debian-contained-export.sh) to verify refusal and recovery.
+
 Both broker probes validate the configured verdict catalog using the same path ownership, file permissions, and endpoint target checks as a launch. A failed catalog check reports `catalog_invalid` and skips the sandbox canary.
 
 Forwarding status reflects the fresh local Wazuh agent connection. Confirm end-to-end delivery by checking for the event ID on the manager.

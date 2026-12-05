@@ -2819,6 +2819,33 @@ with patch("all_os_openedr.launch_broker.receive_message", return_value={"intake
     service(SimpleNamespace(getsockopt=lambda *_: PEER.pack(100, 0, 0)), intake_only=True)
     assert send.call_args.args[1] == health_report
     probe.assert_called_once_with(intake_only=True)
+for intake_only in (False, True):
+    health_key = "intake_health" if intake_only else "health"
+    root_peer = SimpleNamespace(getsockopt=lambda *_: PEER.pack(100, 0, 0))
+    user_peer = SimpleNamespace(getsockopt=lambda *_: PEER.pack(100, 1000, 1000))
+    enrollment = {"uids": [1000], "arguments": [], "intakes": {"1000": "intake-1000"}}
+    with patch("all_os_openedr.launch_broker.receive_message", side_effect=(
+                {health_key: True}, {"download": True, **({"intake_path": "sample"} if intake_only else {})},
+            )), patch("all_os_openedr.launch_broker.send_message") as send, \
+            patch("all_os_openedr.launch_broker.read_policy", return_value=(
+                "/srv/execution", "uuid", "/etc/catalog.json", {}, enrollment,
+            )), patch("all_os_openedr.launch_broker.os.getuid", return_value=900), \
+            patch("all_os_openedr.launch_broker.write_record", side_effect=OSError("Audit sink full")) as audit, \
+            patch("all_os_openedr.launch_broker.emit", side_effect=OSError("Audit sink full")), \
+            patch("all_os_openedr.launch_broker.probe_broker") as probe, \
+            patch("all_os_openedr.launch_broker.launch_download") as launch_attempt:
+        service(root_peer, intake_only=intake_only)
+        assert send.call_args.args[1] == {"broker": "audit_unavailable", "ima": "unknown"}
+        assert audit.call_args.args[0]["openedr_event"] == "executable.broker_audit_probe"
+        probe.assert_not_called()
+        send.reset_mock()
+        service(user_peer, intake_only=intake_only)
+        send.assert_called_once()
+        assert send.call_args.args[1]["decision"] == "blocked"
+        assert send.call_args.args[1]["reason"] == "audit_unavailable"
+        assert send.call_args.args[1]["exit_code"] == 125
+        assert audit.call_args.args[0]["openedr_event"] == "executable.launch_requested"
+        launch_attempt.assert_not_called()
 with patch("all_os_openedr.launch_broker.read_policy", return_value=(
             "/srv/execution", "uuid", None, {}, {"intakes": {"1000": "intake-1000", "1001": "intake-1001"}})), \
         patch("all_os_openedr.launch_broker.select_filesystem", return_value=(Path("/srv/execution"), 2, "uuid")), \
