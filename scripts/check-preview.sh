@@ -3606,12 +3606,18 @@ from unittest.mock import call, patch
 
 from all_os_openedr import enroll_intake as enrollment
 
-with tempfile.TemporaryDirectory() as protected:
+with tempfile.TemporaryDirectory() as fixture:
+    protected = str(Path(fixture) / "pux-attach_disconnected")
+    Path(protected).mkdir()
     profile = enrollment.render_user_manager_profile(1000, ["/usr/bin/tee"], [protected]).splitlines()
     assert '  "/usr/bin/tee" rix,' in profile
     assert f'  audit deny "{protected}/**" wkl,' in profile
     assert f'  audit deny "{protected}/**" a,' in profile
-    assert not any("pux" in line or "allow all" in line or "attach_disconnected" in line for line in profile)
+    assert not any(
+        token in line.rsplit('"', 1)[-1]
+        for line in profile
+        for token in ("pux", "allow all", "attach_disconnected")
+    )
     anchor = enrollment.render_user_manager_dropin(1000)
     assert "AppArmorProfile=all-os-openedr-user-manager-1000" in anchor
     assert '"all-os-openedr-user-manager-1000 (enforce)"' in anchor
@@ -3631,7 +3637,11 @@ with tempfile.TemporaryDirectory() as protected:
     _, jobs = atd.split("\nprofile all-os-openedr-atd-job-", maxsplit=1)
     assert jobs.count(f'audit deny "{protected}/**" wkl,') == 2
     assert jobs.count('"/usr/bin/tee" rix,') == 2
-    assert not any(rule in jobs for rule in ("PUx", "pux", "allow all", "capability", "network"))
+    assert not any(
+        token in line.rsplit('"', 1)[-1]
+        for line in jobs.splitlines()
+        for token in ("PUx", "pux", "allow all", "capability", "network")
+    )
     pam = enrollment.render_scheduler_pam(enrollment.ATD_PROFILE, ["alex", "sam"])
     assert "[all-os-openedr-atd//sam (enforce)] /proc/self/attr/apparmor/current" in pam
     assert "AppArmorProfile=-all-os-openedr-atd" in enrollment.render_scheduler_dropin(enrollment.ATD_PROFILE)

@@ -1928,7 +1928,7 @@ def client_main(args=None, *, input_enabled=True, expected_document=None, report
     document_source = parser.add_mutually_exclusive_group()
     document_source.add_argument("--document", type=Path, help="provide a read-only copy of a selected local file")
     document_source.add_argument("--intake-document", type=Path, help="open a protected intake document with an approved viewer")
-    parser.add_argument("--export", type=Path, help="save a successful export as a new local file")
+    parser.add_argument("--export", type=Path, help="save a successful export as a new file")
     options = parser.parse_args(args)
     if options.x11 and not options.graphical:
         parser.error("--x11 requires --graphical")
