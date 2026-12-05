@@ -35,7 +35,8 @@ from .console_terminal import (
     valid_dimensions,
 )
 from .containment import (
-    EXPORT_NAME, IMMUTABLE_SEALS, LAUNCH_FAILED, MEMFD_NOEXEC, PYTHON_EXECUTABLE, emit, launch, launch_download, launch_event,
+    AuditUnavailable, EXPORT_NAME, IMMUTABLE_SEALS, LAUNCH_FAILED, MEMFD_NOEXEC, PYTHON_EXECUTABLE, emit, launch,
+    launch_download, launch_event,
     read_launch_catalog, sandbox, valid_runtime_libraries, write_record,
 )
 from .download_intake import (
@@ -1247,7 +1248,10 @@ def service(connection, *, intake_only=False):
     reply = {"event_id": event["openedr_event_id"]}
 
     def report(record, decision, reason, **details):
-        emit(record, decision, reason, **details)
+        try:
+            emit(record, decision, reason, **details)
+        except OSError as error:
+            raise AuditUnavailable from error
         reply.update(decision=decision, reason=reason)
 
     def block(reason):
@@ -1621,6 +1625,9 @@ def service(connection, *, intake_only=False):
                 code = launch_download(snapshot, options, event, reporter=report, **launch_io)
             else:
                 code = launch(options, event, delegated=True, reporter=report, **launch_io)
+        except AuditUnavailable:
+            block("audit_unavailable")
+            return
         except (OSError, ValueError, RuntimeError):
             block("launch_failed")
             return

@@ -39,7 +39,7 @@ from all_os_openedr.agent import PLUGINS
 from all_os_openedr.console_terminal import TerminalOutput, valid_dimensions
 from all_os_openedr.application_protocols import FTPRequests, HTTPRequests, PATH_LIMIT
 from all_os_openedr.audit_rules import config_target, executable, login_uid, render_config_rules, render_rules
-from all_os_openedr.containment import IMMUTABLE_SEALS, LAUNCH_FAILED, has_volume_approval, launch, launch_download, namespace_status, run_backend, sandbox_identity, script_runtime
+from all_os_openedr.containment import AuditUnavailable, IMMUTABLE_SEALS, LAUNCH_FAILED, has_volume_approval, launch, launch_download, namespace_status, run_backend, sandbox_identity, script_runtime
 from all_os_openedr.containment import load_launch_catalog, main as standalone_launch
 from all_os_openedr.dns_observations import DNSTrace, dns_name
 from all_os_openedr.endpoint_health import (
@@ -1326,6 +1326,31 @@ with os.fdopen(os.memfd_create("openedr-verify-status", os.MFD_CLOEXEC), "rb") a
             pass
         else:
             raise AssertionError("The expired backend returned normal completion")
+
+failed_identity = {}
+
+
+def rejected_audit(created):
+    failed_identity.update(created)
+    raise AuditUnavailable
+
+
+with os.fdopen(os.memfd_create("openedr-verify-status", os.MFD_CLOEXEC), "rb") as status_file:
+    fd = status_file.fileno()
+    try:
+        run_backend([sys.executable, "-c", child, str(fd)], (fd,), fd, 8, rejected_audit)
+    except AuditUnavailable:
+        assert not Path(f"/proc/{failed_identity['openedr_containment_pid']}").exists()
+    else:
+        raise AssertionError("The backend continued after the sandbox creation audit write failed")
+with os.fdopen(os.memfd_create("openedr-verify-status", os.MFD_CLOEXEC), "rb") as status_file:
+    fd = status_file.fileno()
+    try:
+        run_backend([sys.executable, "-c", child.rsplit(";", 1)[0], str(fd)], (fd,), fd, 8, rejected_audit)
+    except AuditUnavailable:
+        pass
+    else:
+        raise AssertionError("The backend accepted an exit before the failed audit callback finished")
 launch_id = "a" * 32
 assert CONTAINMENT_ROUTE.fullmatch("/v1/containment/" + launch_id)
 assert CONTAINMENT_ROUTE.fullmatch("/v1/containment/" + launch_id + "?id=other") is None

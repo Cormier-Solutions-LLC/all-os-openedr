@@ -6,17 +6,19 @@ share_outbox=0
 backend_recovery=0
 catalog_recovery=0
 audit_recovery=0
+audit_startup_recovery=0
 while :; do
     case "${1:-}" in
         --share-outbox) share_outbox=1; shift ;;
         --backend-recovery) backend_recovery=1; shift ;;
         --catalog-recovery) catalog_recovery=1; shift ;;
         --audit-recovery) audit_recovery=1; shift ;;
+        --audit-startup-recovery) audit_startup_recovery=1; shift ;;
         *) break ;;
     esac
 done
 if [ "$#" -ne 3 ] || [ "$(id -u)" -ne 0 ]; then
-    echo "Usage: sudo sh $0 [--share-outbox] [--backend-recovery] [--catalog-recovery] [--audit-recovery] ENROLLED_USER LOCAL_DIRECTORY SHARE_DIRECTORY" >&2
+    echo "Usage: sudo sh $0 [--share-outbox] [--backend-recovery] [--catalog-recovery] [--audit-recovery] [--audit-startup-recovery] ENROLLED_USER LOCAL_DIRECTORY SHARE_DIRECTORY" >&2
     exit 2
 fi
 . /etc/os-release
@@ -116,7 +118,7 @@ cleanup() {
     rm -rf -- "$work"
 }
 trap cleanup EXIT
-if [ "$backend_recovery$catalog_recovery$audit_recovery" != 000 ]; then
+if [ "$backend_recovery$catalog_recovery$audit_recovery$audit_startup_recovery" != 0000 ]; then
     trap 'exit 129' HUP
     trap 'exit 130' INT
     trap 'exit 143' TERM
@@ -250,38 +252,54 @@ print(f"Both containment health probes report {expected}.")
 PY
 }
 
+require_idle_brokers() {
+    test -z "$(systemctl list-units --state=active --no-legend 'all-os-openedr-launch@*.service' 'all-os-openedr-intake@*.service')"
+}
+
+install_broker_override() {
+    route=$1
+    shift
+    directory="/run/systemd/system/all-os-openedr-$route@.service.d"
+    path="$directory/90-${work##*/}-backend.conf"
+    case "$route" in
+        launch) launch_override=$path ;;
+        intake) intake_override=$path ;;
+    esac
+    mkdir -p -- "$directory"
+    (set -C; printf '%s\n' '[Service]' "$@" > "$path")
+}
+
+expect_block() {
+    route=$1
+    blocked_reason=$2
+    set --
+    program="$work/probe"
+    if [ "$route" = intake ]; then
+        set -- --intake-only
+        program="$protected"
+    fi
+    out="$work/user/$route-$blocked_reason"
+    status=0
+    invoke "$program" inplace "$out" "$@" > "$work/outage.log" 2>&1 || status=$?
+    test "$status" -eq 125 || { cat "$work/outage.log"; exit 1; }
+    grep -F "blocked $blocked_reason " "$work/outage.log"
+    runuser -u "$account" -- test ! -e "$out"
+    runuser -u "$account" -- test ! -L "$out"
+}
+
 exercise_dependency_outage() {
     service_setting=$1
     health_reason=$2
     blocked_reason=$3
-    test -z "$(systemctl list-units --state=active --no-legend 'all-os-openedr-launch@*.service' 'all-os-openedr-intake@*.service')"
+    require_idle_brokers
     expect_broker_health ready
     for route in launch intake; do
-        directory="/run/systemd/system/all-os-openedr-$route@.service.d"
-        path="$directory/90-${work##*/}-backend.conf"
-        case "$route" in
-            launch) launch_override=$path ;;
-            intake) intake_override=$path ;;
-        esac
-        mkdir -p -- "$directory"
-        (set -C; printf '[Service]\n%s\n' "$service_setting" > "$path")
+        install_broker_override "$route" "$service_setting"
     done
     systemctl daemon-reload
     expect_broker_health "$health_reason"
     for route in launch intake; do
-        set --
-        program="$work/probe"
-        if [ "$route" = intake ]; then
-            set -- --intake-only
-            program="$protected"
-        fi
-        out="$work/user/$route-$blocked_reason"
-        status=0
-        invoke "$program" inplace "$out" "$@" > "$work/outage.log" 2>&1 || status=$?
-        test "$status" -eq 125 || { cat "$work/outage.log"; exit 1; }
-        grep -F "blocked $blocked_reason " "$work/outage.log"
-        runuser -u "$account" -- test ! -e "$out"
-        runuser -u "$account" -- test ! -L "$out"
+        expect_block "$route" "$blocked_reason"
     done
     runuser -u "$account" -- sha256sum -c - < "$work/protected.sha256"
     restore_overrides
@@ -309,6 +327,35 @@ fi
 
 if [ "$audit_recovery" -eq 1 ]; then
     exercise_dependency_outage 'StandardError=file:/dev/full' audit_unavailable audit_unavailable
+fi
+
+if [ "$audit_startup_recovery" -eq 1 ]; then
+    require_idle_brokers
+    expect_broker_health ready
+    for route in launch intake; do
+        install_broker_override "$route" "StandardError=append:$work/$route.audit" 'LimitFSIZE=1024'
+    done
+    systemctl daemon-reload
+    for route in launch intake; do
+        expect_block "$route" audit_unavailable
+        python3 - "$work/$route.audit" <<'PY'
+import json
+import sys
+from pathlib import Path
+
+data = Path(sys.argv[1]).read_bytes()
+assert len(data) == 1024, len(data)
+admission, separator, partial_creation = data.partition(b"\n")
+assert separator and json.loads(admission)["openedr_event"] == "executable.launch_requested"
+assert b'"openedr_event":"executable.sandbox_created"' in partial_creation
+assert b"\n" not in partial_creation
+print("Launch admission recorded. The sandbox creation audit record reached the file limit.")
+PY
+    done
+    runuser -u "$account" -- sha256sum -c - < "$work/protected.sha256"
+    restore_overrides
+    expect_broker_health ready
+    require_offline
 fi
 
 if [ "$backend_recovery" -eq 1 ]; then
