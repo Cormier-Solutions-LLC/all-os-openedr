@@ -2912,7 +2912,23 @@ with TemporaryDirectory() as temporary:
             patch("all_os_openedr.endpoint_health.time.time", return_value=state_file.stat().st_mtime + 31):
         assert forwarder_health() == "state_stale"
         os.utime(state_file, (state_file.stat().st_mtime + 20,) * 2)
-        assert forwarder_health() == "connected"
+        systemd_runtime = Path(temporary) / "systemd"
+        with patch("all_os_openedr.endpoint_health.SYSTEMD_RUNTIME", systemd_runtime):
+            assert forwarder_health() == "connected"
+            systemd_runtime.mkdir()
+            with patch("all_os_openedr.endpoint_health.subprocess.run") as unit:
+                for state, expected in {
+                    "active": "connected",
+                    "inactive": "service_inactive",
+                    "failed": "service_inactive",
+                    "activating": "service_unavailable",
+                }.items():
+                    unit.return_value.stdout = f"LoadState=loaded\nActiveState={state}\n"
+                    assert forwarder_health() == expected
+                unit.return_value.stdout = "LoadState=not-found\nActiveState=inactive\n"
+                assert forwarder_health() == "service_unavailable"
+                unit.side_effect = subprocess.TimeoutExpired("systemctl", 3)
+                assert forwarder_health() == "service_unavailable"
         state_file.chmod(0o666)
         assert forwarder_health() == "state_invalid"
 with patch("all_os_openedr.endpoint_health.broker_health", return_value=("ready", "enforcing")), \

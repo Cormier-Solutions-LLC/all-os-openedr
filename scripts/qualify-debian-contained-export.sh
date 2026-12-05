@@ -3,12 +3,16 @@
 set -eu
 
 share_outbox=0
-if [ "${1:-}" = --share-outbox ]; then
-    share_outbox=1
-    shift
-fi
+backend_recovery=0
+while :; do
+    case "${1:-}" in
+        --share-outbox) share_outbox=1; shift ;;
+        --backend-recovery) backend_recovery=1; shift ;;
+        *) break ;;
+    esac
+done
 if [ "$#" -ne 3 ] || [ "$(id -u)" -ne 0 ]; then
-    echo "Usage: sudo sh $0 [--share-outbox] ENROLLED_USER LOCAL_DIRECTORY SHARE_DIRECTORY" >&2
+    echo "Usage: sudo sh $0 [--share-outbox] [--backend-recovery] ENROLLED_USER LOCAL_DIRECTORY SHARE_DIRECTORY" >&2
     exit 2
 fi
 . /etc/os-release
@@ -77,7 +81,19 @@ protected=
 local_fixture=
 share_fixture=
 remote_outbox=
+launch_override=
+intake_override=
+restore_backend() {
+    if [ -n "$launch_override$intake_override" ]; then
+        if [ -n "$launch_override" ]; then rm -f -- "$launch_override"; fi
+        if [ -n "$intake_override" ]; then rm -f -- "$intake_override"; fi
+        systemctl daemon-reload
+        launch_override=
+        intake_override=
+    fi
+}
 cleanup() {
+    restore_backend
     if [ -n "$remote_outbox" ]; then
         for route in launch intake; do
             for name in inplace rename fifo existing symlink; do
@@ -96,6 +112,11 @@ cleanup() {
     rm -rf -- "$work"
 }
 trap cleanup EXIT
+if [ "$backend_recovery" -eq 1 ]; then
+    trap 'exit 129' HUP
+    trap 'exit 130' INT
+    trap 'exit 143' TERM
+fi
 chmod 0755 "$work"
 install -d -m 0700 -o "$uid" "$work/user"
 protected=$(runuser -u "$account" -- mktemp "$intake/export.XXXXXXXX")
@@ -206,6 +227,73 @@ invoke() {
     runuser -u "$account" -- /usr/bin/all-os-openedr-run "$@" --download "$program" --argument="$mode" \
         --argument="$local_file" --argument="$remote" --document "$original" --export "$out"
 }
+expect_broker_health() {
+    expected=$1
+    health_status=0
+    /usr/bin/all-os-openedr-health > "$work/health.json" || health_status=$?
+    test "$health_status" -le 1
+    python3 - "$work/health.json" "$expected" <<'PY'
+import json
+import sys
+from pathlib import Path
+
+report = json.loads(Path(sys.argv[1]).read_bytes())
+expected = sys.argv[2]
+assert report["openedr_health_broker"] == report["openedr_health_intake"] == expected, report
+if expected != "ready":
+    assert report["openedr_health_local"] == "degraded", report
+print(f"Both containment health probes report {expected}.")
+PY
+}
+
+if [ "$backend_recovery" -eq 1 ]; then
+    test -z "$(systemctl list-units --state=active --no-legend 'all-os-openedr-launch@*.service' 'all-os-openedr-intake@*.service')"
+    expect_broker_health ready
+    for route in launch intake; do
+        directory="/run/systemd/system/all-os-openedr-$route@.service.d"
+        path="$directory/90-${work##*/}-backend.conf"
+        case "$route" in
+            launch) launch_override=$path ;;
+            intake) intake_override=$path ;;
+        esac
+        mkdir -p -- "$directory"
+        (set -C; printf '[Service]\nInaccessiblePaths=/usr/bin/bwrap\n' > "$path")
+    done
+    systemctl daemon-reload
+    expect_broker_health sandbox_backend_unavailable
+    for route in launch intake; do
+        set --
+        program="$work/probe"
+        if [ "$route" = intake ]; then
+            set -- --intake-only
+            program="$protected"
+        fi
+        out="$work/user/$route-backend-unavailable"
+        status=0
+        invoke "$program" inplace "$out" "$@" > "$work/backend.log" 2>&1 || status=$?
+        test "$status" -eq 125 || { cat "$work/backend.log"; exit 1; }
+        grep -F 'blocked sandbox_backend_unavailable' "$work/backend.log"
+        runuser -u "$account" -- test ! -e "$out"
+        runuser -u "$account" -- test ! -L "$out"
+    done
+    runuser -u "$account" -- sha256sum -c - < "$work/protected.sha256"
+    restore_backend
+    expect_broker_health ready
+    require_offline
+    PYTHONPATH=/usr/lib/all-os-openedr python3 -B - "$work" <<'PY'
+import sys
+from pathlib import Path
+from all_os_openedr import endpoint_health
+
+state = Path(sys.argv[1]) / "disposable-wazuh-agentd.state"
+state.write_text("status='connected'\n", encoding="ascii")
+endpoint_health.WAZUH_STATE = state
+status = endpoint_health.forwarder_health()
+assert status in {"service_inactive", "service_unavailable"}, status
+print(f"Fresh connected state rejected while Wazuh was offline ({status}).")
+PY
+fi
+
 for route in launch intake; do
     set --
     program="$work/probe"
