@@ -34,7 +34,7 @@ jobs:
          startsWith(github.event.pull_request.head.ref, 'release/'))) ||
        ((github.event_name == 'schedule' || inputs.channel == 'nightly') && github.ref == 'refs/heads/main') ||
        (github.event_name == 'workflow_dispatch' && inputs.channel == 'stable' && startsWith(github.ref, 'refs/heads/release/')))
-    runs-on: cormier-runners
+    runs-on: ubuntu-24.04
     # Reserve time for artifact upload after the bounded, parallel release builds.
     timeout-minutes: ${{ (github.event_name == 'schedule' || github.event_name == 'workflow_dispatch') && 55 || 30 }}
     permissions:
@@ -119,7 +119,7 @@ jobs:
     concurrency:
       group: preview-publication-${{ needs.maintainer.outputs.version }}
       cancel-in-progress: false
-    runs-on: cormier-runners
+    runs-on: ubuntu-24.04
     timeout-minutes: 15
     permissions:
       contents: write
