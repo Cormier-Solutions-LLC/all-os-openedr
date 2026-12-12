@@ -22,9 +22,8 @@ jobs:
     steps:
       - uses: actions/checkout@34e114876b0b11c390a56381ad16ebd13914f8d5
         with: { persist-credentials: false }
-      - uses: azure/setup-helm@v4
-        with: { version: v3.19.0 }
-      - run: bash scripts/render-fleet.sh --check
+      # Helm ships on the GitHub-hosted Ubuntu image; this repo pins every action by SHA.
+      - run: helm version --short && bash scripts/render-fleet.sh --check
 
   deliver:
     name: Publish to GHCR and hand off to Fleet
@@ -60,23 +59,18 @@ jobs:
           echo 'Preview checks did not finish within 60 minutes.' >&2; exit 1
       - uses: actions/checkout@34e114876b0b11c390a56381ad16ebd13914f8d5
         with: { persist-credentials: false }
-      - uses: docker/setup-buildx-action@v3
-      - uses: docker/login-action@v3
-        with: { registry: ghcr.io, username: "${{ github.actor }}", password: "${{ github.token }}" }
       - name: Publish immutable image
         id: image
-        uses: docker/build-push-action@v6
-        with:
-          context: .
-          file: deploy/manager.Dockerfile
-          platforms: linux/amd64
-          push: true
-          tags: ${{ env.IMAGE_REPOSITORY }}:${{ github.sha }}
-          labels: org.opencontainers.image.revision=${{ github.sha }}
-          provenance: false
-          sbom: false
-      - uses: azure/setup-helm@v4
-        with: { version: v3.19.0 }
+        env: { GH_TOKEN: "${{ github.token }}" }
+        run: |
+          set -Eeuo pipefail
+          echo "$GH_TOKEN" | docker login ghcr.io -u "$GITHUB_ACTOR" --password-stdin
+          tag="$IMAGE_REPOSITORY:$GITHUB_SHA"
+          docker build --platform linux/amd64 --file deploy/manager.Dockerfile \
+            --label "org.opencontainers.image.revision=$GITHUB_SHA" --tag "$tag" .
+          docker push "$tag"
+          reference=$(docker inspect --format '{{index .RepoDigests 0}}' "$tag")
+          echo "digest=${reference#*@}" >> "$GITHUB_OUTPUT"
       - name: Render the bundle
         env: { DIGEST: "${{ steps.image.outputs.digest }}" }
         run: bash scripts/render-fleet.sh "$DEPLOY_ENV" "$DIGEST" "$RUNNER_TEMP/fleet-bundle"
