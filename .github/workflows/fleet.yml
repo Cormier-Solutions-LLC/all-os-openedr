@@ -54,10 +54,17 @@ jobs:
         run: |
           set -Eeuo pipefail
           for attempt in $(seq 1 60); do
-            run=$(gh api "repos/$GITHUB_REPOSITORY/actions/workflows/preview.yml/runs?head_sha=$GITHUB_SHA&event=push&per_page=1" \
-              --jq '.workflow_runs[0] // {} | "\(.status) \(.conclusion)"')
+            read -r id status conclusion < <(gh api "repos/$GITHUB_REPOSITORY/actions/workflows/preview.yml/runs?head_sha=$GITHUB_SHA&event=push&per_page=1" \
+              --jq '.workflow_runs[0] // {} | "\(.id) \(.status) \(.conclusion)"')
+            run="$status $conclusion"
             case "$run" in
-              "completed success") echo 'Preview checks passed.'; exit 0 ;;
+              "completed success")
+                # preview.yml skips its checks for other actors and still ends "success";
+                # require the maintainer check job itself to have passed.
+                job=$(gh api "repos/$GITHUB_REPOSITORY/actions/runs/$id/jobs?per_page=100" \
+                  --jq '[.jobs[] | select(.name == "Maintainer preview checks")][0].conclusion // "missing"')
+                [[ "$job" == success ]] || { echo "Maintainer preview checks were $job; not handing off." >&2; exit 1; }
+                echo 'Preview checks passed.'; exit 0 ;;
               completed*) echo "Preview checks did not pass ($run); not handing off." >&2; exit 1 ;;
             esac
             sleep 60

@@ -14,6 +14,8 @@ render() {
   [[ "$digest" =~ ^sha256:[a-f0-9]{64}$ ]] || { echo 'Expected an image digest (sha256:...).' >&2; exit 1; }
   mkdir -p "$out"
   cp -r deploy/chart/. "$out/"
+  # The bundle is distributed on its own branch, so it carries the licence and notice (as release-assets.sh does).
+  cp LICENSE.md NOTICE.md "$out/"
   cp "deploy/fleet/values-$env.yaml" "$out/env.yaml"
   printf 'image: "%s@%s"\n' "$IMAGE_REPOSITORY" "$digest" > "$out/release.yaml"
   cp deploy/fleet/fleet.yaml "$out/fleet.yaml"
@@ -35,6 +37,7 @@ if [[ "${1:-}" == --check ]]; then
     helm template openedr "$tmp/$env" -n openedr -f "$tmp/$env.values.yaml" > "$tmp/$env.yaml"
     grep -q "$IMAGE_REPOSITORY@sha256:" "$tmp/$env.yaml"
     grep -q 'key: url' "$tmp/$env.yaml"
+    [[ -f "$tmp/$env/LICENSE.md" && -f "$tmp/$env/NOTICE.md" ]]
   done
   echo 'Fleet bundles lint and template for beta and production.'
 else
