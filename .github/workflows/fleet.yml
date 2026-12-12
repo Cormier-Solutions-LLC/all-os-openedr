@@ -1,0 +1,115 @@
+name: Fleet
+
+# The manager chart as a Fleet bundle: checked on branch pushes, then main
+# publishes the manager image to GHCR and hands the beta bundle to fleet/beta;
+# release/** does the same for fleet/production. Both wait for this
+# revision's preview checks to pass.
+# pull_request runs fail to start in this repository, so working branches are
+# checked on push instead (as preview.yml does for codex/**).
+on:
+  push:
+    branches: [main, "release/**", "claude/**", "codex/**"]
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+concurrency:
+  group: fleet-${{ github.ref }}
+  cancel-in-progress: false
+
+jobs:
+  check:
+    name: Both Fleet bundles lint and template
+    runs-on: ubuntu-24.04
+    timeout-minutes: 10
+    steps:
+      - uses: actions/checkout@34e114876b0b11c390a56381ad16ebd13914f8d5
+        with: { persist-credentials: false }
+      # Helm ships on the GitHub-hosted Ubuntu image; this repo pins every action by SHA.
+      - run: helm version --short && bash scripts/render-fleet.sh --check
+
+  deliver:
+    name: Publish to GHCR and hand off to Fleet
+    needs: [check]
+    if: >-
+      github.event_name == 'push' &&
+      (github.ref == 'refs/heads/main' ||
+       (startsWith(github.ref, 'refs/heads/release/') && vars.PRODUCTION_RELEASE_HOLD != 'true'))
+    runs-on: ubuntu-24.04
+    environment: ${{ github.ref == 'refs/heads/main' && 'beta' || 'production' }}
+    timeout-minutes: 90
+    permissions: { contents: write, packages: write, actions: read } # fleet/<env> branch, GHCR, CI status
+    # One delivery per environment at a time, whichever branch triggered it.
+    concurrency:
+      group: openedr-${{ github.ref == 'refs/heads/main' && 'beta' || 'production' }}
+      cancel-in-progress: false
+    env:
+      IMAGE_REPOSITORY: ghcr.io/cormier-solutions-llc/openedr-manager
+      DEPLOY_ENV: ${{ github.ref == 'refs/heads/main' && 'beta' || 'production' }}
+      FLEET_BRANCH: fleet/${{ github.ref == 'refs/heads/main' && 'beta' || 'production' }}
+    steps:
+      - name: Wait for this revision's preview checks
+        env: { GH_TOKEN: "${{ github.token }}" }
+        run: |
+          set -Eeuo pipefail
+          for attempt in $(seq 1 60); do
+            run=$(gh api "repos/$GITHUB_REPOSITORY/actions/workflows/preview.yml/runs?head_sha=$GITHUB_SHA&event=push&per_page=1" \
+              --jq '.workflow_runs[0] // {} | "\(.status) \(.conclusion)"')
+            case "$run" in
+              "completed success") echo 'Preview checks passed.'; exit 0 ;;
+              completed*) echo "Preview checks did not pass ($run); not handing off." >&2; exit 1 ;;
+            esac
+            sleep 60
+          done
+          echo 'Preview checks did not finish within 60 minutes.' >&2; exit 1
+      - uses: actions/checkout@34e114876b0b11c390a56381ad16ebd13914f8d5
+        with: { persist-credentials: false }
+      - name: Publish immutable image
+        id: image
+        env: { GH_TOKEN: "${{ github.token }}" }
+        run: |
+          set -Eeuo pipefail
+          echo "$GH_TOKEN" | docker login ghcr.io -u "$GITHUB_ACTOR" --password-stdin
+          tag="$IMAGE_REPOSITORY:$GITHUB_SHA"
+          docker build --platform linux/amd64 --file deploy/manager.Dockerfile \
+            --label "org.opencontainers.image.revision=$GITHUB_SHA" --tag "$tag" .
+          docker push "$tag"
+          reference=$(docker inspect --format '{{index .RepoDigests 0}}' "$tag")
+          echo "digest=${reference#*@}" >> "$GITHUB_OUTPUT"
+      - name: Render the bundle
+        env: { DIGEST: "${{ steps.image.outputs.digest }}" }
+        run: bash scripts/render-fleet.sh "$DEPLOY_ENV" "$DIGEST" "$RUNNER_TEMP/fleet-bundle"
+      - name: Push the bundle for Fleet
+        env: { GH_TOKEN: "${{ github.token }}" }
+        run: |
+          set -Eeuo pipefail
+          # Never let an older run overwrite a newer revision of this branch.
+          current=$(gh api "repos/$GITHUB_REPOSITORY/git/ref/heads/$GITHUB_REF_NAME" --jq .object.sha)
+          if [[ "$current" != "$GITHUB_SHA" ]]; then
+            echo 'A newer revision exists; skipping this hand-off.' | tee -a "$GITHUB_STEP_SUMMARY"
+            exit 0
+          fi
+          # Never let an older revision (from any branch) replace what Fleet already has.
+          deployed=$(gh api "repos/$GITHUB_REPOSITORY/commits/$FLEET_BRANCH" --jq .commit.message 2>/dev/null | grep -oE '\b[0-9a-f]{40}\b' | head -1 || true)
+          if [[ -n "$deployed" && "$deployed" != "$GITHUB_SHA" ]]; then
+            status=$(gh api "repos/$GITHUB_REPOSITORY/compare/$deployed...$GITHUB_SHA" --jq .status)
+            if [[ "$status" == behind || "$status" == identical ]]; then
+              echo "$FLEET_BRANCH already has $deployed, which is newer; skipping." | tee -a "$GITHUB_STEP_SUMMARY"; exit 0
+            fi
+            if [[ "$status" == diverged ]]; then
+              theirs=$(gh api "repos/$GITHUB_REPOSITORY/commits/$deployed" --jq .commit.committer.date)
+              ours=$(gh api "repos/$GITHUB_REPOSITORY/commits/$GITHUB_SHA" --jq .commit.committer.date)
+              if [[ "$theirs" > "$ours" ]]; then
+                echo "$FLEET_BRANCH has $deployed, committed after this revision; skipping." | tee -a "$GITHUB_STEP_SUMMARY"; exit 0
+              fi
+            fi
+          fi
+          cd "$RUNNER_TEMP/fleet-bundle"
+          git init -q -b "$FLEET_BRANCH"
+          git add -A
+          git -c user.name='github-actions[bot]' -c user.email='41898282+github-actions[bot]@users.noreply.github.com' \
+            commit -q -m "$DEPLOY_ENV: openedr manager $GITHUB_SHA ($GITHUB_REF_NAME)"
+          git push -q --force "https://x-access-token:${GH_TOKEN}@github.com/${GITHUB_REPOSITORY}.git" "HEAD:refs/heads/$FLEET_BRANCH"
+          printf '## Handed to Fleet\n\n- Source: `%s`\n- Image: `%s@%s`\n- Branch: `%s`\n' \
+            "$GITHUB_SHA" "$IMAGE_REPOSITORY" "${{ steps.image.outputs.digest }}" "$FLEET_BRANCH" >> "$GITHUB_STEP_SUMMARY"

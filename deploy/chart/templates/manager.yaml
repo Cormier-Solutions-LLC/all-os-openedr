@@ -37,6 +37,12 @@ spec:
           nodeTaintsPolicy: Honor
           labelSelector:
             matchLabels: {{ $labels | toJson }}
+      {{- with .Values.imagePullSecrets }}
+      imagePullSecrets:
+        {{- range . }}
+        - name: {{ . | quote }}
+        {{- end }}
+      {{- end }}
       containers:
         - name: manager
           image: {{ required "image is required" .Values.image | quote }}
@@ -61,7 +67,15 @@ spec:
             periodSeconds: 10
           env:
             - name: OPENSEARCH_URL
-              value: {{ required "opensearchUrl is required" .Values.opensearchUrl | quote }}
+              {{- if .Values.opensearchUrl }}
+              value: {{ .Values.opensearchUrl | quote }}
+              {{- else }}
+              # Without opensearchUrl, the URL comes from the OpenSearch Secret's url key.
+              valueFrom:
+                secretKeyRef:
+                  name: {{ required "opensearchSecret is required" .Values.opensearchSecret | quote }}
+                  key: url
+              {{- end }}
             - name: OPENSEARCH_INDEX_PREFIX
               value: {{ .Values.opensearchIndexPrefix | quote }}
             - name: OPENSEARCH_CA_FILE

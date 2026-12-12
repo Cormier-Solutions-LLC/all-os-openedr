@@ -1,0 +1,5 @@
+# Production (contabo, Fleet branch fleet/production).
+replicaCount: 3
+opensearchSecret: openedr-opensearch   # keys: url, username, password, ca.crt
+managementSecret: openedr-manager      # key: token
+imagePullSecrets: [openedr-registry]

@@ -1421,6 +1421,8 @@ helm upgrade --install openedr ./deploy/chart --namespace openedr --create-names
   -f /path/to/site-values.yaml --wait --timeout 5m
 ```
 
+Cormier Solutions deploys the manager through Rancher Fleet. Merges to `main` publish `ghcr.io/cormier-solutions-llc/openedr-manager` and hand the beta bundle to the `fleet/beta` branch (local-hyperv). `release/**` branches hand the production bundle to `fleet/production` (contabo) after the preview checks pass. `deploy/fleet/values-<env>.yaml` holds the only differences between the environments. `scripts/render-fleet.sh` renders a bundle, and `--check` lints both. Provision `openedr-opensearch` (keys `url`, `username`, `password` and `ca.crt`), `openedr-manager` (`token`) and the `openedr-registry` GHCR pull Secret in the `openedr` namespace before unpausing the GitRepo.
+
 `/healthz` checks the process, `/readyz` checks OpenSearch query access, and `/v1/events` requires the management bearer token. During an indexer outage, the manager remains live and withdraws from the Service until readiness recovers. The preview provides read access to telemetry.
 
 Qualification used a local Kubernetes 1.35.8 cluster with three workers and a TLS fixture. The manager served authenticated traffic during a rolling upgrade, pod replacement, and a planned worker drain. After the drain, the remaining two workers carried all three replicas. Rehearse these operations against your site topology and capacity before enabling live traffic.
