@@ -5,7 +5,6 @@
 defaultNamespace: openedr
 helm:
   releaseName: openedr
-  valuesFiles: [env.yaml, release.yaml]
   atomic: true
   timeoutSeconds: 600
 keepResources: true

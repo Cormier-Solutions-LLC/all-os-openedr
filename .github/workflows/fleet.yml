@@ -1,6 +1,6 @@
 name: Fleet
 
-# The manager chart as a Fleet bundle: checked on pull requests, then main
+# The manager chart as a Fleet bundle: checked on branch pushes, then main
 # publishes the manager image to GHCR and hands the beta bundle to fleet/beta;
 # release/** does the same for fleet/production. Both wait for this
 # revision's preview checks to pass.
@@ -40,6 +40,10 @@ jobs:
     environment: ${{ github.ref == 'refs/heads/main' && 'beta' || 'production' }}
     timeout-minutes: 90
     permissions: { contents: write, packages: write, actions: read } # fleet/<env> branch, GHCR, CI status
+    # One delivery per environment at a time, whichever branch triggered it.
+    concurrency:
+      group: openedr-${{ github.ref == 'refs/heads/main' && 'beta' || 'production' }}
+      cancel-in-progress: false
     env:
       IMAGE_REPOSITORY: ghcr.io/cormier-solutions-llc/openedr-manager
       DEPLOY_ENV: ${{ github.ref == 'refs/heads/main' && 'beta' || 'production' }}
@@ -85,6 +89,21 @@ jobs:
           if [[ "$current" != "$GITHUB_SHA" ]]; then
             echo 'A newer revision exists; skipping this hand-off.' | tee -a "$GITHUB_STEP_SUMMARY"
             exit 0
+          fi
+          # Never let an older revision (from any branch) replace what Fleet already has.
+          deployed=$(gh api "repos/$GITHUB_REPOSITORY/commits/$FLEET_BRANCH" --jq .commit.message 2>/dev/null | grep -oE '\b[0-9a-f]{40}\b' | head -1 || true)
+          if [[ -n "$deployed" && "$deployed" != "$GITHUB_SHA" ]]; then
+            status=$(gh api "repos/$GITHUB_REPOSITORY/compare/$deployed...$GITHUB_SHA" --jq .status)
+            if [[ "$status" == behind || "$status" == identical ]]; then
+              echo "$FLEET_BRANCH already has $deployed, which is newer; skipping." | tee -a "$GITHUB_STEP_SUMMARY"; exit 0
+            fi
+            if [[ "$status" == diverged ]]; then
+              theirs=$(gh api "repos/$GITHUB_REPOSITORY/commits/$deployed" --jq .commit.committer.date)
+              ours=$(gh api "repos/$GITHUB_REPOSITORY/commits/$GITHUB_SHA" --jq .commit.committer.date)
+              if [[ "$theirs" > "$ours" ]]; then
+                echo "$FLEET_BRANCH has $deployed, committed after this revision; skipping." | tee -a "$GITHUB_STEP_SUMMARY"; exit 0
+              fi
+            fi
           fi
           cd "$RUNNER_TEMP/fleet-bundle"
           git init -q -b "$FLEET_BRANCH"

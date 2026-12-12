@@ -18,14 +18,21 @@ render() {
   printf 'image: "%s@%s"\n' "$IMAGE_REPOSITORY" "$digest" > "$out/release.yaml"
   cp deploy/fleet/fleet.yaml "$out/fleet.yaml"
   printf 'fleet.yaml\nenv.yaml\nrelease.yaml\n' >> "$out/.helmignore"
+  # Fleet reads root-level helm.valuesFiles only when helm.chart is set, so the
+  # merged values (env, then release, merged as Helm would) go inline in fleet.yaml.
+  command -v yq >/dev/null || { echo 'yq (mikefarah) is required.' >&2; exit 1; }
+  yq eval-all '. as $item ireduce ({}; . * $item)' "$out/env.yaml" "$out/release.yaml" > "$out/.values.yaml"
+  yq -i '.helm.values = load("'"$out/.values.yaml"'") | del(.helm.valuesFiles)' "$out/fleet.yaml"
+  rm "$out/.values.yaml"
 }
 
 if [[ "${1:-}" == --check ]]; then
   tmp="$(mktemp -d)"; trap 'rm -rf "$tmp"' EXIT
   for env in beta production; do
     render "$env" "sha256:$(printf '0%.0s' {1..64})" "$tmp/$env"
-    helm lint "$tmp/$env" -f "$tmp/$env/env.yaml" -f "$tmp/$env/release.yaml" >/dev/null
-    helm template openedr "$tmp/$env" -n openedr -f "$tmp/$env/env.yaml" -f "$tmp/$env/release.yaml" > "$tmp/$env.yaml"
+    yq '.helm.values' "$tmp/$env/fleet.yaml" > "$tmp/$env.values.yaml"
+    helm lint "$tmp/$env" -f "$tmp/$env.values.yaml" >/dev/null
+    helm template openedr "$tmp/$env" -n openedr -f "$tmp/$env.values.yaml" > "$tmp/$env.yaml"
     grep -q "$IMAGE_REPOSITORY@sha256:" "$tmp/$env.yaml"
     grep -q 'key: url' "$tmp/$env.yaml"
   done
