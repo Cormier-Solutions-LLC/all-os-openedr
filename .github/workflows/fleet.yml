@@ -14,6 +14,10 @@ on:
 permissions:
   contents: read
 
+concurrency:
+  group: fleet-${{ github.ref }}
+  cancel-in-progress: false
+
 jobs:
   check:
     name: Both Fleet bundles lint and template
@@ -36,8 +40,6 @@ jobs:
     environment: ${{ github.ref == 'refs/heads/main' && 'beta' || 'production' }}
     timeout-minutes: 90
     permissions: { contents: write, packages: write, actions: read } # fleet/<env> branch, GHCR, CI status
-    concurrency:
-      { group: "openedr-${{ github.ref == 'refs/heads/main' && 'beta' || 'production' }}", cancel-in-progress: false }
     env:
       IMAGE_REPOSITORY: ghcr.io/cormier-solutions-llc/openedr-manager
       DEPLOY_ENV: ${{ github.ref == 'refs/heads/main' && 'beta' || 'production' }}
