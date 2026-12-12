@@ -1,0 +1,11 @@
+# Copied next to the chart on the fleet/<env> branch by CI; Fleet installs the
+# chart in the bundle root with the environment and release values.
+# Secrets (openedr-opensearch, openedr-manager, openedr-registry) stay
+# operator-provisioned in the openedr namespace.
+defaultNamespace: openedr
+helm:
+  releaseName: openedr
+  valuesFiles: [env.yaml, release.yaml]
+  atomic: true
+  timeoutSeconds: 600
+keepResources: true

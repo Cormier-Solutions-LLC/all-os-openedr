@@ -2,6 +2,7 @@
 
 ## 0.6.0 preview
 
+- Deploy the Kubernetes management preview through Rancher Fleet: beta from `main`, production from `release/**`, image on GHCR.
 - Contain interactive Node.js sessions from enrolled Debian 13 terminals before the first prompt.
 - Contain bounded Debian 13 Node.js projects and their local JavaScript and JSON dependencies through the enrolled shell.
 - Contain standalone Node.js ES module files, eval, and noninteractive stdin in the Debian 13 enrolled shell.
