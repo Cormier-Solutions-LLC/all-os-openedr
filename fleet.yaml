@@ -1,0 +1,18 @@
+# Copied next to the chart on the fleet/<env> branch by CI; Fleet installs the
+# chart in the bundle root with the environment and release values.
+# Secrets (openedr-opensearch, openedr-manager, openedr-registry) stay
+# operator-provisioned in the openedr namespace.
+defaultNamespace: openedr
+helm:
+  releaseName: openedr
+  atomic: true
+  timeoutSeconds: 600
+  values:
+    # Beta (local-hyperv, Fleet branch fleet/beta). Only replicas differ from
+    # production; the OpenSearch URL, credentials and CA come from the Secret.
+    replicaCount: 2
+    opensearchSecret: openedr-opensearch # keys: url, username, password, ca.crt
+    managementSecret: openedr-manager # key: token
+    imagePullSecrets: [openedr-registry]
+    image: "ghcr.io/cormier-solutions-llc/openedr-manager@sha256:a186fffe5962678d496f4718ed6b5fca9da8293b74f1c790651daedd394d6eae"
+keepResources: true
