@@ -24,6 +24,10 @@ trap 'exit 129' HUP
 trap 'exit 130' INT
 trap 'exit 143' TERM
 sh scripts/check-preview.sh
+# Keep package manager versions numeric and restore the public timestamp on the downloads.
+release=$version
+version=$(printf '%s\n' "$release" | awk -F '[.-]' 'NF==6 {printf "%d.%d.%d", $1, $2*100+$3, $4*10000+$5*100+$6}')
+test -n "$version"
 sh packaging/debian/build.sh "$version" "$output"
 nautilus="all-os-openedr-nautilus-debian13-amd64-$version.tar.gz"
 printf 'Building Debian 13 Nautilus with a 35-minute budget\n'
@@ -58,8 +62,8 @@ if grep -Fvx "${source_prefix}packaging/debian/nautilus-intake/COPYING.LIB" "$wo
 fi
 cp -R deploy/chart "$work/chart"
 cp LICENSE.md NOTICE.md "$work/chart/"
-helm package "$work/chart" --version "$version" --app-version "$version" --destination "$output"
-image="all-os-openedr-manager:$version"
+helm package "$work/chart" --version "$version" --app-version "$release" --destination "$output"
+image="all-os-openedr-manager:$release"
 docker build -f deploy/manager.Dockerfile -t "$image" .
 docker save --output "$work/image.tar" "$image"
 gzip -c "$work/image.tar" > "$output/all-os-openedr-manager-linux-amd64-${version}.tar.gz"
@@ -76,5 +80,12 @@ elif [ "$nautilus_status" -eq 0 ]; then
 else
     printf 'Debian 13 Nautilus bundle unavailable for %s: build exited with status %s\n' "$version" "$nautilus_status" >&2
 fi
+for file in "$output"/*"$version"*; do
+    test -f "$file" || exit 1
+    prefix=${file%%"$version"*}
+    suffix=${file#*"$version"}
+    mv -- "$file" "$prefix$release$suffix"
+done
+version=$release
 (cd "$output" && sha256sum -- ./* > "SHA256SUMS-${version}.txt.tmp")
 mv -- "$output/SHA256SUMS-${version}.txt.tmp" "$output/SHA256SUMS-${version}.txt"
