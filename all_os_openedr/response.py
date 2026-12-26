@@ -466,17 +466,20 @@ def apply_file_response(request, config, *, local=False):
     fields(config, ("filesystem", "uuid"), "invalid_quarantine_config")
     require(matches(VOLUME_ID, config["uuid"]) and isinstance(config["filesystem"], str)
             and Path(config["filesystem"]).is_absolute(), "invalid_quarantine_config")
-    if local:
+    restore = request["action"] == "restore"
+    if local and restore:
         request["volume"] = config["uuid"]
-    else:
+    if not local:
         approval_age(request)
     require(request["volume"] == config["uuid"], "quarantine_volume_mismatch")
+    if not restore:
+        require(valid_quarantine_path(request["path"]) and matches(SHA256, request["sha256"]),
+                "invalid_quarantine_target")
     root, device, identity = select_filesystem(config["filesystem"])
     require(root == Path(config["filesystem"]) and str(identity) == request["volume"], "quarantine_volume_mismatch")
     vault = root / QUARANTINE
     stored = vault / request["lease"]
     receipt = stored.with_suffix(".json")
-    restore = request["action"] == "restore"
     if restore:
         private_directory(vault, create=False)
         require(vault.stat().st_dev == device, "quarantine_volume_mismatch")
@@ -516,6 +519,9 @@ def apply_file_response(request, config, *, local=False):
                     raise ValueError("quarantine_receipt_exists") from None
                 os.fsync(open_directory(stack, vault))
         move_without_replacing(source, destination, metadata)
+    if local and not restore:
+        # Keep the recovery ID available if the final audit write fails.
+        print(request["lease"], flush=True)
     audit("restored" if restore else "quarantined", request, reason)
 
 
@@ -620,7 +626,7 @@ def apply_containment_stop(request, *, allowed=False):
 
 
 def serve(local_release, local_restore=None, *, expected_lease=None, local_stop=None,
-          local_isolate=None, local_renew=None):
+          local_isolate=None, local_renew=None, local_quarantine=None):
     request = None
     audit_ready = False
     os.umask(0o077)
@@ -632,7 +638,10 @@ def serve(local_release, local_restore=None, *, expected_lease=None, local_stop=
             request = {"action": "local-stop", "launch_id": local_stop}
             apply_containment_stop(request)
             return 0
-        if not local_release and local_restore is None and local_isolate is None and local_renew is None:
+        local_operation = local_release or any(value is not None for value in (
+            local_restore, local_isolate, local_renew, local_quarantine,
+        ))
+        if not local_operation:
             candidate, payload, signature = approval_from_wazuh()
         with (STATE / "lock").open("a") as lock:
             fcntl.flock(lock, fcntl.LOCK_EX)
@@ -661,11 +670,18 @@ def serve(local_release, local_restore=None, *, expected_lease=None, local_stop=
                 request.update(seconds=seconds, issued_ms=time.time_ns() // 1_000_000)
                 renew_isolation(request, local=True)
                 return 0
-            endpoint, agent, peers, config = load_config(check_enrollment=local_restore is None)
-            if local_restore is not None:
-                request = {"action": "restore", "lease": local_restore, "agent": agent}
+            if local_restore is not None or local_quarantine is not None:
+                if local_restore is not None:
+                    request = {"action": "restore", "lease": local_restore}
+                else:
+                    volume, path, digest = local_quarantine
+                    request = {"action": "quarantine", "lease": uuid.uuid4().hex,
+                               "volume": volume, "path": path, "sha256": digest}
+                _, agent, _, config = load_config(check_enrollment=False)
+                request["agent"] = agent
                 apply_file_response(request, config.get("quarantine"), local=True)
                 return 0
+            endpoint, agent, peers, config = load_config()
             require((candidate["endpoint"], candidate["agent"]) == (endpoint, agent), "wrong_endpoint")
             verify(candidate, payload, signature)
             request = candidate
@@ -741,8 +757,12 @@ def main():
     options.add_parser("local-isolation-status", help="show the current kernel lease and remaining timers")
     local_release = options.add_parser("local-release")
     local_release.add_argument("--lease", help="release only the specified network isolation lease")
+    local_quarantine = options.add_parser("local-quarantine", help="quarantine a managed file from the root console")
+    local_quarantine.add_argument("--volume", required=True, help="managed ext4 volume UUID")
+    local_quarantine.add_argument("--path", required=True, help="executable path relative to the managed volume")
+    local_quarantine.add_argument("--sha256", required=True, help="expected executable digest")
     local_restore = options.add_parser("local-restore")
-    local_restore.add_argument("--lease", required=True, help="quarantine ID printed by the signer")
+    local_restore.add_argument("--lease", required=True, help="ID printed when the file was quarantined")
     local_stop = options.add_parser("local-stop")
     local_stop.add_argument("--launch-id", required=True, help="live brokered containment launch ID")
     options.add_parser("local-list", help="list live brokered containment launch IDs")
@@ -803,6 +823,8 @@ def main():
         if not matches(ENDPOINT, parsed.launch_id):
             parser.error("invalid containment launch ID")
         return serve(False, local_stop=parsed.launch_id)
+    if parsed.operation == "local-quarantine":
+        return serve(False, local_quarantine=(parsed.volume, parsed.path, parsed.sha256))
     if parsed.operation == "local-restore" and not matches(ENDPOINT, parsed.lease):
         parser.error("invalid quarantine ID")
     return serve(False, parsed.lease if parsed.operation == "local-restore" else None)

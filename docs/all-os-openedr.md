@@ -1309,6 +1309,17 @@ To restore after review, repeat the signing command with `sign restore --lease Q
 
 Use the current OpenSearch template for new indices, or add the keyword mappings for `data.openedr_response_file_sha256` and `data.openedr_response_volume_uuid` to the current dedicated index. The response audit records the digest, volume, quarantine ID, and Wazuh authorization fields. Restrict the signed dispatch body and local receipt to authorized operators because both include the original relative path.
 
+#### Quarantine a managed executable from the endpoint console
+
+With the same quarantine volume configured, a root operator can quarantine an executable from the endpoint console while Wazuh is offline. Use the reviewed volume UUID, the relative path on that volume, and the SHA-256 from the alert or independently verified evidence.
+
+```sh
+quarantine_id=$(sudo all-os-openedr-response local-quarantine \
+  --volume "$VOLUME_UUID" --path "$RELATIVE_EXECUTABLE" --sha256 "$FILE_SHA256")
+```
+
+The command checks the same file identity, ownership, and executable restrictions as signed quarantine. It refuses a changed digest and moves the verified file into the same private vault. The local `authorized` and `quarantined` records include the `local_console` reason. To restore the file after review, run `sudo all-os-openedr-response local-restore --lease "$quarantine_id"`. A restore preserves any file that already occupies the original path. [Linux atomic rename](https://manpages.debian.org/trixie/manpages-dev/renameat.2.en.html)
+
 ### Stop an enrolled Debian process from a Wazuh alert
 
 Add a `process_targets` map to the root-owned response configuration. Each key is an explicitly enrolled systemd service in `system.slice`. Its value is the numeric UID of the service's dedicated non-root account. For example, use `"process_targets": {"workload.service": 1200}` to enroll one service. Use cgroup v2, keep the service cgroup under administrator control, and set `NoNewPrivileges=yes` and an empty `CapabilityBoundingSet=` on the workload. The endpoint checks the target's real, effective, saved, and filesystem UIDs, capability sets, and live cgroup membership.
