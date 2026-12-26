@@ -24,6 +24,7 @@ Use an authorized read-only manager with the agent summary route. Set
 HTTPS origin and one numeric Wazuh agent ID, preserving leading zeros.
 
     all-os-openedr status https://openedr.example 007 --json
+    all-os-openedr fleet https://openedr.example 007,042 --json
     all-os-openedr query https://openedr.example 007 50 --json
     all-os-openedr export https://openedr.example 007 50 evidence.json --json
     all-os-openedr export https://openedr.example 007 50 evidence.json --json --apply
@@ -39,6 +40,11 @@ freshness. Reports more than one minute ahead of the manager clock are skipped.
 Older managers omit the freshness field, which the CLI reports as unknown.
 This index cannot confirm enrollment or the
 installed agent version. A successful empty query cannot establish agent identity.
+
+Fleet reads protection health for 1 to 50 distinct comma-separated Wazuh agent
+IDs from your inventory. Keep leading zeros. Each result includes the supplied
+agent ID, observation time, freshness, and last known overall and local health.
+An agent with no eligible report is returned with unknown health and freshness.
 
 Preview reads the report without writing. Applying fetches fresh evidence,
 creates a new file and returns its SHA-256. Compare digests if the index may

@@ -1510,6 +1510,8 @@ Cormier Solutions deploys the manager through Rancher Fleet. Merges to `main` pu
 
 With the same manager authorization, `GET /v1/agents/007/summary?limit=25` returns redacted event counts for one numeric Wazuh agent ID. Preserve leading zeros and request 1 to 100 entries. The latest health report is selected by the endpoint's UTC observation time, even if an older report arrives later during replay. The `healthFreshness` field is `stale` when the last report is more than 15 minutes old, `fresh` for a more recent report, or `unknown` when there is no eligible report. Health states describe that report. The manager skips observations more than one minute ahead of its own clock. Enrollment and agent version remain unknown. See the [portable CLI guide](../portable-cli/all-os-openedr/README.md) to query or save the report.
 
+Use `GET /v1/fleet/health?agents=007,042` to check up to 50 distinct agent IDs from your Wazuh inventory in one authenticated request. Preserve leading zeros. The response keeps the supplied order and includes one row per requested ID. Rows with no eligible report have unknown protection and freshness. An endpoint that has never produced an indexed health report needs to be included by its inventory ID to appear here. Use the summary for a single agent when you need event counts alongside its health.
+
 Qualification used a local Kubernetes 1.35.8 cluster with three workers and a TLS fixture. The manager served authenticated traffic during a rolling upgrade, pod replacement, and a planned worker drain. After the drain, the remaining two workers carried all three replicas. Rehearse these operations against your site topology and capacity before enabling live traffic.
 
 ## Plugin contract

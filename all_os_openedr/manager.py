@@ -20,9 +20,68 @@ CONTAINMENT_ROUTE = re.compile(r"/v1/containment/([0-9a-f]{32})")
 PROCESSES_ROUTE = re.compile(r"/v1/containment/([0-9a-f]{32})/processes")
 ACTIVITY_ROUTE = re.compile(r"/v1/containment/([0-9a-f]{32})/activity")
 SUMMARY_ROUTE = re.compile(r"/v1/agents/([0-9]{1,16})/summary\?limit=([1-9][0-9]?|100)")
+FLEET_ROUTE = re.compile(r"/v1/fleet/health\?agents=([0-9]{1,16}(?:,[0-9]{1,16}){0,49})")
 MAX_RESPONSE = 1024 * 1024
 HEALTH_MAX_AGE = timedelta(minutes=15)
 HEALTH_CLOCK_SKEW = timedelta(minutes=1)
+EVENT_SCOPE = {"term": {"data.openedr_source": "all-os-openedr"}}
+EVENT_ORDER = {"timestamp": {"order": "desc", "unmapped_type": "date"}}
+HEALTH_ORDER = [{"data.openedr_observed_at": {"order": "desc", "unmapped_type": "date"}}, EVENT_ORDER]
+COMMON_FIELDS = ("openedr_source", "openedr_schema", "openedr_event")
+HEALTH_SOURCE = ["agent.id", *(f"data.{field}" for field in (
+    *COMMON_FIELDS, "openedr_observed_at", "openedr_health_status", "openedr_health_local",
+    "openedr_health_forwarder", "openedr_health_sensors", "openedr_health_ima",
+))]
+
+
+def health_filters(now):
+    return [
+        EVENT_SCOPE,
+        {"term": {"data.openedr_event": "endpoint.protection_health"}},
+        {"range": {"data.openedr_observed_at": {"lte": (now + HEALTH_CLOCK_SKEW).isoformat()}}},
+    ]
+
+
+def agent_record(source, agent_id):
+    data = source.get("data", {})
+    if (source.get("agent", {}).get("id") != agent_id
+            or data.get("openedr_source") != "all-os-openedr"
+            or str(data.get("openedr_schema")) != "1"
+            or not isinstance(data.get("openedr_event"), str)):
+        raise ValueError("Unexpected index record")
+    return data
+
+
+def health_report(source, agent_id, now):
+    health = {}
+    observed = None
+    freshness = "unknown"
+    if source is not None:
+        health = agent_record(source, agent_id)
+        if health["openedr_event"] != "endpoint.protection_health":
+            raise ValueError("Unexpected health record")
+        stamp = datetime.fromisoformat(health["openedr_observed_at"])
+        if stamp.tzinfo is None or stamp > now + HEALTH_CLOCK_SKEW:
+            raise ValueError("Invalid health timestamp")
+        observed = stamp.astimezone(timezone.utc).isoformat()
+        freshness = "stale" if now - stamp > HEALTH_MAX_AGE else "fresh"
+
+    def status(name, allowed=("ready", "degraded")):
+        value = health.get("openedr_health_" + name)
+        return value if value in allowed else "unknown"
+
+    return {
+        "reportedAt": observed, "healthFreshness": freshness, "agentHealth": status("status"),
+        "localProtection": status("local"), "sensors": status("sensors"),
+        "forwarder": status("forwarder", (
+                    "connected", "disconnected", "pending", "state_stale",
+                    "service_inactive", "service_unavailable", "state_invalid", "state_changing", "state_unavailable")),
+        "integrityPolicy": status("ima", (
+                    "enforcing", "intake_read_enforcing", "not_enforced", "approved_probe_failed",
+                    "probes_unavailable", "probe_failed", "execution_volume_unavailable", "execution_volume_unconfigured",
+                    "intake_read_required", "intake_read_unverified", "intake_read_probe_failed",
+                    "intake_read_checks_incomplete", "intake_read_not_enforced")),
+    }
 
 
 class NoRedirects(HTTPRedirectHandler):
@@ -76,6 +135,10 @@ class Index:
         return records
 
     def execute(self, query, *, timeout=3):
+        payload = self.search_response(query, timeout=timeout)
+        return [hit["_source"] for hit in payload["hits"]["hits"]]
+
+    def search_response(self, query, *, timeout=3):
         options = urlencode({"ignore_unavailable": "true", "allow_partial_search_results": "false"})
         request = Request(
             f"{self.base}/_search?{options}",
@@ -89,44 +152,22 @@ class Index:
         payload = json.loads(data)
         if payload.get("timed_out"):
             raise ValueError("OpenSearch search timed out")
-        return [hit["_source"] for hit in payload["hits"]["hits"]]
+        return payload
 
     def agent_summary(self, agent_id, size):
         """Summarize a bounded event window and the latest separate health report."""
         now = datetime.now(timezone.utc)
-        latest_allowed = now + HEALTH_CLOCK_SKEW
-
-        def records(fields, count, *, health_only=False):
-            filters = [
-                {"term": {"agent.id": agent_id}},
-                {"term": {"data.openedr_source": "all-os-openedr"}},
-            ]
-            if health_only:
-                filters.append({"term": {"data.openedr_event": "endpoint.protection_health"}})
-                filters.append({"range": {"data.openedr_observed_at": {"lte": latest_allowed.isoformat()}}})
-            query = {
-                "size": count,
-                "_source": ["agent.id", *(f"data.{field}" for field in fields)],
-                "query": {"bool": {"filter": filters}},
-                "sort": [{"timestamp": {"order": "desc", "unmapped_type": "date"}}],
-            }
-            if health_only:
-                query["sort"].insert(0, {"data.openedr_observed_at": {"order": "desc", "unmapped_type": "date"}})
-            for hit in self.execute(query):
-                data = hit.get("data", {})
-                if (hit.get("agent", {}).get("id") != agent_id
-                        or data.get("openedr_source") != "all-os-openedr"
-                        or str(data.get("openedr_schema")) != "1"
-                        or (health_only and data.get("openedr_event") != "endpoint.protection_health")):
-                    raise ValueError("Unexpected index record")
-                if not isinstance(data.get("openedr_event"), str):
-                    raise ValueError("Missing category")
-                yield data
-
-        common = ("openedr_source", "openedr_schema", "openedr_event")
+        agent_filter = {"term": {"agent.id": agent_id}}
+        query = {
+            "size": size,
+            "_source": ["agent.id", *(f"data.{field}" for field in (*COMMON_FIELDS, "openedr_event_id"))],
+            "query": {"bool": {"filter": [agent_filter, EVENT_SCOPE]}},
+            "sort": [EVENT_ORDER],
+        }
         seen = set()
         duplicates = observations = gaps = 0
-        for row in records((*common, "openedr_event_id"), size):
+        for hit in self.execute(query):
+            row = agent_record(hit, agent_id)
             event_id = row.get("openedr_event_id")
             if not isinstance(event_id, str) or not event_id.strip():
                 raise ValueError("Missing event ID")
@@ -137,39 +178,40 @@ class Index:
             observations += row["openedr_event"] == "process.observed"
             gaps += row["openedr_event"] == "process.stream_gap"
 
-        fields = (*common, "openedr_observed_at", "openedr_health_status", "openedr_health_local",
-                  "openedr_health_forwarder", "openedr_health_sensors", "openedr_health_ima")
-        health = next(records(fields, 1, health_only=True), {})
-        observed = None
-        freshness = "unknown"
-        if health:
-            stamp = datetime.fromisoformat(health["openedr_observed_at"])
-            if stamp.tzinfo is None or stamp > latest_allowed:
-                raise ValueError("Invalid health timestamp")
-            observed = stamp.astimezone(timezone.utc).isoformat()
-            freshness = "stale" if now - stamp > HEALTH_MAX_AGE else "fresh"
-
-        def status(name, allowed=("ready", "degraded")):
-            value = health.get("openedr_health_" + name)
-            return value if value in allowed else "unknown"
-
+        latest = self.execute({
+            "size": 1, "_source": HEALTH_SOURCE,
+            "query": {"bool": {"filter": [agent_filter, *health_filters(now)]}},
+            "sort": HEALTH_ORDER,
+        })
         return {
             "schema": 1, "limit": size, "events": len(seen), "observations": observations,
             "duplicates": duplicates, "gaps": gaps,
             "telemetry": "incomplete" if gaps else "observed" if observations else "unknown",
-            "reportedAt": observed, "healthFreshness": freshness, "agentHealth": status("status"),
-            "localProtection": status("local"), "sensors": status("sensors"),
-            "forwarder": status("forwarder", (
-                        "connected", "disconnected", "pending", "state_stale",
-                        "service_inactive", "service_unavailable", "state_invalid", "state_changing", "state_unavailable")),
-            "integrityPolicy": status("ima", (
-                        "enforcing", "intake_read_enforcing", "not_enforced", "approved_probe_failed",
-                        "probes_unavailable", "probe_failed", "execution_volume_unavailable", "execution_volume_unconfigured",
-                        "intake_read_required", "intake_read_unverified", "intake_read_probe_failed",
-                        "intake_read_checks_incomplete", "intake_read_not_enforced")),
+            **health_report(latest[0] if latest else None, agent_id, now),
             # The indexed health event is not an authoritative enrollment or version record.
             "enrollment": "unknown", "agentVersion": "unknown",
         }
+
+    def fleet_health(self, agent_ids):
+        now = datetime.now(timezone.utc)
+        payload = self.search_response({
+            "size": 0,
+            "query": {"bool": {"filter": [*health_filters(now), {"terms": {"agent.id": agent_ids}}]}},
+            "aggs": {"agents": {
+                "filters": {"filters": {agent_id: {"term": {"agent.id": agent_id}} for agent_id in agent_ids}},
+                "aggs": {"latest": {"top_hits": {"size": 1, "_source": HEALTH_SOURCE, "sort": HEALTH_ORDER}}},
+            }},
+        })
+        buckets = payload["aggregations"]["agents"]["buckets"]
+        if buckets.keys() != set(agent_ids):
+            raise ValueError("Unexpected fleet response")
+        reports = []
+        for agent_id in agent_ids:
+            hits = buckets[agent_id]["latest"]["hits"]["hits"]
+            if len(hits) > 1:
+                raise ValueError("Unexpected fleet health records")
+            reports.append({"agentId": agent_id, **health_report(hits[0]["_source"] if hits else None, agent_id, now)})
+        return {"schema": 1, "agents": reports}
 
     def containment_activity(self, launch_id):
         result = {"launch_id": launch_id, "events": [], "truncated": False}
@@ -247,7 +289,8 @@ class Manager(BaseHTTPRequestHandler):
         processes = PROCESSES_ROUTE.fullmatch(self.path)
         activity = ACTIVITY_ROUTE.fullmatch(self.path)
         summary = SUMMARY_ROUTE.fullmatch(self.path)
-        if self.path not in ("/readyz", "/v1/events") and not (containment or processes or activity or summary):
+        fleet = FLEET_ROUTE.fullmatch(self.path)
+        if self.path not in ("/readyz", "/v1/events") and not (containment or processes or activity or summary or fleet):
             self.reply(404)
             return
         ready = self.path == "/readyz"
@@ -259,6 +302,12 @@ class Manager(BaseHTTPRequestHandler):
         try:
             if summary is not None:
                 payload = self.server.index.agent_summary(summary[1], int(summary[2]))
+            elif fleet is not None:
+                agent_ids = fleet[1].split(",")
+                if len(set(agent_ids)) != len(agent_ids):
+                    self.reply(400)
+                    return
+                payload = self.server.index.fleet_health(agent_ids)
             elif activity is not None:
                 payload = self.server.index.containment_activity(activity[1])
             elif processes is not None:

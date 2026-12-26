@@ -80,6 +80,11 @@ with ThreadingHTTPServer(("127.0.0.1", 0), Manager) as server:
         assert call("events", origin) == call("inspect", "events.jsonl")
         assert call("status", origin, "007") == index.agent_summary("007", 25)
         assert call("query", origin, "007", "1") == index.agent_summary("007", 1)
+        fleet = call("fleet", origin, "008,007")
+        assert [(row["agentId"], row["healthFreshness"]) for row in fleet["agents"]] == [
+            ("008", "unknown"), ("007", "stale")]
+        for selection in ("007,007", "007,,008", "007,all", ",".join(map(str, range(51)))):
+            call("fleet", origin, selection, code=3)
         call("query", origin, "all", "25", code=3)
         call("query", origin, "007", "101", code=3)
         with tempfile.TemporaryDirectory() as tmp:
@@ -100,6 +105,8 @@ with ThreadingHTTPServer(("127.0.0.1", 0), Manager) as server:
             index.rows = rows
             index.agent = "008"
             call("status", origin, "007", code=5)
+            index.health = [dict(rows[0], openedr_event="endpoint.protection_health")]
+            call("fleet", origin, "007", code=5)
             def old_summary(*args):
                 return {key: value for key, value in empty.items() if key != "healthFreshness"}
 
