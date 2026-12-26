@@ -1,5 +1,6 @@
-"""Local cancellation shared by the endpoint console and containment broker."""
+"""Local inspection and cancellation shared by the console and containment broker."""
 
+import json
 import socket
 import struct
 from contextlib import contextmanager, suppress
@@ -10,6 +11,8 @@ CONTROL_DIRECTORY = Path("/run/all-os-openedr-containment-control")
 PEER_CREDENTIALS = struct.Struct("iII")
 STOP = b"S"
 STOPPED = b"1"
+INFO = b"I"
+INFO_LIMIT = 2048
 
 
 class OperatorStopped(Exception):
@@ -23,8 +26,9 @@ def peer_uid(channel):
 
 
 class StopControl:
-    def __init__(self, listener):
+    def __init__(self, listener, describe):
         self.listener = listener
+        self.describe = describe
         self.request = None
 
     def check(self):
@@ -50,6 +54,11 @@ class StopControl:
             command = b""
         if command == STOP:
             raise OperatorStopped
+        if command == INFO:
+            payload = json.dumps(self.describe(), separators=(",", ":")).encode("ascii") + b"\n"
+            if len(payload) <= INFO_LIMIT:
+                with suppress(OSError):
+                    self.request.sendall(payload)
         self.close()
 
     def acknowledge(self):
@@ -63,7 +72,7 @@ class StopControl:
 
 
 @contextmanager
-def stop_control(launch_id):
+def stop_control(launch_id, describe):
     path = CONTROL_DIRECTORY / launch_id
     with socket.socket(socket.AF_UNIX, socket.SOCK_STREAM) as listener:
         try:
@@ -71,7 +80,7 @@ def stop_control(launch_id):
         except OSError:
             yield None
             return
-        control = StopControl(listener)
+        control = StopControl(listener, describe)
         try:
             try:
                 listener.listen(1)

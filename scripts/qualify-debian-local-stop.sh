@@ -135,6 +135,8 @@ boot_id = Path("/proc/sys/kernel/random/boot_id").read_text().strip()
 digest = hashlib.sha256(Path(ordinary).read_bytes()).hexdigest()
 response = ["/usr/bin/all-os-openedr-response", "local-stop", "--launch-id"]
 list_response = ["/usr/bin/all-os-openedr-response", "local-list"]
+info_response = ["/usr/bin/all-os-openedr-response", "local-launch-info", "--launch-id"]
+uid = int(subprocess.check_output(["id", "-u", account]))
 routes = ((ordinary, []), (intake, ["--intake-only"]))
 
 
@@ -194,6 +196,8 @@ def start(stack, route):
 
 unknown = subprocess.run([*response, "a" * 32], capture_output=True, timeout=8)
 assert unknown.returncode and b"launch_not_running" in unknown.stderr, unknown
+unknown_info = subprocess.run([*info_response, "a" * 32], capture_output=True, timeout=5)
+assert unknown_info.returncode and b"launch_not_running" in unknown_info.stderr, unknown_info
 denied = subprocess.run(["runuser", "-u", account, "--", *list_response], capture_output=True, timeout=8)
 assert denied.returncode and b"requires root" in denied.stderr, denied
 for target_index in (0, 1):
@@ -203,6 +207,9 @@ for target_index in (0, 1):
         survivor, other_launch, survivor_poll = start(stack, routes[1 - target_index])
         denied = subprocess.run(["runuser", "-u", account, "--", *response, launch], capture_output=True, timeout=8)
         assert denied.returncode and b"requires root" in denied.stderr, denied
+        denied_info = subprocess.run(["runuser", "-u", account, "--", *info_response, launch],
+                                     capture_output=True, timeout=5)
+        assert denied_info.returncode and b"requires root" in denied_info.stderr, denied_info
         assert not target_poll.poll(0) and not survivor_poll.poll(0)
         rotated = launch_log.with_name(f"{launch_log.name}.stop-fixture-{os.getpid()}")
         assert not rotated.exists()
@@ -216,6 +223,15 @@ for target_index in (0, 1):
             assert stale.exists()
             listed = subprocess.check_output(list_response, timeout=5).decode().splitlines()
             assert launch in listed and other_launch in listed and stale.name not in listed, listed
+            info = json.loads(subprocess.check_output([*info_response, launch], timeout=5))
+            other_info = json.loads(subprocess.check_output([*info_response, other_launch], timeout=5))
+            for row, expected in ((info, launch), (other_info, other_launch)):
+                assert row == {"launch_id": expected, "requester_uid": uid,
+                               "application": "downloaded file", "sha256": digest, "verdict": "unknown",
+                               "interpreter": None, "python_module": None, "sandbox_pid": row["sandbox_pid"]}, row
+                assert type(row["sandbox_pid"]) is int and row["sandbox_pid"] > 0
+            assert info["sandbox_pid"] != other_info["sandbox_pid"]
+            assert not target_poll.poll(0) and not survivor_poll.poll(0)
             stopped = subprocess.run([*response, launch], capture_output=True, timeout=8)
         finally:
             stale.unlink(missing_ok=True)
@@ -230,6 +246,8 @@ for target_index in (0, 1):
         assert not survivor_poll.poll(0), "The concurrent launch was stopped"
         listed = subprocess.check_output(list_response, timeout=5).decode().splitlines()
         assert launch not in listed and other_launch in listed, listed
+        ended = subprocess.run([*info_response, launch], capture_output=True, timeout=5)
+        assert ended.returncode and b"launch_not_running" in ended.stderr, ended
         _, error = survivor.communicate(input=b"Y", timeout=8)
         assert survivor.returncode == 37 and f"isolated catalog_unknown {other_launch}".encode() in error, error
         repeat = subprocess.run([*response, launch], capture_output=True, timeout=8)
@@ -237,7 +255,7 @@ for target_index in (0, 1):
     receipts = [event["openedr_response_result"] for event in records(audit_log, audit_offset)
                 if event.get("openedr_containment_launch_id") == launch]
     assert receipts == ["authorized", "terminated", "rejected"], receipts
-    print(f"Route {target_index + 1}: listed both launches and stopped the selected app and child after log rotation. "
+    print(f"Route {target_index + 1}: inspected both launches and stopped the selected app and child after log rotation. "
           "The other route returned status 37.")
 PY
 

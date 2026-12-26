@@ -708,7 +708,19 @@ def contain_snapshot(snapshot, options, event, report, *, delegated, streams=Non
         control = None
         launch_id = event.get("openedr_containment_launch_id")
         if delegated and launch_id and "openedr_requester_uid" in event:
-            control = resources.enter_context(stop_control(launch_id))
+            def describe():
+                return {
+                    "launch_id": launch_id,
+                    "requester_uid": event["openedr_requester_uid"],
+                    "application": event["openedr_containment_application"],
+                    "sha256": event["openedr_executable_sha256"],
+                    "verdict": event["openedr_executable_verdict"],
+                    "interpreter": event.get("openedr_containment_interpreter"),
+                    "python_module": event.get("openedr_python_module"),
+                    "sandbox_pid": creation.get("openedr_containment_pid"),
+                }
+
+            control = resources.enter_context(stop_control(launch_id, describe))
 
         def check_cancelled():
             if control is not None:
