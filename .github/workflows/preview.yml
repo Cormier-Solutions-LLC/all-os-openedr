@@ -17,7 +17,7 @@ on:
 permissions:
   contents: read
 concurrency:
-  group: preview-${{ github.workflow }}-${{ github.event_name }}-${{ github.event.pull_request.number || github.ref }}
+  group: preview-${{ github.workflow }}-${{ (github.event_name == 'schedule' || (github.event_name == 'workflow_dispatch' && inputs.channel == 'nightly')) && 'nightly' || github.event_name }}-${{ github.event.pull_request.number || github.ref }}
   cancel-in-progress: false
 jobs:
   maintainer:
@@ -67,6 +67,14 @@ jobs:
             test "$(git rev-list -n 1 "refs/tags/v$version")" = "$GITHUB_SHA"
             git merge-base --is-ancestor "$GITHUB_SHA" origin/main
           else
+            if sh scripts/published-nightly.sh "$GITHUB_SHA"; then
+              echo "A nightly is already published for $GITHUB_SHA."
+              echo 'skip=true' >> "$GITHUB_OUTPUT"
+              exit 0
+            else
+              lookup_status=$?
+              if [[ "$lookup_status" != 1 ]]; then exit "$lookup_status"; fi
+            fi
             [[ "$GITHUB_RUN_NUMBER" =~ ^[1-9][0-9]*$ ]]
             created_at=$(gh api "repos/$GITHUB_REPOSITORY/actions/runs/$GITHUB_RUN_ID" --jq .created_at)
             [[ "$created_at" =~ ^[0-9]{4}-[0-9]{2}-[0-9]{2}T[0-9]{2}:[0-9]{2}:[0-9]{2}Z$ ]]
@@ -75,6 +83,7 @@ jobs:
           fi
           printf 'version=%s\nchannel=%s\n' "$version" "$channel" >> "$GITHUB_OUTPUT"
       - name: Verify Alpine package and OpenRC lifecycle
+        if: steps.version.outputs.skip != 'true'
         shell: bash
         run: |
           git archive HEAD LICENSE.md NOTICE.md all_os_openedr packaging/alpine scripts/check-alpine.sh |
@@ -82,13 +91,13 @@ jobs:
               alpine:3.24.4@sha256:f59abe656b692d901e184be3445e084786602108599d2a51d229c0f5a48c71bf \
               sh -ec 'mkdir /source; tar -xf - -C /source; sh /source/scripts/check-alpine.sh'
       - name: Verify preview
-        if: steps.version.outputs.version == ''
+        if: steps.version.outputs.skip != 'true' && steps.version.outputs.version == ''
         run: sh scripts/check-preview.sh
       - name: Verify Arch package and dependencies
-        if: steps.version.outputs.version == ''
+        if: steps.version.outputs.skip != 'true' && steps.version.outputs.version == ''
         run: sh scripts/build-arch-container.sh --target check --output type=cacheonly
       - name: Verify Debian Bash bundle
-        if: steps.version.outputs.version == ''
+        if: steps.version.outputs.skip != 'true' && steps.version.outputs.version == ''
         run: sh scripts/build-bash-container.sh --target artifacts --output type=cacheonly
       - id: release_assets
         name: Build release assets
