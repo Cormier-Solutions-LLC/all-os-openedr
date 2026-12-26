@@ -264,16 +264,26 @@ def apply(payload_path, signature_path, log):
     return activate_catalog(payload, target, catalog, digest, log, ima_scope=ima_scope)
 
 
-def recover(log):
+def recover(log, *, if_pending=False):
     target, ima_scope = local_enrollment()
     payload, catalog = read_checkpoint(target)
     if catalog is None:
         raise Rejected("checkpoint_missing")
-    _, active = current_catalog(target, has_checkpoint=True, recover_invalid=True)
+    active_digest, active = current_catalog(target, has_checkpoint=True, recover_invalid=True)
     if active.get("revision", 0) > catalog["revision"]:
         raise Rejected("checkpoint_older_than_active")
-    check_sensor_target(target)
+    published_target = check_sensor_target(target)
     digest = hashlib.sha256(payload).hexdigest()
+    if if_pending:
+        try:
+            expected = read_catalog_payload(SIGNED_CATALOG_EXPECTED)
+        except FileNotFoundError:
+            expected = None
+        checkpoint_digest = (digest + "\n").encode("ascii")
+        if expected is not None and expected != checkpoint_digest:
+            raise Rejected("checkpoint_does_not_match_expected_digest")
+        if active_digest == digest and expected == checkpoint_digest and published_target == target:
+            return 0
     publish_expected_catalog(digest)
     return activate_catalog(payload, target, catalog, digest, log,
                             reason="recovered_from_checkpoint", ima_scope=ima_scope)
@@ -285,7 +295,8 @@ def main():
     install = commands.add_parser("apply", help="Verify and install a more recent catalog revision")
     install.add_argument("catalog", type=Path)
     install.add_argument("signature", type=Path)
-    commands.add_parser("recover", help="Restore the latest verified local checkpoint")
+    recovery = commands.add_parser("recover", help="Restore the latest verified local checkpoint")
+    recovery.add_argument("--if-pending", action="store_true", help="Skip an already active checkpoint")
     status = commands.add_parser("status", help="Report the active catalog revision and digest")
     status.add_argument("--record", action="store_true", help="Write the current state to the audit log")
     commands.add_parser("prepare-sensor", help="Initialize public signed policy metadata for an enrolled endpoint")
@@ -297,7 +308,9 @@ def main():
         protected_directory(CATALOG.parent)
         if args.action in ("apply", "recover"):
             with open_log() as log, catalog_lock():
-                return apply(args.catalog, args.signature, log) if args.action == "apply" else recover(log)
+                if args.action == "apply":
+                    return apply(args.catalog, args.signature, log)
+                return recover(log, if_pending=args.if_pending)
         if args.action == "prepare-sensor":
             with catalog_lock():
                 target = local_target()

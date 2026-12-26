@@ -1,0 +1,14 @@
+[Unit]
+Description=Recover pending All OS OpenEDR executable policy
+After=local-fs.target
+ConditionPathExists=/etc/all-os-openedr/executable-policy-checkpoint.json
+
+[Service]
+Type=oneshot
+ExecStart=/usr/bin/all-os-openedr-executable-policy recover --if-pending
+NoNewPrivileges=yes
+UMask=0077
+TimeoutStartSec=2min
+
+[Install]
+WantedBy=multi-user.target
