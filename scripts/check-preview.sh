@@ -18,6 +18,7 @@ import json
 import os
 import re
 import select
+import signal
 import socket
 import struct
 import tempfile
@@ -1684,12 +1685,12 @@ gated_child = (
     "child = os.fork(); "
     "sys.exit(os.waitstatus_to_exitcode(os.waitpid(child, 0)[1])) if child else None; "
     "os.write(int(sys.argv[1]), (json.dumps({'child-pid': os.getpid()}) + '\\n').encode()); "
-    "gate = socket.socket(fileno=int(sys.argv[2])); "
+    "gate = socket.socket(fileno=int(sys.argv[2])); gate.settimeout(8); "
     "assert gate.recv(1) == b'\\x01'; Path(sys.argv[3]).touch()"
 )
 with TemporaryDirectory() as directory:
-    for reject in (False, True):
-        marker = Path(directory) / str(reject)
+    for outcome in ("approve", "reject", "monitor_exit"):
+        marker = Path(directory) / outcome
         auditing = threading.Event()
         finish_audit = threading.Event()
         creation = {}
@@ -1698,7 +1699,7 @@ with TemporaryDirectory() as directory:
             creation.update(identity)
             auditing.set()
             assert finish_audit.wait(5)
-            if reject:
+            if outcome == "reject":
                 raise AuditUnavailable
 
         release, gate = socket.socketpair(socket.AF_UNIX, socket.SOCK_DGRAM)
@@ -1711,9 +1712,17 @@ with TemporaryDirectory() as directory:
                 try:
                     assert auditing.wait(4)
                     assert not marker.exists() and not result.done()
+                    if outcome == "monitor_exit":
+                        child_fd = os.pidfd_open(creation["openedr_containment_pid"])
+                        try:
+                            os.kill(creation["openedr_containment_monitor_pid"], signal.SIGKILL)
+                            assert select.select([child_fd], [], [], 3)[0], "The gated child outlived its monitor"
+                            assert not marker.exists()
+                        finally:
+                            os.close(child_fd)
                 finally:
                     finish_audit.set()
-                if reject:
+                if outcome == "reject":
                     try:
                         result.result(5)
                     except AuditUnavailable:
@@ -1721,6 +1730,8 @@ with TemporaryDirectory() as directory:
                         assert not Path(f"/proc/{creation['openedr_containment_pid']}").exists()
                     else:
                         raise AssertionError("A rejected audit write released the executable")
+                elif outcome == "monitor_exit":
+                    assert result.result(5) == -signal.SIGKILL and not marker.exists()
                 else:
                     assert result.result(5) == 0 and marker.is_file()
 
