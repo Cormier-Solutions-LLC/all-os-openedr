@@ -10,6 +10,7 @@ import os
 import platform
 import re
 import shlex
+import signal
 import socket
 import stat
 import subprocess
@@ -240,7 +241,23 @@ def run_backend(command, descriptors, status_fd, timeout, on_created, *, streams
                 returncode = process.returncode
             finally:
                 if process.poll() is None:
-                    process.kill()
+                    if startup_gate is not None:
+                        # Killing Bubblewrap's monitor alone can leave its child
+                        # waiting on --block-fd and holding the client's pipes.
+                        gated = sandbox_identity(os.pread(status_fd, STATUS_LIMIT, 0))
+                        if gated is not None:
+                            pid = gated["openedr_containment_pid"]
+                            with suppress(ProcessLookupError, FileNotFoundError, subprocess.TimeoutExpired):
+                                child = os.pidfd_open(pid)
+                                try:
+                                    status = Path(f"/proc/{pid}/status").read_bytes().splitlines()
+                                    if f"PPid:\t{process.pid}".encode() in status:
+                                        signal.pidfd_send_signal(child, signal.SIGKILL)
+                                        process.wait(timeout=1)
+                                finally:
+                                    os.close(child)
+                    if process.poll() is None:
+                        process.kill()
     finally:
         # The subprocess is gone before waiting for the audit sink. Preserve record order.
         if observer is not None:

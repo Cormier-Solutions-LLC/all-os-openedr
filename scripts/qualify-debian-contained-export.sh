@@ -244,7 +244,7 @@ runuser -u "$account" -- sha256sum "$local_file" "$remote" "$original" > "$work/
 invoke() {
     program=$1 mode=$2 out=$3
     shift 3
-    runuser -u "$account" -- /usr/bin/all-os-openedr-run "$@" --interactive --download "$program" --argument="$mode" \
+    timeout 30s runuser -u "$account" -- /usr/bin/all-os-openedr-run "$@" --interactive --download "$program" --argument="$mode" \
         --argument="$local_file" --argument="$remote" --document "$original" --export "$out"
 }
 expect_broker_health() {

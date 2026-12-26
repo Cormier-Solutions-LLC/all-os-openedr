@@ -1681,6 +1681,8 @@ with os.fdopen(os.memfd_create("openedr-verify-status", os.MFD_CLOEXEC), "rb") a
 
 gated_child = (
     "import json, os, socket, sys; from pathlib import Path; "
+    "child = os.fork(); "
+    "sys.exit(os.waitstatus_to_exitcode(os.waitpid(child, 0)[1])) if child else None; "
     "os.write(int(sys.argv[1]), (json.dumps({'child-pid': os.getpid()}) + '\\n').encode()); "
     "gate = socket.socket(fileno=int(sys.argv[2])); "
     "assert gate.recv(1) == b'\\x01'; Path(sys.argv[3]).touch()"
@@ -1690,8 +1692,10 @@ with TemporaryDirectory() as directory:
         marker = Path(directory) / str(reject)
         auditing = threading.Event()
         finish_audit = threading.Event()
+        creation = {}
 
-        def write_startup_audit(_):
+        def write_startup_audit(identity):
+            creation.update(identity)
             auditing.set()
             assert finish_audit.wait(5)
             if reject:
@@ -1714,6 +1718,7 @@ with TemporaryDirectory() as directory:
                         result.result(5)
                     except AuditUnavailable:
                         assert not marker.exists()
+                        assert not Path(f"/proc/{creation['openedr_containment_pid']}").exists()
                     else:
                         raise AssertionError("A rejected audit write released the executable")
                 else:
