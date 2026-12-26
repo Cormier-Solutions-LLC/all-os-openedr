@@ -732,11 +732,23 @@ with TemporaryDirectory() as temporary:
     report = Mock()
     with patch("all_os_openedr.containment.trusted_file"), \
             patch("all_os_openedr.containment.read_catalog", side_effect=read_sample_catalog), \
+            patch("all_os_openedr.containment.read_catalog_payload", return_value=(
+                hashlib.sha256(policy_payload).hexdigest() + "\n"
+            ).encode("ascii")) as expected_catalog, \
             patch("all_os_openedr.containment.SIGNED_CATALOG", catalog_path), \
             patch("all_os_openedr.executable.SIGNED_CATALOG_ENROLLMENT", enrollment_path), \
             patch("all_os_openedr.executable.read_catalog_target", return_value=policy_catalog["target"]) as endpoint_target:
         assert load_launch_catalog(catalog_path, event, report, standalone=True) == policy_catalog["verdicts"]
         assert event["openedr_executable_catalog_sha256"] == hashlib.sha256(policy_payload).hexdigest()
+        expected_catalog.return_value = b"0" * 64 + b"\n"
+        assert load_launch_catalog(catalog_path, {}, report, standalone=True) is None
+        assert load_launch_catalog(catalog_path, {}, report, target=policy_catalog["target"]) is None
+        report.assert_called_with({}, "blocked", "catalog_unavailable")
+        expected_catalog.side_effect = FileNotFoundError
+        assert load_launch_catalog(catalog_path, {}, report, target=policy_catalog["target"]) is None
+        expected_catalog.side_effect = None
+        expected_catalog.return_value = (hashlib.sha256(policy_payload).hexdigest() + "\n").encode("ascii")
+        assert load_launch_catalog(catalog_path, {}, report, target=policy_catalog["target"]) == policy_catalog["verdicts"]
         endpoint_target.return_value = "9" * 32
         assert load_launch_catalog(catalog_path, {}, report, standalone=True) is None
         report.assert_called_with({}, "blocked", "catalog_unavailable")

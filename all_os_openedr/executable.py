@@ -24,6 +24,7 @@ POLICY_SIGNER = re.compile(r"[a-zA-Z0-9][a-zA-Z0-9_.@-]{0,63}")
 MAX_POLICY_REVISION = (1 << 53) - 1
 SIGNED_CATALOG = Path("/etc/all-os-openedr-executable-verdicts.json")
 SIGNED_CATALOG_TARGET = SIGNED_CATALOG.with_suffix(".target")
+SIGNED_CATALOG_EXPECTED = SIGNED_CATALOG.with_suffix(".expected")
 SIGNED_CATALOG_ENROLLMENT = Path("/etc/all-os-openedr/executable-policy.json")
 
 
