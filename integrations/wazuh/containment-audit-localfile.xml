@@ -1,4 +1,5 @@
 <localfile>
   <log_format>json</log_format>
   <location>/var/log/all-os-openedr-containment-audit/events.jsonl</location>
+  <only-future-events max-size="16MB">no</only-future-events>
 </localfile>

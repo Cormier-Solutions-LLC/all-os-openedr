@@ -3134,6 +3134,10 @@ with patch("all_os_openedr.endpoint_health.pwd.getpwnam", side_effect=lambda nam
     else:
         raise AssertionError("Intake health accepted an unenrolled account")
 containment = ElementTree.parse(integration / "containment-localfile.xml")
+containment_activity = ElementTree.parse(integration / "containment-audit-localfile.xml")
+for feed in (containment, containment_activity):
+    assert feed.findtext("only-future-events") == "no"
+    assert feed.find("only-future-events").get("max-size") == "16MB"
 assert containment.findtext("location") == "/var/log/all-os-openedr-containment/launches.jsonl"
 assert containment.findtext("log_format") == "json"
 launch_rules = ElementTree.parse(integration / "110100-openedr_rules.xml")
