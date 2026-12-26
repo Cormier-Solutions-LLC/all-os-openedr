@@ -1340,6 +1340,23 @@ The endpoint rechecks the actor and enrollment, sends `SIGKILL` through the Linu
 
 Use the current OpenSearch template for new indices or add the process response mappings to the current dedicated index. The receipts record the PID, UID, boot ID, actor ID, unit, source alert, and response ID.
 
+#### Inspect and stop an enrolled process from the endpoint console
+
+With the same service enrollment configured, a root operator can verify the live process identity while Wazuh is offline. Use the PID selected from local endpoint evidence or the service's current processes.
+
+```sh
+sudo all-os-openedr-response local-process-target --pid "$TARGET_PID" --unit "$TARGET_UNIT"
+```
+
+Review the returned PID, UID, unit, boot ID, and actor ID. Use those values to authorize the exact target:
+
+```sh
+sudo all-os-openedr-response local-terminate --pid "$TARGET_PID" --uid "$TARGET_UID" \
+  --unit "$TARGET_UNIT" --boot-id "$BOOT_ID" --actor-id "$ACTOR_ID"
+```
+
+The response rechecks the enrolled service, credentials, boot, and process identity before signaling through the process descriptor. It prints a response ID and result. A `termination_pending` result means the signal was sent and exit has yet to be confirmed. Console receipts use the `local_console` reason in the existing process response audit. [Debian process descriptors](https://manpages.debian.org/trixie/manpages-dev/pidfd_send_signal.2.en.html)
+
 ### Stop a contained launch from the Debian console
 
 As a local administrator, list live launch IDs from the endpoint console or use the ID from a sandbox creation record. The list reports brokers that answer on their control sockets at the time of the check. A launch can finish before you send the stop. Both commands work with Wazuh offline and after the creation record has rotated out of the retained logs.

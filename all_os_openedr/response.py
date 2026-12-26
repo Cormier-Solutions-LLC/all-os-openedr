@@ -19,7 +19,7 @@ import sys
 import tempfile
 import time
 import uuid
-from contextlib import ExitStack
+from contextlib import ExitStack, contextmanager
 from datetime import datetime, timezone
 from pathlib import Path, PurePosixPath
 
@@ -143,6 +143,17 @@ def valid_quarantine_path(value):
             and path.parts[0] != QUARANTINE and ".." not in path.parts)
 
 
+def valid_process_target(pid, unit):
+    return type(pid) is int and 1 < pid < 1 << 31 and matches(UNIT_NAME, unit)
+
+
+def validate_process_identity(request):
+    require(valid_process_target(request["pid"], request["unit"])
+            and type(request["uid"]) is int and 0 < request["uid"] < 0xFFFFFFFF
+            and matches(VOLUME_ID, request["boot_id"]) and matches(SHA256, request["actor_id"]),
+            "invalid_process_target")
+
+
 def decode_token(token):
     require(isinstance(token, str) and len(token) <= 8192, "invalid_approval")
     parts = token.split(".")
@@ -167,10 +178,7 @@ def decode_token(token):
         require(matches(VOLUME_ID, request["volume"]) and matches(SHA256, request["sha256"])
                 and valid_quarantine_path(request["path"]), "invalid_quarantine_target")
     elif action == "terminate":
-        require(type(request["pid"]) is int and 1 < request["pid"] < 1 << 31
-                and type(request["uid"]) is int and 0 < request["uid"] < 0xFFFFFFFF
-                and matches(VOLUME_ID, request["boot_id"]) and matches(SHA256, request["actor_id"])
-                and matches(UNIT_NAME, request["unit"]), "invalid_process_target")
+        validate_process_identity(request)
     elif action == "stop-launch":
         require(matches(ENDPOINT, request["launch_id"]) and matches(VOLUME_ID, request["boot_id"]),
                 "invalid_containment_target")
@@ -541,29 +549,59 @@ def verify_process_scope(request, pidfd, cgroup):
     trusted_file(CGROUP_ROOT / cgroup.lstrip("/") / "cgroup.procs")
 
 
-def apply_process_response(request, targets):
-    allowed_uid = targets.get(request["unit"]) if isinstance(targets, dict) else None
-    require(type(allowed_uid) is int and allowed_uid == request["uid"], "process_target_not_enrolled")
-    require(BOOT_ID.read_text().strip() == request["boot_id"], "process_boot_mismatch")
-    approval_age(request)
-    cgroup = f"/system.slice/{request['unit']}"
+def process_target_uid(unit, targets):
+    uid = targets.get(unit) if isinstance(targets, dict) else None
+    require(type(uid) is int and 0 < uid < 0xFFFFFFFF, "process_target_not_enrolled")
+    return uid
+
+
+@contextmanager
+def process_descriptor(pid):
     try:
-        pidfd = os.pidfd_open(request["pid"])
+        pidfd = os.pidfd_open(pid)
     except ProcessLookupError:
         raise ValueError("process_not_running") from None
     try:
-        verify_process_scope(request, pidfd, cgroup)
+        yield pidfd
+    finally:
+        os.close(pidfd)
+
+
+def inspect_local_process(pid, unit, targets):
+    require(valid_process_target(pid, unit), "invalid_process_target")
+    uid = process_target_uid(unit, targets)
+    boot_id = BOOT_ID.read_text().strip()
+    with process_descriptor(pid) as pidfd:
+        actor_id = actor_snapshot(pid, pidfd, boot_id).get("openedr_file_actor_id")
+        require(matches(SHA256, actor_id), "process_identity_unavailable")
+        identity = {"pid": pid, "uid": uid, "unit": unit, "boot_id": boot_id, "actor_id": actor_id}
+        verify_process_scope(identity, pidfd, f"/system.slice/{unit}")
+    return identity
+
+
+def apply_process_response(request, targets, *, local=False):
+    if local:
+        validate_process_identity(request)
+    require(process_target_uid(request["unit"], targets) == request["uid"], "process_target_not_enrolled")
+    require(BOOT_ID.read_text().strip() == request["boot_id"], "process_boot_mismatch")
+    if not local:
         approval_age(request)
-        consume_approval(request)
-        audit("authorized", request)
+    cgroup = f"/system.slice/{request['unit']}"
+    reason = "local_console" if local else None
+    with process_descriptor(request["pid"]) as pidfd:
+        verify_process_scope(request, pidfd, cgroup)
+        if not local:
+            approval_age(request)
+            consume_approval(request)
+        audit("authorized", request, reason)
         verify_process_scope(request, pidfd, cgroup)
         signal.pidfd_send_signal(pidfd, signal.SIGKILL)
         poller = select.poll()
         poller.register(pidfd, select.POLLIN)
         confirmed = any(events & select.POLLIN for _, events in poller.poll(5000))
-        audit("terminated" if confirmed else "termination_pending", request)
-    finally:
-        os.close(pidfd)
+        result = "terminated" if confirmed else "termination_pending"
+        audit(result, request, reason)
+        return result
 
 
 def live_containment_launches():
@@ -626,7 +664,7 @@ def apply_containment_stop(request, *, allowed=False):
 
 
 def serve(local_release, local_restore=None, *, expected_lease=None, local_stop=None,
-          local_isolate=None, local_renew=None, local_quarantine=None):
+          local_isolate=None, local_renew=None, local_quarantine=None, local_terminate=None):
     request = None
     audit_ready = False
     os.umask(0o077)
@@ -639,7 +677,7 @@ def serve(local_release, local_restore=None, *, expected_lease=None, local_stop=
             apply_containment_stop(request)
             return 0
         local_operation = local_release or any(value is not None for value in (
-            local_restore, local_isolate, local_renew, local_quarantine,
+            local_restore, local_isolate, local_renew, local_quarantine, local_terminate,
         ))
         if not local_operation:
             candidate, payload, signature = approval_from_wazuh()
@@ -681,6 +719,13 @@ def serve(local_release, local_restore=None, *, expected_lease=None, local_stop=
                 request["agent"] = agent
                 apply_file_response(request, config.get("quarantine"), local=True)
                 return 0
+            if local_terminate is not None:
+                request = {**local_terminate, "action": "terminate", "lease": uuid.uuid4().hex}
+                _, agent, _, config = load_config(check_enrollment=False)
+                request["agent"] = agent
+                result = apply_process_response(request, config.get("process_targets"), local=True)
+                print(json.dumps({"response_id": request["lease"], "result": result}))
+                return 0 if result == "terminated" else 1
             endpoint, agent, peers, config = load_config()
             require((candidate["endpoint"], candidate["agent"]) == (endpoint, agent), "wrong_endpoint")
             verify(candidate, payload, signature)
@@ -763,6 +808,15 @@ def main():
     local_quarantine.add_argument("--sha256", required=True, help="expected executable digest")
     local_restore = options.add_parser("local-restore")
     local_restore.add_argument("--lease", required=True, help="ID printed when the file was quarantined")
+    local_target = options.add_parser("local-process-target", help="inspect a process in an enrolled service")
+    local_target.add_argument("--pid", type=int, required=True)
+    local_target.add_argument("--unit", required=True, help="enrolled systemd service unit")
+    local_terminate = options.add_parser("local-terminate", help="terminate the exact inspected process")
+    local_terminate.add_argument("--pid", type=int, required=True)
+    local_terminate.add_argument("--uid", type=int, required=True)
+    local_terminate.add_argument("--unit", required=True)
+    local_terminate.add_argument("--boot-id", required=True)
+    local_terminate.add_argument("--actor-id", required=True)
     local_stop = options.add_parser("local-stop")
     local_stop.add_argument("--launch-id", required=True, help="live brokered containment launch ID")
     options.add_parser("local-list", help="list live brokered containment launch IDs")
@@ -819,6 +873,16 @@ def main():
         if parsed.lease is not None and not matches(ENDPOINT, parsed.lease):
             parser.error("invalid network isolation lease ID")
         return serve(True, expected_lease=parsed.lease)
+    if parsed.operation == "local-process-target":
+        try:
+            _, _, _, config = load_config(check_enrollment=False)
+            identity = inspect_local_process(parsed.pid, parsed.unit, config.get("process_targets"))
+        except (KeyError, OSError, ValueError) as error:
+            parser.error(f"cannot inspect process target: {error}")
+        print(json.dumps(identity))
+        return 0
+    if parsed.operation == "local-terminate":
+        return serve(False, local_terminate={field: getattr(parsed, field) for field in PROCESS_FIELDS})
     if parsed.operation == "local-stop":
         if not matches(ENDPOINT, parsed.launch_id):
             parser.error("invalid containment launch ID")
