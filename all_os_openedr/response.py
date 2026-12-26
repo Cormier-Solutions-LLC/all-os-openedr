@@ -348,25 +348,40 @@ def approval_age(request):
     return age_ms
 
 
-def renew_isolation(request):
-    lease, elements = isolation_table()
-    require(lease == request["lease"], "wrong_active_lease")
+def isolation_expiries(elements):
     expires = {}
     for element in elements:
         data = element.get("elem") if isinstance(element, dict) else None
         require(isinstance(data, dict) and data.get("val") in ("ipv4", "ipv6")
-                and type(data.get("expires")) is int and data["expires"] > 0
+                and type(data.get("expires")) is int and data["expires"] >= 0
                 and data["val"] not in expires, "isolation_lease_not_active")
         expires[data["val"]] = data["expires"]
-    require(expires.keys() == {"ipv4", "ipv6"}, "isolation_lease_not_active")
+    return expires
+
+
+def local_isolation_status():
+    lease, elements = isolation_table()
+    remaining = isolation_expiries(elements)
+    status = "inactive"
+    if remaining:
+        status = "active" if remaining.keys() == {"ipv4", "ipv6"} else "degraded"
+    return {"status": status, "lease": lease, "remaining_seconds": remaining}
+
+
+def renew_isolation(request, *, local=False):
+    lease, elements = isolation_table()
+    require(lease == request["lease"], "wrong_active_lease")
+    expires = isolation_expiries(elements)
+    require(expires.keys() == {"ipv4", "ipv6"} and min(expires.values()) > 0, "isolation_lease_not_active")
     duration_ms = request["seconds"] * 1000
     age_ms = approval_age(request)
     # nft's JSON expiry is rounded down to whole seconds.
     previous_remaining_ms = (max(expires.values()) + 1) * 1000
     previous_deadline_ms = time.monotonic_ns() // 1_000_000 + previous_remaining_ms
     require(duration_ms - age_ms > previous_remaining_ms, "renewal_does_not_extend")
-    consume_approval(request)
-    audit("authorized", request)
+    if not local:
+        consume_approval(request)
+    audit("local_authorized" if local else "authorized", request)
     elapsed_ms = max(age_ms, time.time_ns() // 1_000_000 - request["issued_ms"])
     remaining_ms = duration_ms - elapsed_ms
     require(remaining_ms > 0, "approval_expired")
@@ -375,7 +390,7 @@ def renew_isolation(request):
     # Recreate both timed elements in one batch without changing any rules.
     nft("-f", "-", script=f"delete element {TABLE} lease {{ ipv4, ipv6 }}\n"
                           f"{add_lease_elements(remaining_ms)}\n")
-    audit("renewed", request)
+    audit("local_renewed" if local else "renewed", request)
 
 
 def apply(request, peers):
@@ -604,7 +619,8 @@ def apply_containment_stop(request, *, allowed=False):
         print(f"stopped {launch_id}")
 
 
-def serve(local_release, local_restore=None, *, expected_lease=None, local_stop=None, local_isolate=None):
+def serve(local_release, local_restore=None, *, expected_lease=None, local_stop=None,
+          local_isolate=None, local_renew=None):
     request = None
     audit_ready = False
     os.umask(0o077)
@@ -616,7 +632,7 @@ def serve(local_release, local_restore=None, *, expected_lease=None, local_stop=
             request = {"action": "local-stop", "launch_id": local_stop}
             apply_containment_stop(request)
             return 0
-        if not local_release and local_restore is None and local_isolate is None:
+        if not local_release and local_restore is None and local_isolate is None and local_renew is None:
             candidate, payload, signature = approval_from_wazuh()
         with (STATE / "lock").open("a") as lock:
             fcntl.flock(lock, fcntl.LOCK_EX)
@@ -636,6 +652,14 @@ def serve(local_release, local_restore=None, *, expected_lease=None, local_stop=
                 _, agent, peers, _ = load_config(check_enrollment=False)
                 request["agent"] = agent
                 apply_local_isolation(request, peers, local_isolate)
+                return 0
+            if local_renew is not None:
+                lease, seconds = local_renew
+                request = {"action": "local-renew", "lease": lease}
+                require(matches(ENDPOINT, lease), "invalid_isolation_lease")
+                require(type(seconds) is int and 1 <= seconds <= MAX_DURATION, "invalid_isolation_duration")
+                request.update(seconds=seconds, issued_ms=time.time_ns() // 1_000_000)
+                renew_isolation(request, local=True)
                 return 0
             endpoint, agent, peers, config = load_config(check_enrollment=local_restore is None)
             if local_restore is not None:
@@ -711,6 +735,10 @@ def main():
     options.add_parser("receive")
     local_isolate = options.add_parser("local-isolate", help="isolate the endpoint from its root console")
     local_isolate.add_argument("--seconds", type=int, required=True, help=f"isolation duration from 1 to {MAX_DURATION} seconds")
+    local_renew = options.add_parser("local-renew", help="extend a matching active lease from the root console")
+    local_renew.add_argument("--lease", required=True, help="current network isolation lease ID")
+    local_renew.add_argument("--seconds", type=int, required=True, help=f"duration from now, from 1 to {MAX_DURATION} seconds")
+    options.add_parser("local-isolation-status", help="show the current kernel lease and remaining timers")
     local_release = options.add_parser("local-release")
     local_release.add_argument("--lease", help="release only the specified network isolation lease")
     local_restore = options.add_parser("local-restore")
@@ -752,10 +780,21 @@ def main():
         except (KeyError, OSError, ValueError) as error:
             parser.error(f"cannot list containment launches: {error}")
         return 0
-    if parsed.operation == "local-isolate":
+    if parsed.operation == "local-isolation-status":
+        try:
+            status = local_isolation_status()
+        except (KeyError, OSError, ValueError, subprocess.SubprocessError) as error:
+            parser.error(f"cannot read network isolation status: {error}")
+        print(json.dumps(status))
+        return 1 if status["status"] == "degraded" else 0
+    if parsed.operation in ("local-isolate", "local-renew"):
         if not 1 <= parsed.seconds <= MAX_DURATION:
             parser.error(f"isolation duration must be between 1 and {MAX_DURATION} seconds")
-        return serve(False, local_isolate=parsed.seconds)
+        if parsed.operation == "local-isolate":
+            return serve(False, local_isolate=parsed.seconds)
+        if not matches(ENDPOINT, parsed.lease):
+            parser.error("invalid network isolation lease ID")
+        return serve(False, local_renew=(parsed.lease, parsed.seconds))
     if parsed.operation == "local-release":
         if parsed.lease is not None and not matches(ENDPOINT, parsed.lease):
             parser.error("invalid network isolation lease ID")

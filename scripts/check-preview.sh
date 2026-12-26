@@ -69,7 +69,7 @@ from all_os_openedr.protocol_observations import CLOSED_SOCKET, HEADER_BYTES, SY
 from all_os_openedr.removable_copies import PATH_BYTES, TransferLog, TransferTrace, Volume
 from all_os_openedr.removable_storage import Mount, RemovableStorage
 from all_os_openedr.response import (
-    apply, apply_containment_stop, apply_process_response, decode_token, isolation_rules, manager_peers,
+    apply, apply_containment_stop, apply_process_response, decode_token, isolation_rules, local_isolation_status, manager_peers,
     move_without_replacing, serve,
 )
 from all_os_openedr import containment_lookup, sandbox_audit
@@ -1417,6 +1417,48 @@ with (TemporaryDirectory() as directory, patch("all_os_openedr.response.STATE", 
     receipt.side_effect = OSError("cannot write audit")
     assert serve(False, local_isolate=80) == 1
     firewall.assert_not_called()
+
+with patch("all_os_openedr.response.isolation_table") as table:
+    for current, timers, state, remaining in (
+        (None, [], "inactive", {}),
+        (lease, [], "inactive", {}),
+        (lease, timed_elements[:1], "degraded", {"ipv4": timed_elements[0]["elem"]["expires"]}),
+        (lease, [{"elem": {"val": "ipv4", "expires": 0}}, timed_elements[1]], "active",
+         {"ipv4": 0, "ipv6": timed_elements[1]["elem"]["expires"]}),
+    ):
+        table.return_value = current, timers
+        assert local_isolation_status() == {"status": state, "lease": current, "remaining_seconds": remaining}
+
+with (TemporaryDirectory() as directory, patch("all_os_openedr.response.STATE", Path(directory)),
+      patch("all_os_openedr.response.private_directory"), patch("all_os_openedr.response.os.umask"),
+      patch("all_os_openedr.response.approval_from_wazuh") as remote,
+      patch("all_os_openedr.response.consume_approval") as replay, patch("all_os_openedr.response.load_config") as config,
+      patch("all_os_openedr.response.isolation_table") as table, patch("all_os_openedr.response.nft") as firewall,
+      patch("all_os_openedr.response.audit") as receipt):
+    for current, timers, seconds, reason in (
+        (other_lease, timed_elements, 120, "wrong_active_lease"),
+        (lease, timed_elements[:1], 120, "isolation_lease_not_active"),
+        (lease, [], 120, "isolation_lease_not_active"),
+        (lease, timed_elements, 1, "renewal_does_not_extend"),
+    ):
+        table.return_value = current, timers
+        assert serve(False, local_renew=(lease, seconds)) == 1
+        firewall.assert_not_called()
+        assert receipt.call_args.args[-1] == reason
+
+    table.return_value = lease, timed_elements
+    receipt.reset_mock()
+    with (patch("all_os_openedr.response.time.time_ns", return_value=5_000_000_000),
+          patch("all_os_openedr.response.time.monotonic_ns", return_value=10_000_000_000)):
+        assert serve(False, local_renew=(lease, 120)) == 0
+    request = {"action": "local-renew", "lease": lease, "seconds": 120, "issued_ms": 5000}
+    assert receipt.call_args_list == [call("local_authorized", request), call("local_renewed", request)]
+    firewall.assert_called_once()
+    assert "120000ms" in firewall.call_args.kwargs["script"]
+    assert "add rule" not in firewall.call_args.kwargs["script"]
+    remote.assert_not_called()
+    replay.assert_not_called()
+    config.assert_not_called()
 
 audit_feed = ElementTree.parse(integration / "audit-localfile.xml")
 assert audit_feed.findtext("location") == "/var/log/audit/audit.log"
