@@ -52,6 +52,7 @@ SENSORS = {
     "protocol": "all-os-openedr-protocol.service",
 }
 HEALTHY_SENSOR_STATES = {"active", "disabled", "masked"}
+EXECUTABLE_SENSOR_PROFILE = "all-os-openedr-executable-sensor (enforce)"
 
 
 def broker_health(*, intake=False):
@@ -219,10 +220,23 @@ def sensor_status(properties):
     return "unavailable"
 
 
+def executable_sensor_profile(properties):
+    try:
+        pid = int(properties.get("MainPID", "0"))
+        if pid <= 0:
+            return "profile_unverified"
+        label = Path(f"/proc/{pid}/attr/apparmor/current").read_text(encoding="ascii").strip("\x00\n")
+    except (OSError, ValueError):
+        return "profile_unverified"
+    if not label:
+        return "profile_unverified"
+    return "active" if label == EXECUTABLE_SENSOR_PROFILE else "profile_not_enforced"
+
+
 def sensor_health():
     command = [
         "/usr/bin/systemctl", "show", "--no-pager",
-        "--property=Id,LoadState,UnitFileState,ActiveState,SubState", *SENSORS.values(),
+        "--property=Id,LoadState,UnitFileState,ActiveState,SubState,MainPID", *SENSORS.values(),
     ]
     try:
         result = subprocess.run(command, capture_output=True, text=True, timeout=3, check=False)
@@ -234,7 +248,10 @@ def sensor_health():
             properties = dict(line.split("=", 1) for line in block.splitlines() if "=" in line)
             if name := properties.get("Id"):
                 records[name] = properties
-    return {name: sensor_status(records.get(unit, {})) for name, unit in SENSORS.items()}
+    states = {name: sensor_status(records.get(unit, {})) for name, unit in SENSORS.items()}
+    if states["executable"] == "active":
+        states["executable"] = executable_sensor_profile(records[SENSORS["executable"]])
+    return states
 
 
 def sample():
