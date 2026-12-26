@@ -1,7 +1,12 @@
-# all-os-openedr portable CLI
+# All OS OpenEDR portable CLI
 
-From this directory, run `dotnet build -c Release` once with the .NET 10 SDK.
-Run `dotnet bin/Release/net10.0/all-os-openedr.dll --help`. Examples assume this directory.
+Building from source requires the private Cormier.Common.CliHost 1.0.0-local.2
+package built from Common.UI/portable-cli/CliHost. Set the CliHostFeed environment
+variable to its absolute local feed directory before restoring. The installed tool
+includes the tested host assembly and does not need the source feed.
+
+From this directory, run `dotnet build -c Release` once with the .NET 11 SDK.
+Run `dotnet bin/Release/net11.0/all-os-openedr.dll --help`. Examples assume this directory.
 Try `python smoke.py` for a working assistant client and contract test.
 
 Read anonymous Linux preview events.jsonl files offline. Counts only and no agent changes. Repeated IDs count once. Missing telemetry is unknown and gaps indicate incomplete observations. No endpoint components or binaries are redistributed.
@@ -20,6 +25,17 @@ Stderr carries newline-delimited JSON progress. Ignore additional fields in v1.
 Exit codes are 0 success, 2 usage, 3 rejected input or operation, 4 file access,
 5 connection failure, 130 cancelled. Human formatting is for display only.
 
-Use the same framework-dependent Release output for both online delivery channels.
-No runtime is bundled. This project neither registers an offer nor changes licensing.
-Target Windows and Linux x64 and macOS arm64. Distribution requires separate qualification.
+## Independent installation
+
+From this directory with the stable .NET 11 SDK, build a local tool package
+and install into a new private directory. These examples use the local
+engineering version, with no remote tool feed or global installation.
+
+    dotnet pack -c Release -o ./bin/feed
+    dotnet tool install Portfolio.Cli.all-os-openedr --version 0.1.0-local.3 --tool-path ./bin/tools --source ./bin/feed
+    ./bin/tools/all-os-openedr discover --json --non-interactive
+    dotnet tool uninstall Portfolio.Cli.all-os-openedr --tool-path ./bin/tools
+
+On Windows use the generated .exe. Run commands from this project directory
+for the relative example inputs. The tool uses an installed .NET 11 runtime.
+It does not grant product access, install a runtime or register an update feed.

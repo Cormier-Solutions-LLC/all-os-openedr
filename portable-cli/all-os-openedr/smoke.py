@@ -5,11 +5,12 @@ from pathlib import Path
 import subprocess
 import tempfile
 
-dll = os.environ.get("CLI_DLL", "bin/Release/net10.0/all-os-openedr.dll")
+dll = os.environ.get("CLI_DLL", "bin/Release/net11.0/all-os-openedr.dll")
 
 def call(*args, code=0, human=False):
     flags = [] if human else ["--json", "--non-interactive"]
-    p = subprocess.run([os.getenv("DOTNET", "dotnet"), dll, *args, *flags],
+    entry = [os.environ["CLI_TOOL"]] if "CLI_TOOL" in os.environ else [os.getenv("DOTNET", "dotnet"), dll]
+    p = subprocess.run([*entry, *args, *flags],
                        stdin=subprocess.DEVNULL, capture_output=True, timeout=45)
     assert p.returncode == code, (args, p.returncode, p.stdout, p.stderr)
     if human:
@@ -28,7 +29,13 @@ def call(*args, code=0, human=False):
         assert events[0]["stage"] == "started" and events[-1]["stage"] == "completed"
     return doc["result"]
 
-commands = call("discover")["commands"]
+manifest = call("discover")
+assert manifest["hostVersion"] == "1.0.0-local.2"
+assert manifest["displayName"] == "All OS OpenEDR" and manifest["commandName"] == "all-os-openedr"
+help_text = call("--help", human=True)
+assert help_text.startswith(manifest["displayName"] + " - ") and "Cormier" not in help_text
+assert manifest["commandName"] + " " + manifest["commands"][0]["name"] in help_text
+commands = manifest["commands"]
 assert commands[0]["name"] in call("--help", human=True)
 example = [commands[0]["name"], *commands[0]["example"]]
 result = call(*example)
