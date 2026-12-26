@@ -12,8 +12,12 @@ on:
       channel:
         description: Release channel
         type: choice
-        options: [nightly, stable]
+        options: [nightly, stable, wiki]
         default: nightly
+      wiki_tag:
+        description: Published release tag to republish when channel is wiki
+        type: string
+        required: false
 permissions:
   contents: read
 concurrency:
@@ -130,6 +134,8 @@ jobs:
       cancel-in-progress: false
     runs-on: ubuntu-24.04
     timeout-minutes: 15
+    outputs:
+      tag: ${{ steps.publication.outputs.tag }}
     permissions:
       contents: write
       pull-requests: read
@@ -142,7 +148,8 @@ jobs:
         with:
           name: all-os-openedr-${{ needs.maintainer.outputs.version }}
           path: ${{ steps.staging.outputs.path }}
-      - name: Validate and publish
+      - id: publication
+        name: Validate and publish
         env:
           GH_TOKEN: ${{ github.token }}
           VERSION: ${{ needs.maintainer.outputs.version }}
@@ -211,6 +218,7 @@ jobs:
             gh release download "$tag" --repo "$GITHUB_REPOSITORY" --pattern "*$VERSION*" --dir "$published_dir"
             cd "$published_dir"
             sha256sum --check "SHA256SUMS-$VERSION.txt"
+            printf 'tag=%s\n' "$tag" >> "$GITHUB_OUTPUT"
             exit 0
           fi
           previous_tag=$(gh api --paginate "repos/$GITHUB_REPOSITORY/releases?per_page=100" \
@@ -235,3 +243,53 @@ jobs:
           upgrade="Verify the selected versioned asset against the published checksum manifest. Follow the [installation guide]($guide) for your platform and keep any optional bundles on the same version."
           printf -v notes '## Changes\n\n%s\n\n## Upgrade\n\n%s\n\n## Known limitations\n\nThe management API is read-only. %s' "$changes" "$upgrade" "$notes"
           gh release create "$tag" ./* --repo "$GITHUB_REPOSITORY" --title "All OS OpenEDR $VERSION" --notes "$notes" "${options[@]}"
+          printf 'tag=%s\n' "$tag" >> "$GITHUB_OUTPUT"
+  publish_wiki:
+    name: Publish release wiki
+    needs: publish
+    if: >-
+      always() && !cancelled() &&
+      github.repository == 'Cormier-Solutions-LLC/all-os-openedr' &&
+      github.actor == 'cormierconsulting' && github.triggering_actor == 'cormierconsulting' &&
+      ((needs.publish.result == 'success' && needs.publish.outputs.tag != '') ||
+       (github.event_name == 'workflow_dispatch' && inputs.channel == 'wiki' &&
+        github.ref == 'refs/heads/main' && inputs.wiki_tag != ''))
+    concurrency:
+      group: openedr-release-wiki
+      cancel-in-progress: false
+    runs-on: ubuntu-24.04
+    timeout-minutes: 5
+    permissions:
+      contents: write
+    steps:
+      - uses: actions/checkout@34e114876b0b11c390a56381ad16ebd13914f8d5
+        with:
+          persist-credentials: false
+      - name: Publish and verify the versioned wiki page
+        env:
+          GH_TOKEN: ${{ secrets.OPENEDR_WIKI_TOKEN || github.token }}
+          TAG: ${{ needs.publish.outputs.tag || inputs.wiki_tag }}
+          GIT_TERMINAL_PROMPT: "0"
+        shell: bash
+        run: |
+          set -euo pipefail
+          wiki=$(mktemp -d "$RUNNER_TEMP/openedr-wiki.XXXXXX")
+          remote="https://github.com/$GITHUB_REPOSITORY.wiki.git"
+          auth=(-c credential.helper= -c 'credential.helper=!gh auth git-credential')
+          git "${auth[@]}" clone "$remote" "$wiki"
+          python3 scripts/render-release-wiki.py "$TAG" "$wiki"
+          git -C "$wiki" add -- "Release-$TAG.md" Release-Index.md
+          if ! git -C "$wiki" diff --cached --quiet; then
+            git -C "$wiki" -c user.name='github-actions[bot]' \
+              -c user.email='41898282+github-actions[bot]@users.noreply.github.com' \
+              commit -m "Publish OpenEDR $TAG release notes"
+            if ! git "${auth[@]}" -C "$wiki" push origin HEAD; then
+              echo "::error::Wiki Git push failed. Retry with the wiki channel after restoring write access."
+              exit 1
+            fi
+          fi
+          branch=$(git -C "$wiki" symbolic-ref HEAD)
+          published=$(git "${auth[@]}" ls-remote "$remote" "$branch" | cut -f1)
+          test "$published" = "$(git -C "$wiki" rev-parse HEAD)"
+          printf 'Published [wiki release notes](https://github.com/%s/wiki/Release-%s).\n' \
+            "$GITHUB_REPOSITORY" "$TAG" >> "$GITHUB_STEP_SUMMARY"
