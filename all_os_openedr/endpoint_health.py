@@ -18,7 +18,7 @@ from .download_intake import intake_mount_flags
 from .evidence_log import exclusive_log, rotate_evidence
 from .apparmor_policy import (
     WORKSPACE_POLICY, WORKSPACE_STANDALONE, active_workspace_profiles, parse_workspace_interpreters,
-    trusted_file, workspace_profile_labels,
+    trusted_file, workspace_profile_labels, workspace_runtime_grants,
 )
 from .ima_policy import BOOT_POLICY, boot_policy_bytes, select_filesystem
 from .ima_probe import (
@@ -203,7 +203,7 @@ def workspace_health():
             return "policy_unverified"
         trusted_file(WORKSPACE_POLICY)
         policy = read_local_file(WORKSPACE_POLICY, MAX_POLICY).decode("utf-8").removesuffix("\n")
-        protected, _, _ = parse_workspace_interpreters(policy)
+        protected, include_node, include_perl = parse_workspace_interpreters(policy)
     except (OSError, ValueError, RuntimeError):
         return "policy_unverified"
     if any(os.path.lexists(WORKSPACE_POLICY.parent / mode / WORKSPACE_POLICY.name)
@@ -220,6 +220,9 @@ def workspace_health():
     for path in enrolled_paths:
         if path not in protected_paths and protected_paths.isdisjoint(path.parents):
             return "workspace_not_covered"
+    runtimes = workspace_runtime_grants(downloads)
+    if ("node" in runtimes and not include_node) or ("perl" in runtimes and not include_perl):
+        return "interpreter_not_covered"
     return "enforcing"
 
 

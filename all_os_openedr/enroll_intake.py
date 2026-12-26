@@ -21,7 +21,7 @@ from .apparmor_policy import (
     ATD_PROFILE, CRON_PROFILE, WORKSPACE_LAUNCHERS, WORKSPACE_POLICY, WORKSPACE_STANDALONE, active_workspace_profiles,
     render_atd_profile, render_cron_profile, workspace_profile_labels,
     render_scheduler_dropin, render_scheduler_pam, render_user_manager_dropin, render_user_manager_profile,
-    parse_workspace_interpreters, render_workspace_interpreters, trusted_file,
+    parse_workspace_interpreters, render_workspace_interpreters, trusted_file, workspace_runtime_grants,
 )
 from .containment import node_runtime_bindings, perl_runtime_bindings, python_runtime_bindings, runtime_library_bindings
 from .download_intake import file_identity, intake_mount_flags
@@ -721,7 +721,9 @@ def configure_ordinary_folder(account, folder, *, allow_python=False, allow_node
         launch_policy_contents(policy)
         # Apply denials before allowing the broker to serve the new path.
         # Keep earlier denials if the broker update fails or a removal awaits explicit refresh.
-        install_workspace_apparmor(workspace_apparmor_folders(policy), preserve_folders=True)
+        workspace_folders, runtimes = workspace_apparmor_scope(policy)
+        install_workspace_apparmor(workspace_folders, include_node="node" in runtimes, include_perl="perl" in runtimes,
+                                   preserve_folders=True)
     if before != folders.get(uid) or enable_python or update_node or update_perl or paths != old_projects:
         write_launch_policy(policy, broker, group, previous=contents)
     elif enforce:
@@ -758,7 +760,7 @@ def use_signed_catalog():
                       "revision": signed["revision"], "sha256": digest}))
 
 
-def workspace_apparmor_folders(policy=None):
+def workspace_apparmor_scope(policy=None):
     if policy is None:
         _, policy = stored_policy()
     _, volume, _, _, downloads = parse_policy(policy)
@@ -786,7 +788,7 @@ def workspace_apparmor_folders(policy=None):
                     or not path.is_dir() or path.stat().st_uid != account.pw_uid):
                 raise ValueError(f"Workspace ownership or path changed: {folder}")
             folders.append(folder)
-    return folders
+    return folders, workspace_runtime_grants(downloads)
 
 
 def load_workspace_policy(operation, contents):
@@ -1205,8 +1207,9 @@ def main():
                 use_signed_catalog()
                 return 0
             if args.command == "workspace-apparmor-profile":
-                folders = workspace_apparmor_folders()
-                options = {"include_node": args.include_node, "include_perl": args.include_perl}
+                folders, runtimes = workspace_apparmor_scope()
+                options = {"include_node": args.include_node or "node" in runtimes,
+                           "include_perl": args.include_perl or "perl" in runtimes}
                 if args.install:
                     print(json.dumps(install_workspace_apparmor(folders, **options)))
                 else:

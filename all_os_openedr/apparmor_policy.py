@@ -164,6 +164,12 @@ def parse_workspace_interpreters(profile):
     raise ValueError("Existing workspace AppArmor policy differs from the generated policy")
 
 
+def workspace_runtime_grants(downloads):
+    accounts = {int(uid) for uid, folders in downloads.get("workspaces", {}).items() if folders}
+    accounts.difference_update(downloads.get("pending_uids", ()))
+    return {runtime for runtime in ("node", "perl") if not accounts.isdisjoint(downloads.get(f"{runtime}_uids", ()))}
+
+
 def workspace_profile_labels(*, standalone=True):
     names = (WORKSPACE_STOCK, *(entry[0] for entry in WORKSPACE_LAUNCHERS))
     if standalone:
