@@ -170,6 +170,24 @@ class AuditUnavailable(Exception):
     """The containment audit destination rejected a record."""
 
 
+def gated_child_handle(identity, monitor_pid):
+    if identity is None:
+        return None
+    pid = identity["openedr_containment_pid"]
+    with suppress(ProcessLookupError, FileNotFoundError):
+        child = os.pidfd_open(pid)
+        retained = False
+        try:
+            status = Path(f"/proc/{pid}/status").read_bytes().splitlines()
+            retained = f"PPid:\t{monitor_pid}".encode() in status
+            if retained:
+                return child
+        finally:
+            if not retained:
+                os.close(child)
+    return None
+
+
 def run_backend(command, descriptors, status_fd, timeout, on_created, *, streams=None, cancelled=None,
                 startup_gate=None):
     audit_failed = threading.Event()
@@ -198,6 +216,7 @@ def run_backend(command, descriptors, status_fd, timeout, on_created, *, streams
         ) as process:
             deadline = time.monotonic() + timeout
             identity = None
+            child = None
             try:
                 while process.poll() is None:
                     if cancelled is not None and cancelled():
@@ -213,6 +232,10 @@ def run_backend(command, descriptors, status_fd, timeout, on_created, *, streams
                     # A short-lived child can write the status and exit between reads.
                     identity = sandbox_identity(os.pread(status_fd, STATUS_LIMIT, 0))
                 if identity is not None:
+                    if startup_gate is not None:
+                        child = gated_child_handle(identity, process.pid)
+                        if child is None:
+                            raise ProcessLookupError(errno.ESRCH, "Cannot track the sandbox startup child")
                     identity.update({
                         "openedr_containment_monitor_pid": process.pid,
                         "openedr_containment_fork_after_ns": spawn_ns,
@@ -240,22 +263,20 @@ def run_backend(command, descriptors, status_fd, timeout, on_created, *, streams
                         raise ClientDisconnected
                 returncode = process.returncode
             finally:
-                if process.poll() is None:
+                try:
                     if startup_gate is not None:
-                        # Killing Bubblewrap's monitor alone can leave its child
-                        # waiting on --block-fd and holding the client's pipes.
-                        gated = sandbox_identity(os.pread(status_fd, STATUS_LIMIT, 0))
-                        if gated is not None:
-                            pid = gated["openedr_containment_pid"]
-                            with suppress(ProcessLookupError, FileNotFoundError, subprocess.TimeoutExpired):
-                                child = os.pidfd_open(pid)
-                                try:
-                                    status = Path(f"/proc/{pid}/status").read_bytes().splitlines()
-                                    if f"PPid:\t{process.pid}".encode() in status:
-                                        signal.pidfd_send_signal(child, signal.SIGKILL)
-                                        process.wait(timeout=1)
-                                finally:
-                                    os.close(child)
+                        if child is None and process.poll() is None:
+                            gated = sandbox_identity(os.pread(status_fd, STATUS_LIMIT, 0))
+                            child = gated_child_handle(gated, process.pid)
+                        # An exited monitor can leave its child on --block-fd,
+                        # still holding the client's streams open.
+                        if child is not None:
+                            with suppress(ProcessLookupError, subprocess.TimeoutExpired):
+                                signal.pidfd_send_signal(child, signal.SIGKILL)
+                                process.wait(timeout=1)
+                finally:
+                    if child is not None:
+                        os.close(child)
                     if process.poll() is None:
                         process.kill()
     finally:
