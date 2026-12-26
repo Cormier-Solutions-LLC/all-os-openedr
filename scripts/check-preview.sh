@@ -1443,6 +1443,49 @@ with TemporaryDirectory() as directory:
             raise AssertionError("Followed a symbolic link in the audit log")
         except OSError as error:
             assert error.errno == errno.ELOOP
+with TemporaryDirectory() as directory:
+    launch_log = Path(directory) / "launches.jsonl"
+    activity_log = Path(directory) / "events.jsonl"
+    timestamp = "2026-12-26T10:15:00.120+00:00"
+    created_id, decision_id, activity_id = "1" * 32, "2" * 32, "3" * 64
+
+    def json_line(event, event_id, **fields):
+        return json.dumps({**event, "openedr_event_id": event_id, "openedr_observed_at": timestamp,
+                           **fields}).encode() + b"\n"
+
+    created_line = json_line(creation, created_id)
+    decision_line = json_line(decision, decision_id)
+    activity_event = {key: value for key, value in operation.items() if key != "private_path"}
+    activity_line = json_line(activity_event, activity_id)
+    other_boot = json_line(activity_event, activity_id, openedr_boot_id=str(uuid.uuid4()))
+    other_uid = json_line(activity_event, activity_id, openedr_uid=1000)
+    other_launch = json_line(decision, decision_id, openedr_containment_launch_id="b" * 32)
+    launch_log.with_suffix(".jsonl.1").write_bytes(created_line)
+    launch_log.write_bytes(decision_line + other_launch)
+    activity_log.with_suffix(".jsonl.2").write_bytes(activity_line)
+    activity_log.write_bytes(other_boot + other_uid)
+    with patch.object(containment_lookup, "trusted", side_effect=lambda metadata, owner: not metadata.st_mode & 0o022):
+        def replay(*event_ids):
+            return containment_lookup.replay_records(launch_id, event_ids, launch_log, activity_log)
+
+        def refused(*event_ids):
+            try:
+                replay(*event_ids)
+            except ValueError:
+                return
+            raise AssertionError("Exported an incomplete or ambiguous selection")
+
+        assert replay(activity_id, decision_id, created_id) == activity_line + decision_line + created_line
+        refused(created_id, "0" * 32)
+        refused(created_id, created_id)
+        activity_log.write_bytes(activity_line)
+        refused(created_id, activity_id)
+        activity_log.write_bytes(b"{incomplete")
+        assert replay(created_id) == created_line
+        refused(created_id, activity_id)
+        launch_log.write_bytes(decision_line + b"{incomplete")
+        refused(created_id)
+
 assert PROCESSES_ROUTE.fullmatch("/v1/containment/" + launch_id + "/processes")
 assert ACTIVITY_ROUTE.fullmatch("/v1/containment/" + launch_id + "/activity")
 creation = {
