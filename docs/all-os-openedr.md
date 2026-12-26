@@ -1177,6 +1177,16 @@ AssertPathIsMountPoint=/srv/smb
 
 Keep writable directories and files distinct from protected data at the storage layer. Check for alternate exports, bind mounts, and hard links that expose the same data through write-approved paths. Enforce server-side access controls for clients and processes outside the OpenEDR profile. Verify the workload's allowed outputs and blocked mutations against a disposable share before applying the policy to live data.
 
+After loading a generated profile, check its currently loaded write and append rules for specific files. Use the exact paths as seen by the workload and repeat the option for each existing file. The command checks the kernel locally while Wazuh is offline and leaves the file contents untouched.
+
+```sh
+sudo all-os-openedr-apparmor-policy --name workload \
+  --verify-write-denial /srv/local/archive/canary \
+  --verify-write-denial /srv/smb/archive/canary
+```
+
+Exit status `0` confirms denial of both permissions for all listed paths. Status `1` means the loaded policy allows at least one of those permissions. Status `2` means the check could not run, including when the profile is missing or in complain mode. Check the real service's AppArmor attachment and run the separate workload test on disposable files for evidence of actual I/O and mount access. [AppArmor file permission query](https://manpages.debian.org/trixie/libapparmor-dev/aa_query_label.2.en.html)
+
 The same client-side AppArmor rules worked on a Debian 13 NFSv4.2 mount over TCP with `sec=sys`. The profile blocked appends to protected paths and allowed a write to a separate outbox on the export. Use the actual NFS mount path for the profile and service dependencies. Confirm the workload account can edit the chosen test files before applying the profile. [NFSv4.2 qualification evidence](https://github.com/Cormier-Solutions-LLC/all-os-openedr/issues/221#issuecomment-7305007277)
 
 ### Freeze writes on a protected NFS export
