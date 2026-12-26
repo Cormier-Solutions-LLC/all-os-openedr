@@ -1375,12 +1375,15 @@ The response rechecks the enrolled service, credentials, boot, and process ident
 
 ### Stop a contained launch from the Debian console
 
-As a local administrator, list live launch IDs from the endpoint console or use the ID from a sandbox creation record. The list reports brokers that answer on their control sockets at the time of the check. A launch can finish before you send the stop. Both commands work with Wazuh offline and after the creation record has rotated out of the retained logs.
+As a local administrator, list live launch IDs from the endpoint console or use the ID from a sandbox creation record. Use the live broker's details to identify the workload before stopping it. All three commands work with Wazuh offline and after the creation record has rotated out of the retained logs.
 
 ```sh
 sudo all-os-openedr-response local-list
+sudo all-os-openedr-response local-launch-info --launch-id LAUNCH_ID
 sudo all-os-openedr-response local-stop --launch-id LAUNCH_ID
 ```
+
+The details include the requesting UID, application label, measured digest, verdict, interpreter and Python module when applicable, and sandbox PID once the backend reports it. They omit arguments, source bytes, and input and output paths. Use the launch ID for the stop request. A launch can finish between inspection and stop, or show unavailable details until an older running broker exits.
 
 The broker tears down the selected sandbox and records `operator_stopped` in the terminal launch decision. The command reports success after it sees that decision. Other requests keep their own brokers and sandboxes. The local response log records the launch ID and confirmation under rule `110126` when forwarded. Unknown, completed, and previous-boot launches are rejected. If the broker does not acknowledge the stop within five seconds, inspect the launch evidence before retrying.
 

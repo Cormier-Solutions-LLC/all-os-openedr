@@ -24,7 +24,7 @@ from datetime import datetime, timezone
 from pathlib import Path, PurePosixPath
 
 from .apparmor_policy import trusted_file
-from .containment_control import CONTROL_DIRECTORY, STOP, STOPPED, peer_uid
+from .containment_control import CONTROL_DIRECTORY, INFO, INFO_LIMIT, STOP, STOPPED, peer_uid
 from .executable import SHA256, file_version, inspect_descriptor
 from .file_provenance import actor_snapshot
 from .ima_policy import open_candidate, select_filesystem
@@ -663,6 +663,34 @@ def apply_containment_stop(request, *, allowed=False):
         print(f"stopped {launch_id}")
 
 
+def inspect_containment_launch(launch_id):
+    broker_uid = pwd.getpwnam("openedr-broker").pw_uid
+    with socket.socket(socket.AF_UNIX, socket.SOCK_STREAM) as channel:
+        channel.settimeout(2)
+        try:
+            channel.connect(str(CONTROL_DIRECTORY / launch_id))
+        except (FileNotFoundError, ConnectionRefusedError):
+            raise ValueError("launch_not_running") from None
+        require(broker_uid != 0 and peer_uid(channel) == broker_uid, "unexpected_containment_broker")
+        channel.sendall(INFO)
+        with channel.makefile("rb") as stream:
+            payload = stream.readline(INFO_LIMIT + 1)
+    require(0 < len(payload) <= INFO_LIMIT and payload.endswith(b"\n"), "launch_details_unavailable")
+    try:
+        info = json.loads(payload)
+    except (ValueError, RecursionError):
+        raise ValueError("invalid_launch_details") from None
+    fields(info, {"launch_id", "requester_uid", "application", "sha256", "verdict",
+                  "interpreter", "python_module", "sandbox_pid"}, "invalid_launch_details")
+    require(info["launch_id"] == launch_id and matches(SHA256, info["sha256"])
+            and type(info["requester_uid"]) is int and info["requester_uid"] >= 0
+            and isinstance(info["application"], str) and info["verdict"] in ("trusted", "unknown")
+            and all(info[key] is None or isinstance(info[key], str) for key in ("interpreter", "python_module"))
+            and (info["sandbox_pid"] is None or type(info["sandbox_pid"]) is int and info["sandbox_pid"] > 0),
+            "invalid_launch_details")
+    return info
+
+
 def serve(local_release, local_restore=None, *, expected_lease=None, local_stop=None,
           local_isolate=None, local_renew=None, local_quarantine=None, local_terminate=None):
     request = None
@@ -820,6 +848,8 @@ def main():
     local_stop = options.add_parser("local-stop")
     local_stop.add_argument("--launch-id", required=True, help="live brokered containment launch ID")
     options.add_parser("local-list", help="list live brokered containment launch IDs")
+    local_info = options.add_parser("local-launch-info", help="inspect a live brokered containment launch")
+    local_info.add_argument("--launch-id", required=True)
     signer = options.add_parser("sign")
     signer.add_argument("action", choices=RESPONSE_ACTIONS)
     signer.add_argument("--endpoint", required=True)
@@ -887,6 +917,14 @@ def main():
         if not matches(ENDPOINT, parsed.launch_id):
             parser.error("invalid containment launch ID")
         return serve(False, local_stop=parsed.launch_id)
+    if parsed.operation == "local-launch-info":
+        if not matches(ENDPOINT, parsed.launch_id):
+            parser.error("invalid containment launch ID")
+        try:
+            print(json.dumps(inspect_containment_launch(parsed.launch_id)))
+        except (KeyError, OSError, ValueError) as error:
+            parser.error(f"cannot inspect containment launch: {error}")
+        return 0
     if parsed.operation == "local-quarantine":
         return serve(False, local_quarantine=(parsed.volume, parsed.path, parsed.sha256))
     if parsed.operation == "local-restore" and not matches(ENDPOINT, parsed.lease):
