@@ -176,6 +176,9 @@ int main(int argc, char **argv)
 {
     if (argc == 2 && strcmp(argv[1], "keyring-control") == 0)
         return check_keyring_denials(0);
+    static const char started[] = "contained application code started\n";
+    if (write(STDOUT_FILENO, started, sizeof(started) - 1) != (ssize_t)(sizeof(started) - 1))
+        return 11;
     if (argc != 6 || strcmp(argv[4], "/run/openedr/document") ||
         strcmp(argv[5], "/run/openedr/export"))
         return 2;
@@ -241,7 +244,7 @@ runuser -u "$account" -- sha256sum "$local_file" "$remote" "$original" > "$work/
 invoke() {
     program=$1 mode=$2 out=$3
     shift 3
-    runuser -u "$account" -- /usr/bin/all-os-openedr-run "$@" --download "$program" --argument="$mode" \
+    runuser -u "$account" -- /usr/bin/all-os-openedr-run "$@" --interactive --download "$program" --argument="$mode" \
         --argument="$local_file" --argument="$remote" --document "$original" --export "$out"
 }
 expect_broker_health() {
@@ -294,6 +297,7 @@ expect_block() {
     invoke "$program" inplace "$out" "$@" > "$work/outage.log" 2>&1 || status=$?
     test "$status" -eq 125 || { cat "$work/outage.log"; exit 1; }
     grep -F "blocked $blocked_reason " "$work/outage.log" || { cat "$work/outage.log"; exit 1; }
+    ! grep -Fq 'contained application code started' "$work/outage.log" || { cat "$work/outage.log"; exit 1; }
     runuser -u "$account" -- test ! -e "$out"
     runuser -u "$account" -- test ! -L "$out"
 }
@@ -367,7 +371,7 @@ from pathlib import Path
 data = Path(sys.argv[1]).read_bytes()[3072:]
 assert len(data.splitlines()) == 1 and data.endswith(b"\n"), data
 assert json.loads(data)["openedr_event"] == "executable.launch_requested"
-print("Launch admission recorded. The full audit filesystem prevented recording sandbox creation.")
+print("Launch admission recorded. The full audit filesystem prevented application startup.")
 PY
     done
     runuser -u "$account" -- sha256sum -c - < "$work/protected.sha256"
@@ -403,6 +407,7 @@ for route in launch intake; do
         out="$outbox/$route-$mode"
         invoke "$program" "$mode" "$out" "$@" > "$work/control.log" 2>&1 || { cat "$work/control.log"; exit 1; }
         grep -F 'isolated catalog_unknown' "$work/control.log"
+        grep -Fx 'contained application code started' "$work/control.log"
         printf 'converted document\n' | runuser -u "$account" -- cmp - "$out"
         test "$(runuser -u "$account" -- stat -c %a "$out")" = 600
     done
