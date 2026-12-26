@@ -653,6 +653,8 @@ else:
 response_feed = ElementTree.parse(integration / "response-localfile.xml")
 assert response_feed.findtext("location") == "/var/log/all-os-openedr-response/actions.jsonl"
 assert response_feed.findtext("log_format") == "json"
+assert response_feed.findtext("only-future-events") == "no"
+assert response_feed.find("only-future-events").get("max-size") == "2MB"
 policy_catalog = {"schema": 2, "target": "a" * 32, "revision": 7, "signer": "fleet-policy",
                   "verdicts": {"b" * 64: "untrusted"}}
 policy_payload = json.dumps(policy_catalog).encode()

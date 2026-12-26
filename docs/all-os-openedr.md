@@ -1227,6 +1227,8 @@ sudo touch /var/log/all-os-openedr-response/actions.jsonl
 sudo chmod 0600 /var/log/all-os-openedr-response/actions.jsonl
 ```
 
+Replace the existing response localfile stanza when upgrading and restart the endpoint's Wazuh agent. Confirm that the manager receives a fresh response receipt. The collector can then resume from a saved read position in the active file after an outage, with a 2 MB catch-up limit. Inspect the local audit log if the outage exceeds that limit or the required record predates enrollment of the feed. [Wazuh collector restart behavior](https://documentation.wazuh.com/current/user-manual/reference/ossec-conf/localfile.html#only-future-events)
+
 Select the alert and verify its endpoint in Wazuh. Use a synchronized signer workstation and endpoint clock. The endpoint accepts an approval for up to 60 seconds after signing. The example signs a 120-second lease and sends it to agent `001`. Set `ENDPOINT_ID`, `ALERT_ID`, and `SIGNING_KEY` from your environment. `WAZUH_AUTH_HEADER` is a private file containing the API authorization header, and `WAZUH_CA` is the API's trusted CA certificate.
 
 ```sh
