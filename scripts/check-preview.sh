@@ -35,7 +35,9 @@ from types import SimpleNamespace
 from unittest.mock import Mock, call, patch
 from xml.etree import ElementTree
 
-from all_os_openedr.apparmor_policy import policy_path, profile_name, render_profile
+from all_os_openedr.apparmor_policy import (
+    policy_path, profile_name, render_profile, render_workspace_interpreters, workspace_profile_labels,
+)
 from all_os_openedr.agent import PLUGINS
 from all_os_openedr.console_terminal import TerminalOutput, valid_dimensions
 from all_os_openedr.application_protocols import FTPRequests, HTTPRequests, PATH_LIMIT
@@ -45,7 +47,7 @@ from all_os_openedr.containment import load_launch_catalog, main as standalone_l
 from all_os_openedr.dns_observations import DNSTrace, dns_name
 from all_os_openedr.endpoint_health import (
     SENSORS, SENSOR_PROFILES, broker_health, forwarder_health, intake_broker_health, intake_health, intake_read_health,
-    native_health, sample, sensor_health,
+    native_health, sample, sensor_health, workspace_health,
 )
 from all_os_openedr.ima_policy import boot_policy_bytes
 from all_os_openedr.ima_probe import NATIVE_ALLOWED, NATIVE_DENIED
@@ -3191,9 +3193,35 @@ with TemporaryDirectory() as temporary:
                 assert forwarder_health() == "service_unavailable"
         state_file.chmod(0o666)
         assert forwarder_health() == "state_invalid"
+with tempfile.TemporaryDirectory() as directory:
+    policy = Path(directory) / "all-os-openedr-workspace"
+    root = "all_os_openedr.endpoint_health"
+    with (patch(f"{root}.WORKSPACE_POLICY", policy), patch(f"{root}.trusted_file"),
+          patch(f"{root}.active_workspace_profiles", return_value=set()) as profiles):
+        assert workspace_health() == "not_configured"
+        policy.write_text(render_workspace_interpreters(["/home/test/Workspace"]) + "\n")
+        assert workspace_health() == "profile_not_enforced"
+        profiles.return_value = workspace_profile_labels()
+        assert workspace_health() == "enforcing"
+        profiles.return_value = {label.replace("(enforce)", "(complain)") for label in profiles.return_value}
+        assert workspace_health() == "profile_not_enforced"
+        profiles.return_value = workspace_profile_labels()
+        marker = policy.parent / "disable" / policy.name
+        marker.parent.mkdir()
+        marker.symlink_to(policy)
+        assert workspace_health() == "profile_not_enforced"
+        marker.unlink()
+        profiles.side_effect = PermissionError()
+        assert workspace_health() == "profile_unverified"
+        profiles.side_effect = None
+        policy.write_text("invalid profile")
+        assert workspace_health() == "policy_unverified"
+        policy.unlink()
+        assert workspace_health() == "policy_unverified"
 with patch("all_os_openedr.endpoint_health.broker_health", return_value=("ready", "enforcing")), \
         patch("all_os_openedr.endpoint_health.intake_broker_health", return_value="not_configured"), \
         patch("all_os_openedr.endpoint_health.native_health", return_value="not_configured"), \
+        patch("all_os_openedr.endpoint_health.workspace_health", return_value="not_configured"), \
         patch("all_os_openedr.endpoint_health.forwarder_health", return_value="connected"), \
         patch("all_os_openedr.endpoint_health.sensor_health",
               side_effect=({"tcp": "active"}, {"tcp": "active", "dns": "disabled"},
@@ -3213,9 +3241,16 @@ with patch("all_os_openedr.endpoint_health.broker_health", return_value=("ready"
     missing_sensor = sample()
     assert missing_sensor["openedr_health_sensors"] == "degraded"
     assert missing_sensor["openedr_health_sensor_tcp"] == "not_installed"
+    with (patch("all_os_openedr.endpoint_health.sensor_health", return_value={"tcp": "active"}),
+          patch("all_os_openedr.endpoint_health.forwarder_health", return_value="disconnected"),
+          patch("all_os_openedr.endpoint_health.workspace_health", return_value="profile_not_enforced")):
+        workspace_failure = sample()
+    assert workspace_failure["openedr_health_workspace"] == "profile_not_enforced"
+    assert workspace_failure["openedr_health_local"] == "degraded"
 with patch("all_os_openedr.endpoint_health.broker_health", return_value=("ready", "enforcing")), \
         patch("all_os_openedr.endpoint_health.intake_broker_health", side_effect=("broker_unavailable", "ready")), \
         patch("all_os_openedr.endpoint_health.native_health", return_value="enforcing"), \
+        patch("all_os_openedr.endpoint_health.workspace_health", return_value="not_configured"), \
         patch("all_os_openedr.endpoint_health.forwarder_health", return_value="connected"), \
         patch("all_os_openedr.endpoint_health.sensor_health", return_value={"process": "active"}):
     intake_failure = sample()
@@ -3227,6 +3262,7 @@ with (patch("all_os_openedr.endpoint_health.broker_health", return_value=("ready
       patch("all_os_openedr.endpoint_health.intake_broker_health", return_value="ready"),
       patch("all_os_openedr.endpoint_health.intake_read_health", return_value="intake_read_enforcing"),
       patch("all_os_openedr.endpoint_health.native_health", side_effect=("not_enforced", "enforcing")),
+      patch("all_os_openedr.endpoint_health.workspace_health", return_value="not_configured"),
       patch("all_os_openedr.endpoint_health.forwarder_health", return_value="connected"),
       patch("all_os_openedr.endpoint_health.sensor_health", return_value={"process": "active"})):
     failed = sample()
@@ -3340,7 +3376,8 @@ assert re.fullmatch(launch_rules.findtext("rule[@id='110127']/field"), degraded[
 assert re.fullmatch(launch_rules.findtext("rule[@id='110128']/field"), degraded["openedr_health_status"])
 assert re.fullmatch(launch_rules.findtext("rule[@id='110128']/field"), sensor_failure["openedr_health_status"])
 assert launch_rules.findtext("rule[@id='110128']/if_sid") == "110127"
-for rule_id, record in (("110142", degraded), ("110143", sensor_failure), ("110143", intake_failure)):
+for rule_id, record in (("110142", degraded), ("110143", sensor_failure),
+                        ("110143", intake_failure), ("110143", workspace_failure)):
     health_rule = launch_rules.find(f"rule[@id='{rule_id}']")
     assert health_rule.findtext("if_sid") == "110128"
     assert all(re.fullmatch(field.text, record[field.attrib["name"]]) for field in health_rule.findall("field"))
@@ -3373,6 +3410,7 @@ fields = template["template"]["mappings"]["properties"]["data"]["properties"]
 assert fields["openedr_health_sensors"]["type"] == "keyword"
 assert fields["openedr_health_intake"]["type"] == "keyword"
 assert fields["openedr_health_native"]["type"] == "keyword"
+assert fields["openedr_health_workspace"]["type"] == "keyword"
 assert all(fields[f"openedr_health_sensor_{name}"]["type"] == "keyword" for name in SENSORS)
 for key, field_type in (
     ("openedr_network_socket_id", "keyword"),
@@ -4091,8 +4129,7 @@ with tempfile.TemporaryDirectory() as directory:
     installed = Path(directory) / "all-os-openedr-workspace"
     previous = (perl_profile + "\n").encode("ascii")
     installed.write_bytes(previous)
-    enforcing = {f"{name} (enforce)" for name in
-                 (enrollment.WORKSPACE_STOCK, standalone_profile, *(entry[0] for entry in enrollment.WORKSPACE_LAUNCHERS))}
+    enforcing = enrollment.workspace_profile_labels()
     updated = (enrollment.render_workspace_interpreters(
         ("/home/alex/New",), include_node=True, include_perl=True) + "\n").encode("ascii")
     for stage, interruption in (("replace", KeyboardInterrupt()), ("before_publish", OSError("interrupted")),
@@ -4285,6 +4322,7 @@ with (patch.object(enrollment, "broker_ids", return_value=(broker, 901)),
     publish.assert_called_once_with({**policy, "catalog": str(enrollment.executable_policy.CATALOG),
                                      "catalog_target": target}, broker, 901, previous=b"sample-policy")
 PY
+grep -qx "AppArmorProfile=-all-os-openedr-workspace-standalone" "$work/package/usr/lib/systemd/system/all-os-openedr-health.service"
 for unit in all-os-openedr-health.service all-os-openedr-health.timer all-os-openedr-removable-storage.service \
     all-os-openedr-removable-copies.service all-os-openedr-tcp.service all-os-openedr-dns.service \
     all-os-openedr-protocol.service; do

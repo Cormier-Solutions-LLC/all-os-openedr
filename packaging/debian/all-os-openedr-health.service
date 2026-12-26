@@ -12,6 +12,8 @@ StateDirectory=all-os-openedr-health-probes
 StateDirectoryMode=0755
 UMask=0027
 NoNewPrivileges=yes
+# Retain the workspace restrictions without transitioning health probes out of the profile.
+AppArmorProfile=-all-os-openedr-workspace-standalone
 ProtectSystem=strict
 ProtectHome=yes
 PrivateTmp=yes
