@@ -77,6 +77,7 @@ cleanup() {
     for fixture in "$local_fixture" "$share_fixture"; do
         if [ -n "$fixture" ]; then
             runuser -u "$account" -- rm -f -- "$fixture/canary" "$fixture/mutation" "$fixture/mutation.renamed" "$fixture/mutation.created"
+            runuser -u "$account" -- rm -f -- "$fixture/mutation.saved" "$fixture/mutation.staged"
             runuser -u "$account" -- rmdir -- "$fixture"
         fi
     done
@@ -101,6 +102,10 @@ printf 'original\napproved\n' > "$work/expected"
 chmod 0644 "$work/baseline" "$work/expected"
 for target in "$local_file" "$share_file" "$local_mutation" "$share_mutation"; do
     runuser -u "$account" -- sh -c 'cat > "$1"' sh "$target" < "$work/baseline"
+done
+for target in "$local_mutation" "$share_mutation"; do
+    runuser -u "$account" -- sh -c 'cat > "$1"' sh "$target.saved" < "$work/baseline"
+    runuser -u "$account" -- sh -c 'cat > "$1"' sh "$target.staged" < "$work/expected"
 done
 unit="openedr-offline-peer-${work##*.}.service"
 systemd-run --quiet --collect --unit="$unit" --uid="$account" \
@@ -175,6 +180,18 @@ static int check_mutations(const char *path, int approved)
     return truncated && moved && removed;
 }
 
+static int check_atomic_save(const char *path, int approved)
+{
+    char staged[PATH_MAX], saved[PATH_MAX];
+    int staged_length = snprintf(staged, sizeof(staged), "%s.staged", path);
+    int saved_length = snprintf(saved, sizeof(saved), "%s.saved", path);
+    if (staged_length < 0 || (size_t)staged_length >= sizeof(staged) ||
+        saved_length < 0 || (size_t)saved_length >= sizeof(saved))
+        return 0;
+    int result = rename(staged, saved);
+    return approved ? result == 0 : rejected(result);
+}
+
 static int isolated(const char *local, const char *share, pid_t peer, const char *local_mutation,
                     const char *share_mutation)
 {
@@ -191,7 +208,8 @@ static int isolated(const char *local, const char *share, pid_t peer, const char
             return 0;
     }
     if (!check_mutations(local_mutation, 0) || !check_mutations(share_mutation, 0) ||
-        !check_creation(local_mutation, 0) || !check_creation(share_mutation, 0))
+        !check_creation(local_mutation, 0) || !check_creation(share_mutation, 0) ||
+        !check_atomic_save(local_mutation, 0) || !check_atomic_save(share_mutation, 0))
         return 0;
     if (kill(peer, 0) != -1 || errno != ESRCH)
         return 0;
@@ -216,7 +234,8 @@ int main(int argc, char **argv)
         close(peer_fd);
         return !(append(argv[2]) == 1 && append(argv[3]) == 1 &&
                  check_mutations(argv[5], 1) && check_mutations(argv[6], 1) &&
-                 check_creation(argv[5], 1) && check_creation(argv[6], 1));
+                 check_creation(argv[5], 1) && check_creation(argv[6], 1) &&
+                 check_atomic_save(argv[5], 1) && check_atomic_save(argv[6], 1));
     }
     if (!isolated(argv[2], argv[3], peer, argv[5], argv[6]))
         return 1;
@@ -332,11 +351,15 @@ compare_mutations() {
         runuser -u "$account" -- cmp -- "$work/baseline" "$path"
         runuser -u "$account" -- test ! -e "$path.renamed"
         runuser -u "$account" -- test ! -e "$path.created"
+        runuser -u "$account" -- cmp -- "$work/baseline" "$path.saved"
+        runuser -u "$account" -- cmp -- "$work/expected" "$path.staged"
     done
     if [ -n "$backing_fixture" ]; then
         cmp -- "$work/baseline" "$backing_fixture/mutation"
         test ! -e "$backing_fixture/mutation.renamed"
         test ! -e "$backing_fixture/mutation.created"
+        cmp -- "$work/baseline" "$backing_fixture/mutation.saved"
+        cmp -- "$work/expected" "$backing_fixture/mutation.staged"
     fi
 }
 
@@ -371,11 +394,15 @@ for path in "$local_mutation" "$share_mutation"; do
     runuser -u "$account" -- test ! -e "$path"
     runuser -u "$account" -- test ! -e "$path.renamed"
     runuser -u "$account" -- cmp -- "$work/baseline" "$path.created"
+    runuser -u "$account" -- test ! -e "$path.staged"
+    runuser -u "$account" -- cmp -- "$work/expected" "$path.saved"
 done
 if [ -n "$backing_fixture" ]; then
     test ! -e "$backing_fixture/mutation"
     test ! -e "$backing_fixture/mutation.renamed"
     cmp -- "$work/baseline" "$backing_fixture/mutation.created"
+    test ! -e "$backing_fixture/mutation.staged"
+    cmp -- "$work/expected" "$backing_fixture/mutation.saved"
     echo "The server backing files agreed with the mounted share after every verdict."
 fi
 
@@ -420,4 +447,5 @@ echo "The approved control wrote to the local file and the mounted share."
 echo "The contained app and child could not truncate, rename, or delete either protected mutation canary."
 echo "The approved control truncated, renamed, and deleted the same canaries on both filesystems."
 echo "The contained app and child could not create new files in either protected directory. The approved control could."
+echo "The contained app and child could not replace protected files with an atomic save. The approved control could."
 echo "The launcher set NoNewPrivileges for the approved app, the contained app, and its child."

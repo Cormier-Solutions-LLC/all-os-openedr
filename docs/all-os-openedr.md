@@ -488,7 +488,7 @@ On a disposable Debian 13 amd64 endpoint, enable collection for both brokers and
 sudo sh scripts/qualify-debian-containment-audit.sh workload-user /srv/local-fixture /mnt/smb-fixture
 ```
 
-If the lab can access the server's local filesystem, pass the server directory that corresponds exactly to the mounted test directory as the fourth argument. For a mounted subdirectory, pass the matching server subdirectory. The fixture compares the mounted canary with its server-side copy before and after the launches and verifies that the control write reaches the server.
+If the lab can access the server's local filesystem, pass the server directory that corresponds exactly to the mounted test directory as the fourth argument. For a mounted subdirectory, pass the matching server subdirectory. The fixture compares the mounted canary with its server-side copy before and after the launches and verifies that the control write reaches the server. It also checks an editor-style atomic save. The unknown app and its child must leave both the staged and destination files intact. The approved control must replace the destination and remove the staged name.
 
 ```sh
 sudo sh scripts/qualify-debian-containment-audit.sh workload-user /srv/local-fixture /mnt/nfs-fixture /srv/nfs-export
