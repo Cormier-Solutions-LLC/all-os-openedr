@@ -753,6 +753,8 @@ with TemporaryDirectory() as temporary:
         assert load_launch_catalog(catalog_path, {}, report, standalone=True) == {}
 policy_feed = ElementTree.parse(integration / "policy-localfile.xml")
 assert policy_feed.findtext("location") == "/var/log/all-os-openedr-policy/changes.jsonl"
+assert policy_feed.findtext("only-future-events") == "no"
+assert policy_feed.find("only-future-events").get("max-size") == "16MB"
 policy_receipt = policy_event("applied", policy_catalog["target"], policy_catalog, hashlib.sha256(policy_payload).hexdigest())
 assert policy_receipt["openedr_policy_revision"] == 7 and policy_receipt["openedr_policy_signer"] == "fleet-policy"
 
