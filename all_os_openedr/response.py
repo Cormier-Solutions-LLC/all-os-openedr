@@ -41,6 +41,7 @@ TABLE_COMMENT = "all-os-openedr-response:"
 MAX_DURATION = 900
 MAX_DELIVERY_MS = 60_000
 MAX_MESSAGE = 16_384
+MAX_MANAGER_PEERS = 4
 IDENTITY = re.compile(r"[a-zA-Z0-9][a-zA-Z0-9_.@-]{0,63}")
 ENDPOINT = re.compile(r"[0-9a-f]{32}")
 AGENT = re.compile(r"(?!0+$)[0-9]{3,8}")
@@ -89,6 +90,31 @@ def matches(pattern, value):
     return isinstance(value, str) and pattern.fullmatch(value) is not None
 
 
+def manager_peers(manager):
+    require(isinstance(manager, dict), "invalid_manager_config")
+    entries = manager["peers"] if manager.keys() == {"peers"} else [manager]
+    require(isinstance(entries, list) and 1 <= len(entries) <= MAX_MANAGER_PEERS,
+            "invalid_manager_config")
+    peers = []
+    for entry in entries:
+        fields(entry, ("ip", "port"), "invalid_manager_config")
+        value = entry["ip"]
+        require(isinstance(value, str) and "%" not in value, "invalid_manager_address")
+        try:
+            address = ipaddress.ip_address(value)
+        except ValueError as error:
+            raise ValueError("invalid_manager_address") from error
+        require(not (address.is_unspecified or address.is_multicast or address.is_loopback
+                     or address.is_link_local or getattr(address, "ipv4_mapped", None)
+                     or str(address) == "255.255.255.255"), "invalid_manager_address")
+        port = entry["port"]
+        require(type(port) is int and 1 <= port <= 65535, "invalid_manager_port")
+        peer = address, port
+        require(peer not in peers, "duplicate_manager_peer")
+        peers.append(peer)
+    return tuple(peers)
+
+
 def load_config(*, check_enrollment=True):
     directory = CONFIG.parent.lstat()
     require(directory.st_uid == 0 and stat.S_ISDIR(directory.st_mode) and not directory.st_mode & 0o022,
@@ -105,16 +131,7 @@ def load_config(*, check_enrollment=True):
         keys_owner = pwd.getpwnam("wazuh").pw_uid
         require(restricted_file(AGENT_KEYS, (0, keys_owner)).split(maxsplit=1)[:1] == [config["agent"].encode()],
                 "enrolled_agent_mismatch")
-    manager = config["manager"]
-    fields(manager, ("ip", "port"), "invalid_manager_config")
-    require(isinstance(manager["ip"], str) and "%" not in manager["ip"], "invalid_manager_address")
-    address = ipaddress.ip_address(manager["ip"])
-    require(not (address.is_unspecified or address.is_multicast or address.is_loopback
-                 or address.is_link_local or getattr(address, "ipv4_mapped", None)),
-            "invalid_manager_address")
-    port = manager["port"]
-    require(type(port) is int and 1 <= port <= 65535, "invalid_manager_port")
-    return config["endpoint"], config["agent"], address, port, config
+    return config["endpoint"], config["agent"], manager_peers(config["manager"]), config
 
 
 def valid_quarantine_path(value):
@@ -215,8 +232,7 @@ def owned_table():
     return comment[len(TABLE_COMMENT):], bool(lease_set.get("elem"))
 
 
-def isolation_rules(lease, address, port, milliseconds, replace):
-    family = "ip" if address.version == 4 else "ip6"
+def isolation_rules(lease, peers, milliseconds, replace):
     lines = [f"delete table {TABLE}"] if replace else []
     lines += [
         f'create table {TABLE} {{ comment "{TABLE_COMMENT}{lease}"; }}',
@@ -227,8 +243,14 @@ def isolation_rules(lease, address, port, milliseconds, replace):
         f"add chain {TABLE} forward {{ type filter hook forward priority 50; policy accept; }}",
         f'add rule {TABLE} input iifname "lo" accept',
         f'add rule {TABLE} output oifname "lo" accept',
-        f"add rule {TABLE} input {family} saddr {address} tcp sport {port} ct state established ct direction reply accept",
-        f"add rule {TABLE} output {family} daddr {address} tcp dport {port} ct direction original accept",
+    ]
+    for address, port in peers:
+        family = "ip" if address.version == 4 else "ip6"
+        lines.extend([
+            f"add rule {TABLE} input {family} saddr {address} tcp sport {port} ct state established ct direction reply accept",
+            f"add rule {TABLE} output {family} daddr {address} tcp dport {port} ct direction original accept",
+        ])
+    lines += [
         f"add rule {TABLE} input ip6 hoplimit 255 icmpv6 type {{ nd-neighbor-solicit, nd-neighbor-advert }} accept",
         f"add rule {TABLE} output ip6 hoplimit 255 icmpv6 type {{ nd-neighbor-solicit, nd-neighbor-advert }} accept",
         *(f"add rule {TABLE} {chain} meta nfproto @lease counter drop" for chain in ("input", "output", "forward")),
@@ -314,7 +336,7 @@ def approval_age(request):
     return age_ms
 
 
-def apply(request, address, port):
+def apply(request, peers):
     lease, active = owned_table()
     age_ms = approval_age(request)
     if request["action"] == "release":
@@ -332,7 +354,7 @@ def apply(request, address, port):
     elapsed_ms = max(age_ms, time.time_ns() // 1_000_000 - request["issued_ms"])
     remaining_ms = request["seconds"] * 1000 - elapsed_ms
     require(remaining_ms > 0, "approval_expired")
-    nft("-f", "-", script=isolation_rules(request["lease"], address, port, remaining_ms, lease is not None))
+    nft("-f", "-", script=isolation_rules(request["lease"], peers, remaining_ms, lease is not None))
     audit("isolated", request)
 
 
@@ -550,7 +572,7 @@ def serve(local_release, local_restore=None, *, expected_lease=None, local_stop=
                     nft("delete", "table", *TABLE.split())
                 audit("local_release", request, reason="active_lease_removed" if active else "already_inactive")
                 return 0
-            endpoint, agent, address, port, config = load_config(check_enrollment=local_restore is None)
+            endpoint, agent, peers, config = load_config(check_enrollment=local_restore is None)
             if local_restore is not None:
                 request = {"action": "restore", "lease": local_restore, "agent": agent}
                 apply_file_response(request, config.get("quarantine"), local=True)
@@ -565,7 +587,7 @@ def serve(local_release, local_restore=None, *, expected_lease=None, local_stop=
             elif request["action"] == "stop-launch":
                 apply_containment_stop(request, allowed=config.get("containment_stop"))
             else:
-                apply(request, address, port)
+                apply(request, peers)
         return 0
     except (KeyError, OSError, ValueError, subprocess.SubprocessError) as error:
         rejected = type(error) is ValueError and re.fullmatch("[a-z_]+", str(error))

@@ -66,7 +66,10 @@ from all_os_openedr.process_tree import containment_process_tree
 from all_os_openedr.protocol_observations import CLOSED_SOCKET, HEADER_BYTES, SYN, Packet, ProtocolTrace
 from all_os_openedr.removable_copies import PATH_BYTES, TransferLog, TransferTrace, Volume
 from all_os_openedr.removable_storage import Mount, RemovableStorage
-from all_os_openedr.response import apply, apply_containment_stop, apply_process_response, decode_token, move_without_replacing, serve
+from all_os_openedr.response import (
+    apply, apply_containment_stop, apply_process_response, decode_token, isolation_rules, manager_peers,
+    move_without_replacing, serve,
+)
 from all_os_openedr import containment_lookup, sandbox_audit
 from all_os_openedr.sandbox_audit import ActivityBudget, parse_event as parse_sandbox_activity
 from all_os_openedr.removal_guard import changed_since_boot, removal_blockers, workspace_profile_loaded
@@ -1265,13 +1268,38 @@ with patch("all_os_openedr.response.owned_table", return_value=("c" * 32, True))
      patch("all_os_openedr.response.time.time_ns", return_value=approval["issued_ms"] * 1_000_000), \
      patch("all_os_openedr.response.nft") as firewall:
     try:
-        apply(approval, None, None)
+        apply(approval, ())
     except ValueError as error:
         assert str(error) == "wrong_active_lease"
     else:
         raise AssertionError("A release for another lease was accepted")
     firewall.assert_not_called()
+primary = {"ip": "192.0.2.2", "port": 1514}
+standby = {"ip": "2001:db8::2", "port": 2514}
+peers = manager_peers({"peers": [primary, standby]})
+assert tuple((str(address), port) for address, port in peers) == (("192.0.2.2", 1514), ("2001:db8::2", 2514))
+assert manager_peers(primary) == peers[:1]
+for invalid in (
+    {"peers": []},
+    {"peers": [{"ip": f"192.0.2.{i}", "port": 1514} for i in range(2, 7)]},
+    {"peers": [primary], **primary},
+    {"peers": [standby, {**standby, "ip": "2001:db8:0:0:0:0:0:2"}]},
+    {"peers": [{**primary, "port": True}]},
+    {"peers": [{**primary, "ip": "manager.example"}]},
+    {"peers": [{**primary, "ip": "::ffff:192.0.2.2"}]},
+    {"peers": [{**primary, "ip": "255.255.255.255"}]},
+):
+    try:
+        manager_peers(invalid)
+    except ValueError:
+        pass
+    else:
+        raise AssertionError("An invalid isolation manager allowlist was accepted")
 lease = "c" * 32
+rules = isolation_rules(lease, peers, 15_000, False)
+assert "input ip saddr 192.0.2.2 tcp sport 1514 ct state established ct direction reply accept" in rules
+assert "output ip6 daddr 2001:db8::2 tcp dport 2514 ct direction original accept" in rules
+assert "meta nfproto @lease counter drop" in rules
 other_lease = "d" * 32
 with TemporaryDirectory() as directory, \
      patch("all_os_openedr.response.STATE", Path(directory)), \
