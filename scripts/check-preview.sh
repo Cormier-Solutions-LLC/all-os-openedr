@@ -4283,6 +4283,37 @@ assert enrollment.parse_workspace_interpreters(node_profile) == (["/home/alex/Ap
 assert enrollment.parse_workspace_interpreters(perl_profile) == (["/home/alex/Apps"], True, True)
 
 with tempfile.TemporaryDirectory() as directory:
+    launch_policy = Path(directory) / "launch.json"
+    downloads = {"folders": {"1000": ["/home/alex/Downloads"]}, "pending_uids": [1000]}
+    with (patch.object(enrollment, "POLICY_PATH", launch_policy),
+          patch.object(enrollment, "stored_policy", return_value=(b"", {"schema": 1})) as read,
+          patch.object(enrollment, "parse_policy", return_value=(None, None, None, {}, downloads)),
+          patch.object(enrollment, "workspace_health", return_value="enforcing") as health,
+          patch.object(enrollment, "workspace_apparmor_scope",
+                       return_value=(["/home/alex/Downloads"], {"perl"})) as scope,
+          patch.object(enrollment, "install_workspace_apparmor") as install):
+        enrollment.refresh_workspace_apparmor()
+        read.assert_not_called()
+        launch_policy.touch()
+        enrollment.refresh_workspace_apparmor()
+        health.assert_not_called()
+        downloads["pending_uids"] = []
+        enrollment.refresh_workspace_apparmor()
+        scope.assert_not_called()
+        health.return_value = "policy_unverified"
+        try:
+            enrollment.refresh_workspace_apparmor()
+        except ValueError:
+            pass
+        else:
+            raise AssertionError("Upgrade accepted unverified interpreter policy")
+        install.assert_not_called()
+        health.return_value = "workspace_not_covered"
+        enrollment.refresh_workspace_apparmor()
+        install.assert_called_once_with(["/home/alex/Downloads"], include_node=False, include_perl=True,
+                                        preserve_folders=True)
+
+with tempfile.TemporaryDirectory() as directory:
     installed = Path(directory) / "all-os-openedr-workspace"
     previous = (perl_profile + "\n").encode("ascii")
     installed.write_bytes(previous)
