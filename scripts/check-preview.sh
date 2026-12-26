@@ -1678,6 +1678,52 @@ with os.fdopen(os.memfd_create("openedr-verify-status", os.MFD_CLOEXEC), "rb") a
         pass
     else:
         raise AssertionError("The backend accepted an exit before the failed audit callback finished")
+
+gated_child = (
+    "import json, os, socket, sys; from pathlib import Path; "
+    "child = os.fork(); "
+    "sys.exit(os.waitstatus_to_exitcode(os.waitpid(child, 0)[1])) if child else None; "
+    "os.write(int(sys.argv[1]), (json.dumps({'child-pid': os.getpid()}) + '\\n').encode()); "
+    "gate = socket.socket(fileno=int(sys.argv[2])); "
+    "assert gate.recv(1) == b'\\x01'; Path(sys.argv[3]).touch()"
+)
+with TemporaryDirectory() as directory:
+    for reject in (False, True):
+        marker = Path(directory) / str(reject)
+        auditing = threading.Event()
+        finish_audit = threading.Event()
+        creation = {}
+
+        def write_startup_audit(identity):
+            creation.update(identity)
+            auditing.set()
+            assert finish_audit.wait(5)
+            if reject:
+                raise AuditUnavailable
+
+        release, gate = socket.socketpair(socket.AF_UNIX, socket.SOCK_DGRAM)
+        with release, gate, os.fdopen(os.memfd_create("openedr-gate-status", os.MFD_CLOEXEC), "rb") as status_file:
+            fd, gate_fd = status_file.fileno(), gate.fileno()
+            command = [sys.executable, "-c", gated_child, str(fd), str(gate_fd), str(marker)]
+            with ThreadPoolExecutor(max_workers=1) as executor:
+                result = executor.submit(run_backend, command, (fd, gate_fd), fd, 8, write_startup_audit,
+                                         startup_gate=release)
+                try:
+                    assert auditing.wait(4)
+                    assert not marker.exists() and not result.done()
+                finally:
+                    finish_audit.set()
+                if reject:
+                    try:
+                        result.result(5)
+                    except AuditUnavailable:
+                        assert not marker.exists()
+                        assert not Path(f"/proc/{creation['openedr_containment_pid']}").exists()
+                    else:
+                        raise AssertionError("A rejected audit write released the executable")
+                else:
+                    assert result.result(5) == 0 and marker.is_file()
+
 launch_id = "a" * 32
 assert CONTAINMENT_ROUTE.fullmatch("/v1/containment/" + launch_id)
 assert CONTAINMENT_ROUTE.fullmatch("/v1/containment/" + launch_id + "?id=other") is None

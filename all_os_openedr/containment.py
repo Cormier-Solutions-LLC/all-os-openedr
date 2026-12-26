@@ -10,6 +10,7 @@ import os
 import platform
 import re
 import shlex
+import signal
 import socket
 import stat
 import subprocess
@@ -169,8 +170,10 @@ class AuditUnavailable(Exception):
     """The containment audit destination rejected a record."""
 
 
-def run_backend(command, descriptors, status_fd, timeout, on_created, *, streams=None, cancelled=None):
+def run_backend(command, descriptors, status_fd, timeout, on_created, *, streams=None, cancelled=None,
+                startup_gate=None):
     audit_failed = threading.Event()
+    audit_finished = threading.Event()
 
     def observe(identity):
         try:
@@ -180,6 +183,7 @@ def run_backend(command, descriptors, status_fd, timeout, on_created, *, streams
         except OSError:
             # A client notification can fail independently of the audit record.
             pass
+        audit_finished.set()
 
     observer = None
     stdin, stdout, *diagnostics = streams if streams is not None else (subprocess.DEVNULL, subprocess.DEVNULL)
@@ -218,13 +222,17 @@ def run_backend(command, descriptors, status_fd, timeout, on_created, *, streams
                     worker.start()
                     observer = worker
                 while process.poll() is None:
-                    if audit_failed.is_set():
-                        raise AuditUnavailable
                     if cancelled is not None and cancelled():
                         raise ClientDisconnected
                     remaining = deadline - time.monotonic()
                     if remaining <= 0:
                         raise subprocess.TimeoutExpired(command, timeout)
+                    if audit_finished.is_set():
+                        if audit_failed.is_set():
+                            raise AuditUnavailable
+                        if startup_gate is not None:
+                            startup_gate.sendall(b"\x01")
+                            startup_gate = None
                     time.sleep(min(0.05, remaining))
                 # A local stop arriving after exit cannot change the completed result.
                 with suppress(OperatorStopped):
@@ -233,7 +241,23 @@ def run_backend(command, descriptors, status_fd, timeout, on_created, *, streams
                 returncode = process.returncode
             finally:
                 if process.poll() is None:
-                    process.kill()
+                    if startup_gate is not None:
+                        # Killing Bubblewrap's monitor alone can leave its child
+                        # waiting on --block-fd and holding the client's pipes.
+                        gated = sandbox_identity(os.pread(status_fd, STATUS_LIMIT, 0))
+                        if gated is not None:
+                            pid = gated["openedr_containment_pid"]
+                            with suppress(ProcessLookupError, FileNotFoundError, subprocess.TimeoutExpired):
+                                child = os.pidfd_open(pid)
+                                try:
+                                    status = Path(f"/proc/{pid}/status").read_bytes().splitlines()
+                                    if f"PPid:\t{process.pid}".encode() in status:
+                                        signal.pidfd_send_signal(child, signal.SIGKILL)
+                                        process.wait(timeout=1)
+                                finally:
+                                    os.close(child)
+                    if process.poll() is None:
+                        process.kill()
     finally:
         # The subprocess is gone before waiting for the audit sink. Preserve record order.
         if observer is not None:
@@ -538,6 +562,12 @@ def sandbox(snapshot, arguments, timeout, script, on_created, *, streams=None, d
             streams = (descriptor, subprocess.DEVNULL)
             bindings.extend(("--setenv", "WAYLAND_SOCKET", "0", "--perms", "0700", "--dir", "/tmp/runtime",
                              "--setenv", "XDG_RUNTIME_DIR", "/tmp/runtime"))
+        # Bubblewrap releases --block-fd on either data or EOF. A datagram
+        # socket does not produce EOF if the broker dies before granting startup.
+        release, gate = socket.socketpair(socket.AF_UNIX, socket.SOCK_DGRAM)
+        session.enter_context(release)
+        session.enter_context(gate)
+        gate_fd = gate.fileno()
         command = [
             BUBBLEWRAP, "--unshare-user", "--disable-userns", "--unshare-pid", "--unshare-net",
             "--unshare-ipc", "--unshare-uts", "--unshare-cgroup", "--new-session", "--die-with-parent",
@@ -545,11 +575,12 @@ def sandbox(snapshot, arguments, timeout, script, on_created, *, streams=None, d
             "--size", "67108864", "--perms", "01777", "--tmpfs", "/tmp", "--dev", "/dev",
             *export_binding, *program_binding, *bindings, *shell_setup,
             "--remount-ro", "/", "--seccomp", str(filter_fd), "--json-status-fd", str(status_fd),
+            "--block-fd", str(gate_fd),
             "--", *entrypoint, *arguments,
         ]
         try:
-            code = run_backend(command, descriptors, status_fd, timeout, on_created,
-                               streams=streams, cancelled=cancelled)
+            code = run_backend(command, (*descriptors, gate_fd), status_fd, timeout, on_created,
+                               streams=streams, cancelled=cancelled, startup_gate=release)
         except ClientDisconnected:
             return LAUNCH_FAILED, "client_disconnected", None
         except subprocess.TimeoutExpired:
