@@ -1388,6 +1388,36 @@ with TemporaryDirectory() as directory, \
     receipt.assert_called_once_with("local_release", {"action": "release", "lease": lease},
                                    reason="already_inactive")
 
+with (TemporaryDirectory() as directory, patch("all_os_openedr.response.STATE", Path(directory)),
+      patch("all_os_openedr.response.private_directory"), patch("all_os_openedr.response.os.umask"),
+      patch("all_os_openedr.response.approval_from_wazuh") as remote,
+      patch("all_os_openedr.response.load_config", return_value=("a" * 32, "001", peers, {})) as config,
+      patch("all_os_openedr.response.owned_table", return_value=(lease, True)) as table,
+      patch("all_os_openedr.response.nft") as firewall, patch("all_os_openedr.response.audit") as receipt,
+      patch("builtins.print") as console):
+    assert serve(False, local_isolate=80) == 1
+    firewall.assert_not_called()
+    assert receipt.call_args.args[-1] == "already_isolated"
+
+    receipt.reset_mock()
+    table.return_value = (lease, False)
+    with patch("all_os_openedr.response.time.monotonic_ns", side_effect=(0, 2_000_000)):
+        assert serve(False, local_isolate=80) == 0
+    request = receipt.call_args.args[1]
+    assert request["action"] == "local-isolate" and request["agent"] == "001" and request["seconds"] == 80
+    assert request["lease"] != lease
+    assert receipt.call_args_list == [call("local_authorized", request), call("local_isolated", request)]
+    firewall.assert_called_once_with("-f", "-", script=isolation_rules(request["lease"], peers, 79_998, True))
+    console.assert_called_with(request["lease"], flush=True)
+    config.assert_called_with(check_enrollment=False)
+    remote.assert_not_called()
+
+    receipt.reset_mock()
+    firewall.reset_mock()
+    receipt.side_effect = OSError("cannot write audit")
+    assert serve(False, local_isolate=80) == 1
+    firewall.assert_not_called()
+
 audit_feed = ElementTree.parse(integration / "audit-localfile.xml")
 assert audit_feed.findtext("location") == "/var/log/audit/audit.log"
 assert audit_feed.findtext("log_format") == "audit"

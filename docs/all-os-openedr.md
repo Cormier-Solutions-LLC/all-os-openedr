@@ -1275,6 +1275,16 @@ To extend a lease that is still active, repeat the signing command with `sign re
 
 To restore access early, repeat the sample with `sign release --lease LEASE_ID` in place of `sign isolate`, omit `--seconds`, and send the resulting body to the same agent. If the management path is unavailable, run `sudo all-os-openedr-response local-release --lease LEASE_ID` from the endpoint console. The command refuses a different current lease and records the attempted lease in the local audit log. Omit `--lease` for emergency console recovery of whichever OpenEDR lease is current. An older approval cannot change a later lease. The in-kernel timeout restores filtering behavior if the manager or Wazuh agent stops, and reboot clears the temporary rules. Avoid saving the response table into persistent firewall configuration. If local release is unavailable, an administrator can inspect `nft list table inet all_os_openedr_response` and delete that table after verifying the lease comment. [Wazuh Active Response API](https://documentation.wazuh.com/current/user-manual/api/reference.html) · [nftables element timeouts](https://netfilter.org/projects/nftables/manpage.html)
 
+#### Start a network isolation lease from the endpoint console
+
+Use a root session on the endpoint's out-of-band console. The command reads the prepared `response.json` configuration and uses its manager peers. Wazuh and its agent can be offline, and the console does not need a signing key.
+
+```sh
+lease_id=$(sudo all-os-openedr-response local-isolate --seconds 120)
+```
+
+Save the printed lease ID. The kernel applies the same timed IPv4 and IPv6 restrictions as signed isolation. Choose a duration from 1 to 900 seconds. An active lease is refused, and expired rules can be replaced. The local log records `local_authorized` before the firewall changes and `local_isolated` after success. To restore access early, use `sudo all-os-openedr-response local-release --lease "$lease_id"`. A signed release for the same lease also works once the manager path is available again. [nftables timed elements](https://netfilter.org/projects/nftables/manpage.html)
+
 ### Quarantine a managed executable from a Wazuh alert
 
 To enable file quarantine, add `"quarantine": {"filesystem": "/srv/openedr-exec", "uuid": "VOLUME_UUID"}` to the endpoint's root-owned response configuration. Use the same dedicated ext4 execution volume and UUID as the managed launcher. On this volume the response accepts a root-owned ELF executable or shebang script up to 32 MiB with a single link, an administrator-controlled path, and ordinary execution permissions. The signed approval identifies the agent, endpoint, alert, volume, path relative to the mount, and expected SHA-256. Match the digest and relative path to the alert before signing.
