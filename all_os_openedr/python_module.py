@@ -47,6 +47,8 @@ def require_module_sources(module, files):
 
 
 def workspace_module_entry(libc, directory, top):
+    from .download_intake import open_beneath
+
     plain = top + ".py"
     namespace = False
     try:
