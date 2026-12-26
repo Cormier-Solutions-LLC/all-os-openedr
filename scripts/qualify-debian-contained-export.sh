@@ -5,6 +5,7 @@ set -eu
 share_outbox=0
 backend_recovery=0
 catalog_recovery=0
+catalog_startup_recovery=0
 audit_recovery=0
 audit_startup_recovery=0
 while :; do
@@ -12,13 +13,14 @@ while :; do
         --share-outbox) share_outbox=1; shift ;;
         --backend-recovery) backend_recovery=1; shift ;;
         --catalog-recovery) catalog_recovery=1; shift ;;
+        --catalog-startup-recovery) catalog_startup_recovery=1; shift ;;
         --audit-recovery) audit_recovery=1; shift ;;
         --audit-startup-recovery) audit_startup_recovery=1; shift ;;
         *) break ;;
     esac
 done
 if [ "$#" -ne 3 ] || [ "$(id -u)" -ne 0 ]; then
-    echo "Usage: sudo sh $0 [--share-outbox] [--backend-recovery] [--catalog-recovery] [--audit-recovery] [--audit-startup-recovery] ENROLLED_USER LOCAL_DIRECTORY SHARE_DIRECTORY" >&2
+    echo "Usage: sudo sh $0 [--share-outbox] [--backend-recovery] [--catalog-recovery] [--catalog-startup-recovery] [--audit-recovery] [--audit-startup-recovery] ENROLLED_USER LOCAL_DIRECTORY SHARE_DIRECTORY" >&2
     exit 2
 fi
 . /etc/os-release
@@ -129,7 +131,7 @@ cleanup() {
     rm -rf -- "$work"
 }
 trap cleanup EXIT
-if [ "$backend_recovery$catalog_recovery$audit_recovery$audit_startup_recovery" != 0000 ]; then
+if [ "$backend_recovery$catalog_recovery$catalog_startup_recovery$audit_recovery$audit_startup_recovery" != 00000 ]; then
     trap 'exit 129' HUP
     trap 'exit 130' INT
     trap 'exit 143' TERM
@@ -374,6 +376,108 @@ assert json.loads(data)["openedr_event"] == "executable.launch_requested"
 print("Launch admission recorded. The full audit filesystem prevented application startup.")
 PY
     done
+    runuser -u "$account" -- sha256sum -c - < "$work/protected.sha256"
+    restore_overrides
+    expect_broker_health ready
+    require_offline
+fi
+
+if [ "$catalog_startup_recovery" -eq 1 ]; then
+    if systemctl is-active --quiet all-os-openedr-health.timer all-os-openedr-health.service; then
+        echo "Stop the endpoint health timer and service before testing catalog replacement at startup." >&2
+        exit 2
+    fi
+    require_idle_brokers
+    expect_broker_health ready
+    catalog_fixture="$work/startup-catalog"
+    mkdir -m 0755 -- "$catalog_fixture"
+    install -d -m 0750 "$work/catalog-audit"
+    python3 - "$catalog_fixture" "$work/probe" "$protected" <<'PY'
+from hashlib import sha256
+import json
+from pathlib import Path
+import sys
+from uuid import uuid4
+
+directory, *programs = map(Path, sys.argv[1:])
+target = uuid4().hex
+policy = json.loads(Path("/etc/all-os-openedr-launch.json").read_bytes())
+policy.update(catalog=str(directory / "active.json"), catalog_target=target)
+(directory / "launch.json").write_text(json.dumps(policy), encoding="utf-8")
+verdicts = {sha256(program.read_bytes()).hexdigest(): "untrusted" for program in programs}
+for name, revision, entries in (("admitted", 1, {}), ("denied", 2, verdicts)):
+    catalog = dict(schema=2, target=target, signer="fixture", revision=revision, verdicts=entries)
+    (directory / f"{name}.json").write_text(json.dumps(catalog), encoding="utf-8")
+PY
+    chgrp openedr-broker "$catalog_fixture/launch.json"
+    chmod 0640 "$catalog_fixture/launch.json"
+    install -m 0644 "$catalog_fixture/admitted.json" "$catalog_fixture/active.json"
+    cat > "$catalog_fixture/writer.py" <<'PY'
+import json
+from pathlib import Path
+import sys
+
+sys.path.insert(0, "/usr/lib/all-os-openedr")
+from all_os_openedr import launch_records
+
+catalog = Path(__file__).parent
+append_record = launch_records.append_record
+
+
+def append_and_replace(path, record):
+    append_record(path, record)
+    event = json.loads(record)
+    pending = catalog / "pending.json"
+    if event["openedr_event"] == "executable.sandbox_created" and pending.exists():
+        assert event["openedr_executable_sha256"] in json.loads(pending.read_bytes())["verdicts"]
+        pending.replace(catalog / "active.json")
+
+
+launch_records.append_record = append_and_replace
+raise SystemExit(launch_records.main())
+PY
+    for route in launch intake; do
+        install_broker_override "$route" "BindReadOnlyPaths=$catalog_fixture/launch.json:/etc/all-os-openedr-launch.json"
+    done
+    override_directory=/run/systemd/system/all-os-openedr-launch-records.service.d
+    audit_override="$override_directory/90-${work##*/}-catalog.conf"
+    mkdir -p -- "$override_directory"
+    (set -C; printf '%s\n' '[Service]' 'ExecStart=' \
+        "ExecStart=/usr/bin/python3 -IB $catalog_fixture/writer.py" "ReadWritePaths=$catalog_fixture" \
+        "BindPaths=$work/catalog-audit:/var/log/all-os-openedr-containment" > "$audit_override")
+    systemctl daemon-reload
+    systemctl stop all-os-openedr-launch-records.service
+    for route in launch intake; do
+        install -m 0644 "$catalog_fixture/admitted.json" "$catalog_fixture/active.json"
+        install -m 0644 "$catalog_fixture/denied.json" "$catalog_fixture/pending.json"
+        expect_block "$route" catalog_changed
+        test ! -e "$catalog_fixture/pending.json"
+        expect_block "$route" catalog_denied
+    done
+    python3 - "$work/catalog-audit/launches.jsonl" "$catalog_fixture" <<'PY'
+from hashlib import sha256
+import json
+from pathlib import Path
+import sys
+
+log, catalog = map(Path, sys.argv[1:])
+events = [json.loads(line) for line in log.read_bytes().splitlines()]
+created = {event["openedr_containment_launch_id"]: event for event in events
+           if event["openedr_event"] == "executable.sandbox_created"}
+admitted, denied = (sha256((catalog / f"{name}.json").read_bytes()).hexdigest()
+                    for name in ("admitted", "denied"))
+for reason, digest in (("catalog_changed", admitted), ("catalog_denied", denied)):
+    decisions = [event for event in events if event.get("openedr_containment_reason") == reason]
+    assert len(decisions) == 2, decisions
+    for decision in decisions:
+        assert decision["openedr_executable_catalog_sha256"] == digest, decision
+        creation = created.get(decision["openedr_containment_launch_id"])
+        if reason == "catalog_changed":
+            assert creation and creation["openedr_executable_catalog_sha256"] == admitted, decision
+        else:
+            assert creation is None, decision
+print("Both broker routes rejected a pending launch after catalog replacement and denied a fresh retry.")
+PY
     runuser -u "$account" -- sha256sum -c - < "$work/protected.sha256"
     restore_overrides
     expect_broker_health ready

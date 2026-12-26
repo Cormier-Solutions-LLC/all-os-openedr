@@ -45,7 +45,9 @@ from all_os_openedr.console_terminal import TerminalOutput, valid_dimensions
 from all_os_openedr.application_protocols import FTPRequests, HTTPRequests, PATH_LIMIT
 from all_os_openedr.audit_rules import config_target, executable, login_uid, render_config_rules, render_rules
 from all_os_openedr.containment import AuditUnavailable, IMMUTABLE_SEALS, LAUNCH_FAILED, has_volume_approval, launch, launch_download, namespace_status, run_backend, sandbox_identity, script_runtime
-from all_os_openedr.containment import load_launch_catalog, main as standalone_launch
+from all_os_openedr.containment import (
+    LaunchCatalogRejected, load_launch_catalog, main as standalone_launch, verify_startup_catalog,
+)
 from all_os_openedr.dns_observations import DNSTrace, dns_name
 from all_os_openedr.endpoint_health import (
     SENSORS, SENSOR_PROFILES, broker_health, forwarder_health, intake_broker_health, intake_health, intake_read_health,
@@ -1689,7 +1691,7 @@ gated_child = (
     "assert gate.recv(1) == b'\\x01'; Path(sys.argv[3]).touch()"
 )
 with TemporaryDirectory() as directory:
-    for outcome in ("approve", "reject", "monitor_exit"):
+    for outcome in ("approve", "reject", "monitor_exit", "catalog_changed", "catalog_unavailable"):
         marker = Path(directory) / outcome
         auditing = threading.Event()
         finish_audit = threading.Event()
@@ -1702,13 +1704,19 @@ with TemporaryDirectory() as directory:
             if outcome == "reject":
                 raise AuditUnavailable
 
+        def check_startup():
+            assert finish_audit.is_set()
+            digest = {"catalog_changed": "replaced", "catalog_unavailable": None}.get(outcome, "admitted")
+            with patch("all_os_openedr.containment.read_launch_catalog", return_value=(digest, {})):
+                verify_startup_catalog("/etc/fixture-verdicts.json", "admitted", target="test-endpoint")
+
         release, gate = socket.socketpair(socket.AF_UNIX, socket.SOCK_DGRAM)
         with release, gate, os.fdopen(os.memfd_create("openedr-gate-status", os.MFD_CLOEXEC), "rb") as status_file:
             fd, gate_fd = status_file.fileno(), gate.fileno()
             command = [sys.executable, "-c", gated_child, str(fd), str(gate_fd), str(marker)]
             with ThreadPoolExecutor(max_workers=1) as executor:
                 result = executor.submit(run_backend, command, (fd, gate_fd), fd, 8, write_startup_audit,
-                                         startup_gate=release)
+                                         startup_gate=release, check_startup=check_startup)
                 try:
                     assert auditing.wait(4)
                     assert not marker.exists() and not result.done()
@@ -1732,6 +1740,14 @@ with TemporaryDirectory() as directory:
                         raise AssertionError("A rejected audit write released the executable")
                 elif outcome == "monitor_exit":
                     assert result.result(5) == -signal.SIGKILL and not marker.exists()
+                elif outcome.startswith("catalog_"):
+                    try:
+                        result.result(5)
+                    except LaunchCatalogRejected as error:
+                        assert str(error) == outcome and not marker.exists()
+                        assert not Path(f"/proc/{creation['openedr_containment_pid']}").exists()
+                    else:
+                        raise AssertionError("The application ran without the admitted catalog")
                 else:
                     assert result.result(5) == 0 and marker.is_file()
 
