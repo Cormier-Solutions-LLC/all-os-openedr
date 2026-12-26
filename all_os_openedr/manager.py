@@ -139,7 +139,7 @@ class Index:
         return [hit["_source"] for hit in payload["hits"]["hits"]]
 
     def search_response(self, query, *, timeout=3):
-        options = urlencode({"ignore_unavailable": "true", "allow_partial_search_results": "false"})
+        options = urlencode({"allow_no_indices": "false", "allow_partial_search_results": "false"})
         request = Request(
             f"{self.base}/_search?{options}",
             data=json.dumps(query).encode(),
@@ -150,8 +150,10 @@ class Index:
         if len(data) > MAX_RESPONSE:
             raise ValueError("OpenSearch response exceeds size limit")
         payload = json.loads(data)
-        if payload.get("timed_out"):
-            raise ValueError("OpenSearch search timed out")
+        shards = payload["_shards"]
+        if (payload["timed_out"] is not False or type(shards["total"]) is not int
+                or shards["total"] < 1 or type(shards["failed"]) is not int or shards["failed"] != 0):
+            raise ValueError("OpenSearch search did not complete against the configured scope")
         return payload
 
     def agent_summary(self, agent_id, size):
