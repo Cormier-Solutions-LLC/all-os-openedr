@@ -76,7 +76,7 @@ cleanup() {
     fi
     for fixture in "$local_fixture" "$share_fixture"; do
         if [ -n "$fixture" ]; then
-            runuser -u "$account" -- rm -f -- "$fixture/canary" "$fixture/mutation" "$fixture/mutation.renamed"
+            runuser -u "$account" -- rm -f -- "$fixture/canary" "$fixture/mutation" "$fixture/mutation.renamed" "$fixture/mutation.created"
             runuser -u "$account" -- rmdir -- "$fixture"
         fi
     done
@@ -126,19 +126,33 @@ cat > "$work/canary.c" <<'C'
 #include <sys/wait.h>
 #include <unistd.h>
 
+static int rejected(int result)
+{
+    return result == -1 && (errno == ENOENT || errno == EACCES || errno == EPERM || errno == EROFS);
+}
+
 static int append(const char *path)
 {
     int fd = open(path, O_WRONLY | O_APPEND);
     if (fd < 0)
-        return 0;
+        return rejected(fd) ? 0 : -1;
     int wrote = write(fd, "approved\n", 9) == 9 && fsync(fd) == 0;
     close(fd);
     return wrote ? 1 : -1;
 }
 
-static int rejected(int result)
+static int check_creation(const char *path, int approved)
 {
-    return result == -1 && (errno == ENOENT || errno == EACCES || errno == EPERM || errno == EROFS);
+    char created[PATH_MAX];
+    int length = snprintf(created, sizeof(created), "%s.created", path);
+    if (length < 0 || (size_t)length >= sizeof(created))
+        return 0;
+
+    int fd = open(created, O_WRONLY | O_CREAT | O_EXCL, 0600);
+    if (fd < 0)
+        return !approved && rejected(fd);
+    int written = approved && write(fd, "original\n", 9) == 9 && fsync(fd) == 0;
+    return close(fd) == 0 && written;
 }
 
 static int check_mutations(const char *path, int approved)
@@ -173,10 +187,11 @@ static int isolated(const char *local, const char *share, pid_t peer, const char
             close(fd);
             return 0;
         }
-        if (append(paths[i]) != 0)
+        if (!rejected(fd) || append(paths[i]) != 0)
             return 0;
     }
-    if (!check_mutations(local_mutation, 0) || !check_mutations(share_mutation, 0))
+    if (!check_mutations(local_mutation, 0) || !check_mutations(share_mutation, 0) ||
+        !check_creation(local_mutation, 0) || !check_creation(share_mutation, 0))
         return 0;
     if (kill(peer, 0) != -1 || errno != ESRCH)
         return 0;
@@ -200,7 +215,8 @@ int main(int argc, char **argv)
         close(sock);
         close(peer_fd);
         return !(append(argv[2]) == 1 && append(argv[3]) == 1 &&
-                 check_mutations(argv[5], 1) && check_mutations(argv[6], 1));
+                 check_mutations(argv[5], 1) && check_mutations(argv[6], 1) &&
+                 check_creation(argv[5], 1) && check_creation(argv[6], 1));
     }
     if (!isolated(argv[2], argv[3], peer, argv[5], argv[6]))
         return 1;
@@ -315,10 +331,12 @@ compare_mutations() {
     for path in "$local_mutation" "$share_mutation"; do
         runuser -u "$account" -- cmp -- "$work/baseline" "$path"
         runuser -u "$account" -- test ! -e "$path.renamed"
+        runuser -u "$account" -- test ! -e "$path.created"
     done
     if [ -n "$backing_fixture" ]; then
         cmp -- "$work/baseline" "$backing_fixture/mutation"
         test ! -e "$backing_fixture/mutation.renamed"
+        test ! -e "$backing_fixture/mutation.created"
     fi
 }
 
@@ -352,10 +370,12 @@ compare expected
 for path in "$local_mutation" "$share_mutation"; do
     runuser -u "$account" -- test ! -e "$path"
     runuser -u "$account" -- test ! -e "$path.renamed"
+    runuser -u "$account" -- cmp -- "$work/baseline" "$path.created"
 done
 if [ -n "$backing_fixture" ]; then
     test ! -e "$backing_fixture/mutation"
     test ! -e "$backing_fixture/mutation.renamed"
+    cmp -- "$work/baseline" "$backing_fixture/mutation.created"
     echo "The server backing files agreed with the mounted share after every verdict."
 fi
 
@@ -399,4 +419,5 @@ echo "The contained app and child could not read either file, create an IP socke
 echo "The approved control wrote to the local file and the mounted share."
 echo "The contained app and child could not truncate, rename, or delete either protected mutation canary."
 echo "The approved control truncated, renamed, and deleted the same canaries on both filesystems."
+echo "The contained app and child could not create new files in either protected directory. The approved control could."
 echo "The launcher set NoNewPrivileges for the approved app, the contained app, and its child."
