@@ -31,10 +31,13 @@ HTTPS origin and one numeric Wazuh agent ID, preserving leading zeros.
 Status reads 25 recent entries. Query and export accept 1 to 100. The manager
 serves the same report at `GET /v1/agents/007/summary?limit=50`. It counts
 distinct event IDs, duplicate entries, process observations and stream gaps.
-A separate latest indexed health record supplies the UTC report time, local
-protection, sensor, forwarding and integrity policy states. Check the time
-before relying on a report. A stale report can describe a disconnected agent.
-Missing data stays unknown. This index cannot confirm enrollment or the
+A separate health record supplies the UTC observation time and the last known
+local protection, sensor, forwarding and integrity policy states. Replaying an
+older report cannot replace a more recent observation. Use `healthFreshness`
+to distinguish fresh reports, stale reports older than 15 minutes, and unknown
+freshness. Reports more than one minute ahead of the manager clock are skipped.
+Older managers omit the freshness field, which the CLI reports as unknown.
+This index cannot confirm enrollment or the
 installed agent version. A successful empty query cannot establish agent identity.
 
 Preview reads the report without writing. Applying fetches fresh evidence,

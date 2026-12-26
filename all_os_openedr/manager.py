@@ -6,7 +6,7 @@ import json
 import os
 import re
 import ssl
-from datetime import datetime, timezone
+from datetime import datetime, timedelta, timezone
 from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
 from pathlib import Path
 from urllib.error import URLError
@@ -21,6 +21,8 @@ PROCESSES_ROUTE = re.compile(r"/v1/containment/([0-9a-f]{32})/processes")
 ACTIVITY_ROUTE = re.compile(r"/v1/containment/([0-9a-f]{32})/activity")
 SUMMARY_ROUTE = re.compile(r"/v1/agents/([0-9]{1,16})/summary\?limit=([1-9][0-9]?|100)")
 MAX_RESPONSE = 1024 * 1024
+HEALTH_MAX_AGE = timedelta(minutes=15)
+HEALTH_CLOCK_SKEW = timedelta(minutes=1)
 
 
 class NoRedirects(HTTPRedirectHandler):
@@ -91,25 +93,31 @@ class Index:
 
     def agent_summary(self, agent_id, size):
         """Summarize a bounded event window and the latest separate health report."""
-        def records(fields, count, category=None):
+        now = datetime.now(timezone.utc)
+        latest_allowed = now + HEALTH_CLOCK_SKEW
+
+        def records(fields, count, *, health_only=False):
             filters = [
                 {"term": {"agent.id": agent_id}},
                 {"term": {"data.openedr_source": "all-os-openedr"}},
             ]
-            if category:
-                filters.append({"term": {"data.openedr_event": category}})
+            if health_only:
+                filters.append({"term": {"data.openedr_event": "endpoint.protection_health"}})
+                filters.append({"range": {"data.openedr_observed_at": {"lte": latest_allowed.isoformat()}}})
             query = {
                 "size": count,
                 "_source": ["agent.id", *(f"data.{field}" for field in fields)],
                 "query": {"bool": {"filter": filters}},
                 "sort": [{"timestamp": {"order": "desc", "unmapped_type": "date"}}],
             }
+            if health_only:
+                query["sort"].insert(0, {"data.openedr_observed_at": {"order": "desc", "unmapped_type": "date"}})
             for hit in self.execute(query):
                 data = hit.get("data", {})
                 if (hit.get("agent", {}).get("id") != agent_id
                         or data.get("openedr_source") != "all-os-openedr"
                         or str(data.get("openedr_schema")) != "1"
-                        or (category and data.get("openedr_event") != category)):
+                        or (health_only and data.get("openedr_event") != "endpoint.protection_health")):
                     raise ValueError("Unexpected index record")
                 if not isinstance(data.get("openedr_event"), str):
                     raise ValueError("Missing category")
@@ -131,13 +139,15 @@ class Index:
 
         fields = (*common, "openedr_observed_at", "openedr_health_status", "openedr_health_local",
                   "openedr_health_forwarder", "openedr_health_sensors", "openedr_health_ima")
-        health = next(records(fields, 1, "endpoint.protection_health"), {})
+        health = next(records(fields, 1, health_only=True), {})
         observed = None
+        freshness = "unknown"
         if health:
             stamp = datetime.fromisoformat(health["openedr_observed_at"])
-            if stamp.tzinfo is None:
-                raise ValueError("Health timestamp has no offset")
+            if stamp.tzinfo is None or stamp > latest_allowed:
+                raise ValueError("Invalid health timestamp")
             observed = stamp.astimezone(timezone.utc).isoformat()
+            freshness = "stale" if now - stamp > HEALTH_MAX_AGE else "fresh"
 
         def status(name, allowed=("ready", "degraded")):
             value = health.get("openedr_health_" + name)
@@ -147,7 +157,7 @@ class Index:
             "schema": 1, "limit": size, "events": len(seen), "observations": observations,
             "duplicates": duplicates, "gaps": gaps,
             "telemetry": "incomplete" if gaps else "observed" if observations else "unknown",
-            "reportedAt": observed, "agentHealth": status("status"),
+            "reportedAt": observed, "healthFreshness": freshness, "agentHealth": status("status"),
             "localProtection": status("local"), "sensors": status("sensors"),
             "forwarder": status("forwarder", (
                         "connected", "disconnected", "pending", "state_stale",

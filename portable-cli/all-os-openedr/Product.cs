@@ -89,6 +89,8 @@ internal static class Product
         var report = new
         {
             schema = 1, limit, events, observations, duplicates, gaps, telemetry, reportedAt,
+            healthFreshness = root.TryGetProperty("healthFreshness", out _)
+                ? State("healthFreshness", "fresh", "stale") : "unknown",
             agentHealth = State("agentHealth", "ready", "degraded"),
             localProtection = State("localProtection", "ready", "degraded"),
             sensors = State("sensors", "ready", "degraded"),
@@ -100,7 +102,8 @@ internal static class Product
                 "intake_read_checks_incomplete", "intake_read_not_enforced"),
             enrollment = State("enrollment"), agentVersion = State("agentVersion")
         };
-        Require(reportedAt != null || (report.agentHealth == "unknown" && report.localProtection == "unknown"
+        Require(reportedAt != null || (report.healthFreshness == "unknown"
+            && report.agentHealth == "unknown" && report.localProtection == "unknown"
             && report.sensors == "unknown" && report.forwarder == "unknown" && report.integrityPolicy == "unknown"), invalid);
         if (command != "export") return report;
         var bytes = JsonSerializer.SerializeToUtf8Bytes(report);
