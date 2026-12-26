@@ -1460,6 +1460,25 @@ with (TemporaryDirectory() as directory, patch("all_os_openedr.response.STATE", 
     replay.assert_not_called()
     config.assert_not_called()
 
+with (TemporaryDirectory() as directory, patch("all_os_openedr.response.STATE", Path(directory)),
+      patch("all_os_openedr.response.private_directory"), patch("all_os_openedr.response.os.umask"),
+      patch("all_os_openedr.response.approval_from_wazuh") as remote,
+      patch("all_os_openedr.response.load_config") as config,
+      patch("all_os_openedr.response.apply_file_response") as file_response):
+    target = {field: quarantine_approval[field] for field in ("volume", "path", "sha256")}
+    settings = {"filesystem": "/srv/managed", "uuid": target["volume"]}
+    config.return_value = ("a" * 32, "001", peers, {"quarantine": settings})
+    assert serve(False, local_quarantine=(target["volume"], target["path"], target["sha256"])) == 0
+    request, applied_settings = file_response.call_args.args
+    assert file_response.call_args.kwargs == {"local": True} and applied_settings == settings
+    assert request == {**target, "action": "quarantine", "agent": "001", "lease": request["lease"]}
+    assert re.fullmatch("[a-f0-9]{32}", request["lease"])
+    assert serve(False, request["lease"]) == 0
+    file_response.assert_called_with({"action": "restore", "agent": "001", "lease": request["lease"]},
+                                    settings, local=True)
+    config.assert_called_with(check_enrollment=False)
+    remote.assert_not_called()
+
 audit_feed = ElementTree.parse(integration / "audit-localfile.xml")
 assert audit_feed.findtext("location") == "/var/log/audit/audit.log"
 assert audit_feed.findtext("log_format") == "audit"
