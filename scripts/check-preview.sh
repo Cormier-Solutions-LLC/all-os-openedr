@@ -3664,9 +3664,14 @@ with patch.object(policy, "local_enrollment", return_value=(target, None)), \
     for name, method in (("write", write), ("sync", sync), ("activate", activate)):
         order.attach_mock(method, name)
     assert policy.apply(None, None, None) == 0
-    assert order.method_calls == [call.write(payload, destination=policy.CHECKPOINT), call.sync(policy.CHECKPOINT.parent),
-                                  call.activate(payload, target, new, hashlib.sha256(payload).hexdigest(), None,
-                                                ima_scope=None)]
+    digest = hashlib.sha256(payload).hexdigest()
+    assert order.method_calls == [
+        call.write((digest + "\n").encode("ascii"), destination=policy.SIGNED_CATALOG_EXPECTED),
+        call.sync(policy.SIGNED_CATALOG_EXPECTED.parent),
+        call.write(payload, destination=policy.CHECKPOINT),
+        call.sync(policy.CHECKPOINT.parent),
+        call.activate(payload, target, new, digest, None, ima_scope=None),
+    ]
 
 scope = {"filesystem": "/srv/ima", "uuid": "4252d14c-4487-4872-a607-18fc50d19498", "paths": ["bin/tool"]}
 assert ima.approval_scope(scope) == scope
