@@ -1,6 +1,7 @@
 """Build and validate sealed launch inputs for workspace Python modules."""
 
 import ctypes
+import hashlib
 import importlib.machinery
 import io
 import os
@@ -150,6 +151,7 @@ def workspace_module_archive(module, folders):
 
 
 def verify_workspace_module(snapshot, module):
+    """Validate the sealed archive and return a SHA-256 digest for each member."""
     comment = ARCHIVE_COMMENT + module.encode("ascii")
     tail = ZIP_END.size + len(comment)
     fd = snapshot.fileno()
@@ -164,7 +166,8 @@ def verify_workspace_module(snapshot, module):
         raise ValueError("Workspace Python archive does not match the requested module")
 
     top = module.split(".", 1)[0]
-    files = set()
+    files = {}
+    remaining = MODULE_LIMIT
     try:
         with zipfile.ZipFile(snapshot) as archive:
             entries = archive.infolist()
@@ -175,12 +178,18 @@ def verify_workspace_module(snapshot, module):
                 if (not valid_archive_path(name) or name in files or item.orig_filename != name
                         or not (name == top + ".py" or name.startswith(top + "/"))
                         or name.endswith((".pyc", ".so")) or item.compress_type != zipfile.ZIP_STORED
-                        or item.compress_size != item.file_size or item.flag_bits & ~0x800 or item.extra):
+                        or item.compress_size != item.file_size or item.file_size > remaining
+                        or item.flag_bits & ~0x800 or item.extra):
                     raise ValueError("Unsupported workspace Python archive entry")
-                files.add(name)
+                data = archive.read(item)
+                if len(data) != item.file_size:
+                    raise ValueError("Workspace Python archive entry size changed")
+                remaining -= len(data)
+                files[name] = hashlib.sha256(data).hexdigest()
     except (zipfile.BadZipFile, UnicodeError) as error:
         raise ValueError("Invalid workspace Python archive") from error
     require_module_sources(module, files)
+    return files
 
 
 def require_administrator_location(location):

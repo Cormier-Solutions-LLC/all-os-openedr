@@ -30,6 +30,7 @@ from .executable import (
 from .file_provenance import visible_text
 from .ima_policy import IMA_ATTRIBUTE, IMA_SHA256_PREFIX, select_filesystem
 from .nested_display import connect_display, connect_x11
+from .python_module import verify_workspace_module
 
 
 BUBBLEWRAP = "/usr/bin/bwrap"
@@ -755,7 +756,6 @@ def launch_download(snapshot, options, event, *, reporter, streams=None, documen
     event.update(evidence)
     script_input = getattr(options, "script_input", ())
     if getattr(options, "script_operand", None):
-        # The broker has already checked the sealed module archive and its entry point.
         module_archive = script_input[:1] in {("module",), ("project",)}
         if not module_archive and (evidence.get("openedr_executable_format") == "elf" or b"\0" in os.pread(fd, 80, 0)):
             reporter(event, "blocked", "unsupported_program")
@@ -763,6 +763,18 @@ def launch_download(snapshot, options, event, *, reporter, streams=None, documen
         event["openedr_executable_format"] = "script"
     if not check_verdict(event, verdicts, reporter):
         return LAUNCH_FAILED
+    if script_input[:1] == ("module",):
+        try:
+            members = verify_workspace_module(snapshot, script_input[1])
+        except (OSError, ValueError):
+            reporter(event, "blocked", "invalid_download")
+            return LAUNCH_FAILED
+        for path, digest in members.items():
+            if verdicts.get(digest) == "untrusted":
+                event["openedr_executable_verdict"] = "untrusted"
+                reporter(event, "blocked", "catalog_denied", openedr_python_module_denied_member=path,
+                         openedr_python_module_denied_sha256=digest)
+                return LAUNCH_FAILED
     if script_input[:1] == ("project",):
         for path, data in script_input[2].items():
             digest = hashlib.sha256(data).hexdigest()

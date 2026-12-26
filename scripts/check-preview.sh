@@ -2891,12 +2891,25 @@ with TemporaryDirectory() as temporary:
         with sealed_snapshot("module-preview", (contents,)) as snapshot, \
                 patch("all_os_openedr.containment.load_launch_catalog", return_value={}), \
                 patch("all_os_openedr.containment.contain_snapshot", return_value=17) as contain:
-            verify_workspace_module(snapshot, "workspace_fixture")
+            members = verify_workspace_module(snapshot, "workspace_fixture")
+            assert members["workspace_fixture/helper.py"] == hashlib.sha256(helper.read_bytes()).hexdigest()
             options = SimpleNamespace(catalog=None, script_operand="python3.13", script_input=("module", "workspace_fixture"))
             event = {}
             assert launch_download(snapshot, options, event, reporter=lambda *_: None) == 17
             assert event["openedr_executable_format"] == "script"
             contain.assert_called_once()
+            with patch("all_os_openedr.containment.load_launch_catalog", return_value={
+                    hashlib.sha256(contents).hexdigest(): "trusted",
+                    members["workspace_fixture/helper.py"]: "untrusted",
+            }), patch("all_os_openedr.containment.emit") as report:
+                contain.reset_mock()
+                assert launch_download(snapshot, options, {}, reporter=report) == LAUNCH_FAILED
+                contain.assert_not_called()
+                assert report.call_args.args[1:] == ("blocked", "catalog_denied")
+                assert report.call_args.kwargs == {
+                    "openedr_python_module_denied_member": "workspace_fixture/helper.py",
+                    "openedr_python_module_denied_sha256": members["workspace_fixture/helper.py"],
+                }
         with tempfile.TemporaryFile() as snapshot:
             snapshot.write(contents)
             snapshot.flush()
