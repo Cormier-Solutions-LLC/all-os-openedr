@@ -1433,6 +1433,8 @@ Cormier Solutions deploys the manager through Rancher Fleet. Merges to `main` pu
 
 `/healthz` checks the process, `/readyz` checks OpenSearch query access, and `/v1/events` requires the management bearer token. During an indexer outage, the manager remains live and withdraws from the Service until readiness recovers. The preview provides read access to telemetry.
 
+With the same manager authorization, `GET /v1/agents/007/summary?limit=25` returns redacted event counts for one numeric Wazuh agent ID. Preserve leading zeros and request 1 to 100 entries. The latest indexed health report is separate from that window. Check its UTC timestamp before relying on it. Missing reports, enrollment and agent version remain unknown. See the [portable CLI guide](../portable-cli/all-os-openedr/README.md) to query or save the report.
+
 Qualification used a local Kubernetes 1.35.8 cluster with three workers and a TLS fixture. The manager served authenticated traffic during a rolling upgrade, pod replacement, and a planned worker drain. After the drain, the remaining two workers carried all three replicas. Rehearse these operations against your site topology and capacity before enabling live traffic.
 
 ## Plugin contract

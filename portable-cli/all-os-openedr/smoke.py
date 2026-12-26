@@ -1,4 +1,5 @@
 """Run after dotnet build -c Release, from this directory."""
+import hashlib
 import json
 import os
 from pathlib import Path
@@ -13,6 +14,8 @@ def call(*args, code=0, human=False):
     p = subprocess.run([*entry, *args, *flags],
                        stdin=subprocess.DEVNULL, capture_output=True, timeout=45)
     assert p.returncode == code, (args, p.returncode, p.stdout, p.stderr)
+    for marker in (b"fixture-private", b"fixture-read-only-manager-token", b"fixture-expired-manager-token"):
+        assert marker not in p.stdout + p.stderr
     if human:
         if code:
             assert p.stderr.strip() and not p.stdout
@@ -59,15 +62,15 @@ assert call("inspect", "empty.jsonl")["telemetry"] == "unknown"
 from http.server import ThreadingHTTPServer
 import sys
 from threading import Thread
-from types import SimpleNamespace
+from check_summary import fixture, rows
 
 sys.path.insert(0, str(Path(__file__).resolve().parents[2]))
 from all_os_openedr.manager import Manager
-rows = [json.loads(line) for line in Path("events.jsonl").read_text().splitlines() if line.strip()]
 secret = "fixture-read-only-manager-token-12345"
 with ThreadingHTTPServer(("127.0.0.1", 0), Manager) as server:
     server.authorization = ("Bearer " + secret).encode()
-    server.index = SimpleNamespace(search=lambda size: rows[:size])
+    server.index = index = fixture()
+    index.search = lambda size: rows[:size]
     thread = Thread(target=server.serve_forever, daemon=True)
     thread.start()
     origin = f"http://127.0.0.1:{server.server_port}"
@@ -75,8 +78,32 @@ with ThreadingHTTPServer(("127.0.0.1", 0), Manager) as server:
     try:
         os.environ["OPENEDR_MANAGER_TOKEN"] = secret
         assert call("events", origin) == call("inspect", "events.jsonl")
+        assert call("status", origin, "007") == index.agent_summary("007", 25)
+        assert call("query", origin, "007", "1") == index.agent_summary("007", 1)
+        call("query", origin, "all", "25", code=3)
+        call("query", origin, "007", "101", code=3)
+        with tempfile.TemporaryDirectory() as tmp:
+            out = Path(tmp) / "evidence.json"
+            export = ("export", origin, "007", "100", out)
+            preview = call(*export)
+            assert not out.exists() and not preview["saved"]
+            saved = call(*export, "--apply")
+            assert saved == dict(preview, saved=True)
+            assert saved["sha256"] == hashlib.sha256(out.read_bytes()).hexdigest()
+            assert json.loads(out.read_bytes()) == saved["report"] == index.agent_summary("007", 100)
+            call(*export, "--apply", code=4)
+            assert json.loads(out.read_bytes()) == saved["report"]
+            index.rows = index.health = []
+            empty = call("status", origin, "007")
+            assert empty["agentVersion"] == empty["enrollment"] == empty["agentHealth"] == empty["telemetry"] == "unknown"
+            index.rows = rows
+            index.agent = "008"
+            call("status", origin, "007", code=5)
+            index.agent_summary = lambda *args: dict(empty, agentHealth="fixture-private")
+            call("status", origin, "007", code=3)
         os.environ["OPENEDR_MANAGER_TOKEN"] = "fixture-expired-manager-token-123456"
         call("events", origin, code=3)
+        call("status", origin, "007", code=3)
     finally:
         if prior is None:
             os.environ.pop("OPENEDR_MANAGER_TOKEN", None)
