@@ -1,15 +1,19 @@
-"""Render a standalone Samba share with explicit writer authorization."""
+"""Render writer authorization or activate an installed write freeze on Samba."""
 
 import argparse
 import grp
+import json
 import os
 import pwd
 from ipaddress import ip_network
 import re
+import subprocess
+import time
 from pathlib import Path
 
 
 MUTATION_OPERATIONS = "create_file mkdirat renameat unlinkat linkat ftruncate pwrite pwrite_send pwrite_recv"
+SMB_CONFIG = Path("/etc/samba/smb.conf")
 
 
 def share_name(value):
@@ -112,12 +116,79 @@ def render_share(name, path, readers, writers, denied_users=(), *, allowed_clien
     return "\n".join(settings)
 
 
+def samba_command(tool, *arguments):
+    return subprocess.run((f"/usr/bin/{tool}", *arguments), capture_output=True, text=True,
+                          check=True, timeout=5, env={"PATH": "/usr/bin", "LC_ALL": "C"}).stdout
+
+
+def verify_frozen_share(name):
+    sections = {}
+    settings = {}
+    for line in samba_command("testparm", "-s", "-v", str(SMB_CONFIG)).splitlines():
+        line = line.strip()
+        if line.startswith("[") and line.endswith("]"):
+            settings = sections.setdefault(line[1:-1].casefold(), {})
+        else:
+            key, separator, value = line.partition("=")
+            if separator:
+                settings[key.strip().casefold()] = value.strip()
+    if name not in sections or "global" not in sections:
+        raise ValueError(f"Samba has no configured share named {name}")
+    effective = sections["global"] | sections[name]
+    if (effective.get("server role") != "standalone server"
+            or effective.get("vfs objects") != "full_audit"
+            or effective.get("full_audit:prefix") != "openedr-smb-v1|%S|%I|%u"):
+        raise ValueError(f"Expected a dedicated OpenEDR share on a standalone Samba server: {name}")
+    if (effective.get("read only", "").casefold() != "yes" or effective.get("write list") != ""
+            or effective.get("guest ok", "").casefold() != "no" or effective.get("server smb encrypt") != "required"
+            or any(effective.get(key) != "" for key in ("admin users", "force user", "force group"))):
+        raise ValueError(f"Expected an encrypted, authenticated read-only Samba share with an empty write list: {name}")
+
+
+def connected_trees(name):
+    status = json.loads(samba_command("smbstatus", "--json", "--shares"))
+    try:
+        if status["smb_conf"] != str(SMB_CONFIG):
+            raise ValueError("Samba status reported a different configuration")
+        trees = set()
+        for tree in status["tcons"].values():
+            if tree["service"].casefold() == name:
+                trees.add((tree["server_id"]["unique_id"], tree["session_id"], tree["tcon_id"], tree["connected_at"]))
+        return trees
+    except (AttributeError, KeyError, TypeError) as error:
+        raise ValueError("Samba did not report usable share connection identities") from error
+
+
+def verify_smbd_running():
+    if "PONG" not in samba_command("smbcontrol", "-t", "2", "smbd", "ping"):
+        raise ValueError("The Samba file server did not answer its control socket")
+
+
+def activate_freeze(name):
+    if os.geteuid() != 0:
+        raise PermissionError("Run as root on the standalone Samba server")
+    verify_frozen_share(name)
+    verify_smbd_running()
+    previous = connected_trees(name)
+    samba_command("smbcontrol", "smbd", "reload-config")
+    previous.update(connected_trees(name))
+    samba_command("smbcontrol", "smbd", "close-share", name)
+    deadline = time.monotonic() + 5
+    while connected_trees(name) & previous:
+        if time.monotonic() >= deadline:
+            raise ValueError(f"Existing connections remain on {name}; the freeze could not be confirmed")
+        time.sleep(0.2)
+    verify_smbd_running()
+    verify_frozen_share(name)
+    return len(previous)
+
+
 def main():
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument("--share", required=True, type=share_name)
-    parser.add_argument("--directory", required=True, type=export_directory)
-    parser.add_argument("--readers-group", required=True, type=local_group)
-    parser.add_argument("--writers-group", required=True, type=local_group)
+    parser.add_argument("--directory", type=export_directory)
+    parser.add_argument("--readers-group", type=local_group)
+    parser.add_argument("--writers-group", type=local_group)
     parser.add_argument("--deny-user", action="append", default=[], type=account_name,
                         help="deny a local account on this share, including members of the writer group")
     parser.add_argument("--allow-client", action="append", default=[], metavar="IP_OR_CIDR",
@@ -127,12 +198,23 @@ def main():
                              help="allow this local writer-group member to write; other members keep read access")
     writer_mode.add_argument("--freeze-writes", action="store_true",
                              help="make this share read-only for both authorized groups")
+    writer_mode.add_argument("--activate-freeze", action="store_true",
+                             help="reload an installed freeze and confirm that the named share's prior connections close")
     options = parser.parse_args()
     try:
-        print(render_share(options.share, options.directory, options.readers_group, options.writers_group,
-                           options.deny_user, allowed_clients=options.allow_client, allowed_writers=options.allow_writer,
-                           freeze_writes=options.freeze_writes))
-    except ValueError as error:
+        render_fields = (options.directory, options.readers_group, options.writers_group)
+        if options.activate_freeze:
+            if any(render_fields) or options.deny_user or options.allow_client:
+                raise ValueError("--activate-freeze requires only --share and reads the installed Samba configuration")
+            closed = activate_freeze(options.share)
+            print(f"{options.share}: installed write freeze activated; {closed} prior connections closed.")
+        else:
+            if not all(render_fields):
+                raise ValueError("Rendering requires --directory, --readers-group, and --writers-group")
+            print(render_share(options.share, options.directory, options.readers_group, options.writers_group,
+                               options.deny_user, allowed_clients=options.allow_client, allowed_writers=options.allow_writer,
+                               freeze_writes=options.freeze_writes))
+    except (OSError, ValueError, subprocess.SubprocessError) as error:
         parser.error(str(error))
     return 0
 
