@@ -1,0 +1,60 @@
+name: Fedora RPM compatibility
+
+on:
+  push:
+    branches: [main]
+    paths:
+      - .github/workflows/fedora-rpm.yml
+      - all_os_openedr/**
+      - packaging/debian/all-os-openedr.service
+      - packaging/rpm/**
+      - scripts/check-rpm.sh
+      - LICENSE.md
+      - NOTICE.md
+  schedule:
+    - cron: '18 9 * * 2'
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+concurrency:
+  group: fedora-rpm-compatibility
+  cancel-in-progress: false
+
+jobs:
+  package:
+    name: Fedora ${{ matrix.fedora }} RPM
+    if: >-
+      github.repository == 'Cormier-Solutions-LLC/all-os-openedr' &&
+      github.ref == 'refs/heads/main' &&
+      github.actor == 'cormierconsulting' && github.triggering_actor == 'cormierconsulting'
+    runs-on: ubuntu-24.04
+    timeout-minutes: 18
+    strategy:
+      fail-fast: false
+      matrix:
+        include:
+          - fedora: 44
+            image: docker.io/library/fedora@sha256:15da97ed9aa94dd3d92c3925eb89520f6c80e07ea7ee24cba848d1f8b6912b3e
+          - fedora: 45
+            image: docker.io/library/fedora@sha256:a7d72ba2745b100a3351087472e5ee7b2450af7cf331e7673007e3817612839c
+    steps:
+      - uses: actions/checkout@34e114876b0b11c390a56381ad16ebd13914f8d5
+        with:
+          persist-credentials: false
+      - name: Verify RPM lifecycle
+        shell: bash
+        env:
+          IMAGE: ${{ matrix.image }}
+          FEDORA_VERSION: ${{ matrix.fedora }}
+        run: |
+          set -euo pipefail
+          git archive HEAD LICENSE.md NOTICE.md all_os_openedr packaging/debian/all-os-openedr.service packaging/rpm scripts/check-rpm.sh |
+            docker run --rm -i -e FEDORA_VERSION "$IMAGE" sh -ec '
+              test "$(rpm --eval "%{fedora}")" = "$FEDORA_VERSION"
+              dnf -y install rpm-build rpm-sign gnupg2 systemd-rpm-macros tar gzip
+              mkdir /source
+              tar -xf - -C /source
+              OPENEDR_TEST_SIGNED_RPM=1 sh /source/scripts/check-rpm.sh
+            '
