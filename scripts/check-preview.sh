@@ -1708,12 +1708,28 @@ other_event = {**creation, "openedr_event": "process.exec"}
 index = Index.__new__(Index)
 index.base, index.authorization = "https://index.invalid/openedr-alerts-v1-*", "Basic fixture"
 index.client = SimpleNamespace(open=lambda *_args, **_kwargs: None)
+complete_search = {"timed_out": False, "_shards": {"total": 1, "failed": 0}}
+for status in (
+    {"timed_out": False, "_shards": {"total": 0, "failed": 0}},
+    {"timed_out": False, "_shards": {"total": 2, "failed": 1}},
+    {"timed_out": True, "_shards": {"total": 1, "failed": 0}},
+):
+    with patch.object(index.client, "open", return_value=BytesIO(json.dumps(status).encode())):
+        try:
+            index.search_response({"size": 0})
+        except ValueError:
+            pass
+        else:
+            raise AssertionError("Accepted an incomplete index search")
 for event in (creation, standalone):
-    payload = {"hits": {"hits": [{"_source": {"data": row}} for row in (event, other_launch, other_event)]}}
+    payload = {**complete_search, "hits": {"hits": [
+        {"_source": {"data": row}} for row in (event, other_launch, other_event)]}}
     with patch.object(index.client, "open", return_value=BytesIO(json.dumps(payload).encode())) as open_search:
         matches = index.search(4, launch_id=launch_id)
         assert matches == [{key: value for key, value in event.items() if key != "openedr_executable_path"}]
-        request = json.loads(open_search.call_args.args[0].data)
+        index_request = open_search.call_args.args[0]
+        assert index_request.full_url.endswith("_search?allow_no_indices=false&allow_partial_search_results=false")
+        request = json.loads(index_request.data)
         assert request["size"] == 4
         assert {"term": {"data.openedr_containment_launch_id": launch_id}} in request["query"]["bool"]["filter"]
         assert "data.openedr_uid" in request["_source"]
