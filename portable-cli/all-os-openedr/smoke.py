@@ -62,6 +62,7 @@ assert call("inspect", "empty.jsonl")["telemetry"] == "unknown"
 from http.server import ThreadingHTTPServer
 import sys
 from threading import Thread
+from unittest.mock import patch
 from check_summary import fixture, rows
 
 sys.path.insert(0, str(Path(__file__).resolve().parents[2]))
@@ -83,6 +84,13 @@ with ThreadingHTTPServer(("127.0.0.1", 0), Manager) as server:
         fleet = call("fleet", origin, "008,007")
         assert [(row["agentId"], row["healthFreshness"]) for row in fleet["agents"]] == [
             ("008", "unknown"), ("007", "stale")]
+        assert [row["workspaceProtection"] for row in fleet["agents"]] == ["unknown", "kernel_rule_mismatch"]
+        with patch.object(
+            index, "fleet_health", return_value={"schema": 1, "agents": [
+                {key: value for key, value in row.items() if key != "workspaceProtection"} for row in fleet["agents"]
+            ]}
+        ):
+            assert all(row["workspaceProtection"] == "unknown" for row in call("fleet", origin, "008,007")["agents"])
         for selection in ("007,007", "007,,008", "007,all", ",".join(map(str, range(51)))):
             call("fleet", origin, selection, code=3)
         call("query", origin, "all", "25", code=3)
@@ -108,10 +116,12 @@ with ThreadingHTTPServer(("127.0.0.1", 0), Manager) as server:
             index.health = [dict(rows[0], openedr_event="endpoint.protection_health")]
             call("fleet", origin, "007", code=5)
             def old_summary(*args):
-                return {key: value for key, value in empty.items() if key != "healthFreshness"}
+                return {key: value for key, value in empty.items() if key not in {"healthFreshness", "workspaceProtection"}}
 
             index.agent_summary = old_summary
             assert call("status", origin, "007") == empty
+            index.agent_summary = lambda *args: dict(empty, workspaceProtection="kernel_rule_mismatch")
+            call("status", origin, "007", code=3)
             index.agent_summary = lambda *args: dict(empty, healthFreshness="fresh")
             call("status", origin, "007", code=3)
             index.agent_summary = lambda *args: dict(empty, agentHealth="fixture-private")

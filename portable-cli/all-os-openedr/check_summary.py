@@ -11,7 +11,8 @@ rows = [json.loads(line) for line in Path(__file__).with_name("events.jsonl").re
 stale_at = (datetime.now(timezone.utc) - timedelta(hours=1)).isoformat()
 health = dict(rows[0], openedr_event="endpoint.protection_health", openedr_observed_at=stale_at,
               openedr_health_status="degraded", openedr_health_local="ready", openedr_health_sensors="ready",
-              openedr_health_forwarder="state_stale", openedr_health_ima="enforcing", openedr_host="fixture-private")
+              openedr_health_forwarder="state_stale", openedr_health_ima="enforcing",
+              openedr_health_workspace="kernel_rule_mismatch", openedr_host="fixture-private")
 
 
 def fixture():
@@ -74,6 +75,7 @@ if __name__ == "__main__":
     report = index.fleet_health(["008", "007"])
     assert [agent["agentId"] for agent in report["agents"]] == ["008", "007"]
     assert [agent["healthFreshness"] for agent in report["agents"]] == ["unknown", "stale"]
+    assert [agent["workspaceProtection"] for agent in report["agents"]] == ["unknown", "kernel_rule_mismatch"]
     assert "fixture-private" not in json.dumps(report)
     report = index.agent_summary("007", 100)
     assert report["agentHealth"] == "degraded" and report["forwarder"] == "state_stale"
@@ -82,6 +84,9 @@ if __name__ == "__main__":
     assert report["telemetry"] == "incomplete" and "fixture-private" not in json.dumps(report)
     index.health = [dict(health, openedr_health_ima="fixture-private")]
     assert index.agent_summary("007", 1)["integrityPolicy"] == "unknown"
+    assert index.agent_summary("007", 1)["workspaceProtection"] == "kernel_rule_mismatch"
+    index.health = [dict(health, openedr_health_workspace="fixture-private")]
+    assert index.agent_summary("007", 1)["workspaceProtection"] == "unknown"
     now = datetime.now(timezone.utc)
     current = dict(health, openedr_observed_at=now.isoformat(), openedr_health_local="degraded")
     future = dict(health, openedr_observed_at=(now + timedelta(hours=1)).isoformat())
