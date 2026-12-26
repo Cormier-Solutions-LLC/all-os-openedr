@@ -13,7 +13,6 @@ import zipfile
 from pathlib import Path
 
 from .apparmor_policy import trusted_file
-from .download_intake import file_identity, open_beneath
 
 
 MODULE_LIMIT = 8 * 1024 * 1024
@@ -75,6 +74,8 @@ def workspace_module_entry(libc, directory, top):
 
 
 def workspace_module_archive(module, folders):
+    from .download_intake import file_identity, open_beneath
+
     if not valid_module_name(module):
         raise ValueError("Use a dotted Python module name")
     cwd = Path.cwd()
