@@ -170,6 +170,10 @@ class AuditUnavailable(Exception):
     """The containment audit destination rejected a record."""
 
 
+class LaunchCatalogRejected(Exception):
+    """The verdict catalog no longer authorizes the pending startup."""
+
+
 def gated_child_handle(identity, monitor_pid):
     if identity is None:
         return None
@@ -189,7 +193,7 @@ def gated_child_handle(identity, monitor_pid):
 
 
 def run_backend(command, descriptors, status_fd, timeout, on_created, *, streams=None, cancelled=None,
-                startup_gate=None):
+                startup_gate=None, check_startup=None):
     audit_failed = threading.Event()
     audit_finished = threading.Event()
 
@@ -254,6 +258,10 @@ def run_backend(command, descriptors, status_fd, timeout, on_created, *, streams
                         if audit_failed.is_set():
                             raise AuditUnavailable
                         if startup_gate is not None:
+                            if check_startup is not None:
+                                check_startup()
+                                check_startup = None
+                                continue
                             startup_gate.sendall(b"\x01")
                             startup_gate = None
                     time.sleep(min(0.05, remaining))
@@ -401,7 +409,7 @@ def sealed_inline_entrypoint(entrypoint, fd, switch, name):
 
 
 def sandbox(snapshot, arguments, timeout, script, on_created, *, streams=None, document=None, export=None, cancelled=None,
-            libraries=(), display=None, x11=False):
+            libraries=(), display=None, x11=False, check_startup=None):
     bindings = []
     python = script is not None and script[0] == "python3.13"
     perl = script is not None and script[0] == "perl"
@@ -601,13 +609,15 @@ def sandbox(snapshot, arguments, timeout, script, on_created, *, streams=None, d
         ]
         try:
             code = run_backend(command, (*descriptors, gate_fd), status_fd, timeout, on_created,
-                               streams=streams, cancelled=cancelled, startup_gate=release)
+                               streams=streams, cancelled=cancelled, startup_gate=release, check_startup=check_startup)
         except ClientDisconnected:
             return LAUNCH_FAILED, "client_disconnected", None
         except subprocess.TimeoutExpired:
             return LAUNCH_FAILED, "sandbox_timeout", None
         except AuditUnavailable:
             return LAUNCH_FAILED, "audit_unavailable", None
+        except LaunchCatalogRejected as error:
+            return LAUNCH_FAILED, str(error), None
         except OSError:
             return LAUNCH_FAILED, "sandbox_backend_unavailable", None
         pid = namespace_status(status, code)
@@ -683,6 +693,14 @@ def load_launch_catalog(path, event, report, *, target=None, standalone=False):
         return None
     event["openedr_executable_catalog_sha256"] = catalog_id
     return verdicts
+
+
+def verify_startup_catalog(path, expected, *, target=None, standalone=False):
+    current, _ = read_launch_catalog(path, target=target, standalone=standalone)
+    if current is None:
+        raise LaunchCatalogRejected("catalog_unavailable")
+    if current != expected:
+        raise LaunchCatalogRejected("catalog_changed")
 
 
 def check_verdict(event, verdicts, report, *, path=None):
@@ -779,11 +797,16 @@ def contain_snapshot(snapshot, options, event, report, *, delegated, streams=Non
                 control.check()
             return cancelled is not None and cancelled()
 
+        def check_startup():
+            verify_startup_catalog(options.catalog, event["openedr_executable_catalog_sha256"],
+                                   target=getattr(options, "catalog_target", None), standalone=not delegated)
+
         try:
             exit_code, outcome, pid = sandbox(snapshot, options.arguments, options.timeout, script, on_created,
                                               streams=streams, document=document, export=export,
                                               cancelled=check_cancelled if control is not None else cancelled,
-                                              libraries=libraries, display=display, x11=x11)
+                                              libraries=libraries, display=display, x11=x11,
+                                              check_startup=check_startup)
         except OperatorStopped:
             report(event, "blocked", "operator_stopped", **creation, openedr_containment_exit_code=LAUNCH_FAILED)
             control.acknowledge()
