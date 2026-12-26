@@ -509,6 +509,30 @@ with TemporaryDirectory() as temporary:
         " 2001:db8::/64(sec=krb5p,rw,sync,root_squash,mountpoint,no_subtree_check)"
     )
     assert render_export(nfs_path, nfs_clients, security="krb5p", freeze_writes=True) == writable.replace(",rw,", ",ro,")
+    limited = render_export(nfs_path, ["192.0.2.0/28", "192.0.2.5", "2001:db8::/126"], security="krb5p",
+                            write_clients=["192.0.2.4/30", "2001:db8::1", "2001:db8::1/128"])
+    assert limited.split()[1:] == [
+        "192.0.2.4/30(sec=krb5p,rw,sync,root_squash,mountpoint,no_subtree_check)",
+        "2001:db8::1(sec=krb5p,rw,sync,root_squash,mountpoint,no_subtree_check)",
+        "192.0.2.0/28(sec=krb5p,ro,sync,root_squash,mountpoint,no_subtree_check)",
+        "2001:db8::/126(sec=krb5p,ro,sync,root_squash,mountpoint,no_subtree_check)",
+    ]
+    combined = render_export(nfs_path, ["192.0.2.0/30", "192.0.2.4/30"], security="sys",
+                             write_clients=["192.0.2.0/29"])
+    assert combined.split()[1:] == ["192.0.2.0/29(sec=sys,rw,sync,root_squash,mountpoint,no_subtree_check)"]
+    for invalid in ("192.0.2.0/27", "198.51.100.7", "2001:db8::/125"):
+        try:
+            render_export(nfs_path, ["192.0.2.0/28", "2001:db8::/126"], security="sys", write_clients=[invalid])
+        except ValueError:
+            pass
+        else:
+            raise AssertionError("Accepted a writable network outside the approved NFS scope")
+    try:
+        render_export(nfs_path, ["192.0.2.0/28"], security="sys", freeze_writes=True, write_clients=["192.0.2.5"])
+    except ValueError:
+        pass
+    else:
+        raise AssertionError("Accepted a writer exception during an NFS write freeze")
     for value in ("*", "0.0.0.0/0", "::/0", "192.0.2.7/24", "192.0.2.7(rw)", "fe80::1%eth0"):
         try:
             client_network(value)

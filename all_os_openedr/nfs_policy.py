@@ -2,7 +2,7 @@
 
 import argparse
 import re
-from ipaddress import ip_network
+from ipaddress import collapse_addresses, ip_network
 from pathlib import Path
 
 
@@ -33,11 +33,31 @@ def client_network(value):
     return str(network)
 
 
-def render_export(path, clients, *, security, freeze_writes=False):
-    access = "ro" if freeze_writes else "rw"
-    options = f"sec={security},{access},sync,root_squash,mountpoint,no_subtree_check"
-    entries = " ".join(f"{client}({options})" for client in dict.fromkeys(clients))
-    return f"{path} {entries}"
+def render_export(path, clients, *, security, freeze_writes=False, write_clients=()):
+    clients = tuple(dict.fromkeys(clients))
+    if freeze_writes and write_clients:
+        raise ValueError("A write freeze cannot include writable clients")
+    if write_clients:
+        writers = {client: ip_network(client) for client in dict.fromkeys(client_network(value) for value in write_clients)}
+        allowed = {client: ip_network(client) for client in clients}
+        coverage = {
+            version: tuple(collapse_addresses(network for network in allowed.values() if network.version == version))
+            for version in (4, 6)
+        }
+        for client, network in writers.items():
+            if not any(network.subnet_of(parent) for parent in coverage[network.version]):
+                raise ValueError(f"Writable client {client} is outside the approved client networks")
+        # Linux exports prefer single hosts to networks and prefer the first entry
+        # within one type. Omit read-only entries wholly covered by a writer.
+        entries = [(client, "rw") for client in writers]
+        entries.extend((client, "ro") for client, network in allowed.items()
+                       if not any(network.version == writer.version and network.subnet_of(writer)
+                                  for writer in writers.values()))
+    else:
+        entries = [(client, "ro" if freeze_writes else "rw") for client in clients]
+    rules = " ".join(f"{client}(sec={security},{access},sync,root_squash,mountpoint,no_subtree_check)"
+                     for client, access in entries)
+    return f"{path} {rules}"
 
 
 def main():
@@ -47,11 +67,17 @@ def main():
                         help="permit this client IP address or CIDR network")
     parser.add_argument("--security", choices=("krb5p", "sys"), default="krb5p",
                         help="authentication flavor required for this export (default: krb5p)")
-    parser.add_argument("--freeze-writes", action="store_true",
-                        help="make this export read-only for all listed clients")
+    writer_mode = parser.add_mutually_exclusive_group()
+    writer_mode.add_argument("--write-client", action="append", default=[], type=client_network,
+                             help="allow writes from this approved address or network; all other approved clients are read-only")
+    writer_mode.add_argument("--freeze-writes", action="store_true",
+                             help="make this export read-only for all listed clients")
     options = parser.parse_args()
-    print(render_export(options.directory, options.allow_client, security=options.security,
-                        freeze_writes=options.freeze_writes))
+    try:
+        print(render_export(options.directory, options.allow_client, security=options.security,
+                            freeze_writes=options.freeze_writes, write_clients=options.write_client))
+    except ValueError as error:
+        parser.error(str(error))
     return 0
 
 
