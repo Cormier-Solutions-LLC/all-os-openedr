@@ -20,6 +20,7 @@ PY
                 all-os-openedr-launch.socket all-os-openedr-intake.socket all-os-openedr-containment-audit.service \
                 all-os-openedr-removable-storage.service all-os-openedr-removable-copies.service \
                 all-os-openedr-tcp.service all-os-openedr-dns.service all-os-openedr-protocol.service
+            deb-systemd-invoke stop all-os-openedr-launch-records.service all-os-openedr-launch-records.socket
             if [ -x /usr/sbin/apparmor_parser ] && [ -r /sys/kernel/security/apparmor/profiles ]; then
                 for sensor in tcp dns containment-audit removable-copies executable; do
                     profile="all-os-openedr-$sensor-sensor"

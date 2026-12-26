@@ -383,7 +383,7 @@ The standalone launcher sets the kernel's `no_new_privs` bit before loading poli
 
 For an endpoint using [signed executable policy](#apply-a-signed-executable-verdict-policy), point the standalone service at `/etc/all-os-openedr-executable-verdicts.json`. The launcher reads the endpoint target published by the signed policy installer. An enrolled service blocks launch if the target is unavailable, the active catalog targets another endpoint, or the catalog reverts to the unsigned format. A separate administrator-owned local catalog can still use schema 1. Use the signed policy installer and the shared path for signed catalogs.
 
-Use a dedicated service cgroup to bound the resources of the application and its descendants. Create the root-owned log directory with `sudo install -d -m 0750 -o root -g root /var/log/all-os-openedr-containment`. Customize this example before installing and starting the unit. Stop the managed service before restoring a prior catalog or entry point.
+Use a dedicated service cgroup to bound the resources of the application and its descendants. Send standalone diagnostics to the journal. Customize this example before installing and starting the unit. Stop the managed service before restoring a prior catalog or entry point.
 
 ```ini
 [Service]
@@ -395,7 +395,7 @@ TasksMax=64
 MemoryMax=256M
 CPUQuota=100%
 ExecStart=/usr/bin/all-os-openedr-launch --catalog /etc/all-os-openedr-executable-verdicts.json --timeout 30 /srv/openedr-workload/program
-StandardError=append:/var/log/all-os-openedr-containment/launches.jsonl
+StandardError=journal
 ```
 
 The launcher hashes and copies the opened file before handing its sealed bytes to Bubblewrap. The isolated process starts with private file, network, IPC, and PID namespaces and a bounded scratch directory. A syscall filter denies socket creation, cross-process memory operations, and the Linux keyring system calls. The same keyring restrictions apply to contained broker launches and their descendants. [Linux keyring interfaces](https://manpages.debian.org/trixie/manpages/keyrings.7.en.html) The read-only view includes the captured program and three Debian amd64 glibc runtime files for static and basic glibc-linked ELF programs. The launcher discards isolated process I/O and returns its exit status. Desktop sessions, direct execution outside the launcher, and applications requiring other libraries or host data need additional controls and qualification. [Bubblewrap execution options](https://manpages.debian.org/trixie/bubblewrap/bwrap.1.en.html)
@@ -454,6 +454,10 @@ Use `GET /v1/containment/<launch-id>/activity` with the management bearer token.
 Socket and socketpair results include `openedr_containment_activity_socket_family` when the family is Unix, IPv4, or IPv6. Match the operation and result to distinguish a private Unix socket pair from a denied IP socket attempt. These records omit addresses, ports, and raw arguments. Older samples and other families can omit the field. Apply OpenSearch template version 29 or add the field as a keyword to the active write index.
 
 The lookup returns up to 128 records and reports truncation when the collection limit is reached. Use the result with the launch disposition and process tree. A failed open can indicate that a path was absent in the sandbox. File paths, raw syscall arguments, and workload data are omitted. An unavailable session or missing events indicate an evidence gap. Stop and disable the collector and remove the service drop-in to stop collection.
+
+The packaged launcher and protected intake brokers share a local audit writer. The writer keeps a 16 MiB active `launches.jsonl` and three backups under `/var/log/all-os-openedr-containment`. A running broker submits each record to the writer, including its final decision after a rollover. The broker requires the writer to acknowledge admission and sandbox creation before permitting work to proceed. Wazuh continues to read the active path. For evidence that rotated during an outage, inspect the numbered files from oldest to newest and compare the original event IDs with the manager's records.
+
+Before upgrading from a package that writes directly to this file, drain active containment sessions and move any custom standalone units that share the file to their own audit destination. The first new record rolls an oversized legacy file into the first backup without truncating it. Archive that backup separately if it must outlive normal retention.
 
 A local administrator can inspect one launch while Wazuh or the manager is offline. Use the 32-character launch ID printed by the broker or recorded in `launches.jsonl`.
 
