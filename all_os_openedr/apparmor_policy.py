@@ -1,4 +1,4 @@
-"""Render a Debian AppArmor allowlist for a managed workload."""
+"""Render or verify a Debian AppArmor policy for a managed workload."""
 
 import argparse
 import ctypes
@@ -12,7 +12,9 @@ from pathlib import Path
 WORKSPACE_POLICY = Path("/etc/apparmor.d/all-os-openedr-workspace")
 APPARMOR_PROFILES = Path("/sys/kernel/security/apparmor/profiles")
 WORKSPACE_STOCK = "all-os-openedr-workspace-stock"
+AA_MAY_WRITE = 1 << 1
 AA_MAY_READ = 1 << 2
+AA_MAY_APPEND = 1 << 3
 WORKSPACE_STANDALONE = "all-os-openedr-workspace-standalone"
 WORKSPACE_LAUNCHERS = (
     ("all-os-openedr-workspace-client", "/usr/bin/all-os-openedr-run", "enforce"),
@@ -183,28 +185,50 @@ def workspace_profile_labels(*, standalone=True):
     return {f"{name} (enforce)" for name in names}
 
 
-def kernel_restricts_folder_reads(folders, *, standalone):
-    """Query loaded file rules without creating or reading a file in the enrolled folders."""
-    if not folders:
-        return True
+def file_permission_query():
     libapparmor = ctypes.CDLL("libapparmor.so.1", use_errno=True)
     query = libapparmor.aa_query_file_path
     query.argtypes = (ctypes.c_uint32, ctypes.c_char_p, ctypes.c_char_p,
                       ctypes.POINTER(ctypes.c_int), ctypes.POINTER(ctypes.c_int))
     query.restype = ctypes.c_int
+    return query
+
+
+def file_permission_allowed(query, profile, path, permission):
+    allowed, audited = ctypes.c_int(-1), ctypes.c_int()
+    if query(permission, profile.encode("ascii"), os.fsencode(path),
+             ctypes.byref(allowed), ctypes.byref(audited)) != 0:
+        raise OSError(ctypes.get_errno(), f"Cannot query loaded AppArmor profile {profile}")
+    if allowed.value not in (0, 1):
+        raise ValueError("Invalid AppArmor query result")
+    return bool(allowed.value)
+
+
+def kernel_restricts_folder_reads(folders, *, standalone):
+    """Query loaded file rules without creating or reading a file in the enrolled folders."""
+    if not folders:
+        return True
+    query = file_permission_query()
     profiles = (WORKSPACE_STOCK, WORKSPACE_STANDALONE) if standalone else (WORKSPACE_STOCK,)
     for profile in profiles:
-        label = profile.encode("ascii")
         for folder in folders:
-            allowed, audited = ctypes.c_int(-1), ctypes.c_int()
-            path = os.fsencode(folder / ".openedr-policy-probe")
-            if query(AA_MAY_READ, label, path, ctypes.byref(allowed), ctypes.byref(audited)) != 0:
-                raise OSError(ctypes.get_errno(), "Cannot query loaded AppArmor profile")
-            if allowed.value not in (0, 1):
-                raise ValueError("Invalid AppArmor query result")
-            if allowed.value == 1:
+            if file_permission_allowed(query, profile, folder / ".openedr-policy-probe", AA_MAY_READ):
                 return False
     return True
+
+
+def verify_write_denial(profile, paths):
+    with APPARMOR_PROFILES.open(encoding="utf-8", errors="surrogateescape") as profiles:
+        if not any(line.rstrip("\n") == f"{profile} (enforce)" for line in profiles):
+            raise ValueError(f"AppArmor profile is not loaded in enforce mode: {profile}")
+    query = file_permission_query()
+    verified = True
+    for path in dict.fromkeys(paths):
+        write = file_permission_allowed(query, profile, path, AA_MAY_WRITE)
+        append = file_permission_allowed(query, profile, path, AA_MAY_APPEND)
+        print(f"{path}: write={'allowed' if write else 'denied'} append={'allowed' if append else 'denied'}")
+        verified = verified and not (write or append)
+    return 0 if verified else 1
 
 
 def active_workspace_profiles():
@@ -368,7 +392,10 @@ def render_scheduler_dropin(profile):
 def main():
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument("--name", required=True, type=profile_name)
-    parser.add_argument("--allow-executable", action="append", required=True, type=policy_path)
+    mode = parser.add_mutually_exclusive_group(required=True)
+    mode.add_argument("--allow-executable", action="append", type=policy_path)
+    mode.add_argument("--verify-write-denial", action="append", type=policy_path, metavar="FILE",
+                      help="verify that the loaded profile denies writes and appends to this file")
     for option in ("--allow-library", "--read-file", "--write-file"):
         parser.add_argument(option, action="append", default=[], type=policy_path)
     directory_path = partial(policy_path, directory=True)
@@ -378,13 +405,18 @@ def main():
                         help="allow writes to files directly in an approved output directory")
     options = parser.parse_args()
     if platform.system() != "Linux":
-        parser.error("AppArmor profile generation requires Linux")
+        parser.error("AppArmor requires Linux")
+    if options.verify_write_denial and any((options.allow_library, options.read_file, options.write_file,
+                                            options.protect_tree, options.write_directory)):
+        parser.error("--verify-write-denial cannot be combined with profile generation options")
     try:
+        if options.verify_write_denial:
+            return verify_write_denial(options.name, options.verify_write_denial)
         print(render_profile(
             options.name, options.allow_executable, options.allow_library,
             options.read_file, options.write_file, options.protect_tree, options.write_directory,
         ))
-    except (OSError, ValueError) as error:
+    except (AttributeError, OSError, ValueError) as error:
         parser.error(str(error))
     return 0
 

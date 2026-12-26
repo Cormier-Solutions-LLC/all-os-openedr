@@ -36,7 +36,8 @@ from unittest.mock import Mock, call, patch
 from xml.etree import ElementTree
 
 from all_os_openedr.apparmor_policy import (
-    policy_path, profile_name, render_profile, render_workspace_interpreters, workspace_profile_labels,
+    AA_MAY_APPEND, AA_MAY_WRITE, main as apparmor_policy_cli, policy_path, profile_name, render_profile,
+    render_workspace_interpreters, workspace_profile_labels,
 )
 from all_os_openedr.agent import PLUGINS
 from all_os_openedr.console_terminal import TerminalOutput, valid_dimensions
@@ -416,6 +417,33 @@ with TemporaryDirectory() as temporary:
     assert f'  audit deny "{archive}/**" wl,' in policy
     assert f'  audit deny "{archive}/**" a,' in policy
     assert f'  "{scratch}/*" rw,' in policy and f'"{scratch}/**"' not in policy
+    profiles = Path(temporary) / "profiles"
+    checker = "all_os_openedr.apparmor_policy"
+    arguments = ["all-os-openedr-apparmor-policy", "--name", "workload",
+                 "--verify-write-denial", str(archive_file)]
+    with (patch(f"{checker}.APPARMOR_PROFILES", profiles), patch.object(sys, "argv", arguments),
+          patch(f"{checker}.file_permission_query") as query,
+          patch(f"{checker}.file_permission_allowed", return_value=False) as permission,
+          redirect_stdout(StringIO()) as verification, redirect_stderr(StringIO())):
+        profiles.write_text("all-os-openedr-workload (enforce)\n")
+        assert apparmor_policy_cli() == 0
+        assert verification.getvalue() == f"{archive_file}: write=denied append=denied\n"
+        assert permission.call_args_list == [
+            call(query.return_value, "all-os-openedr-workload", archive_file, AA_MAY_WRITE),
+            call(query.return_value, "all-os-openedr-workload", archive_file, AA_MAY_APPEND),
+        ]
+        for grants in ((True, False), (False, True)):
+            permission.side_effect = grants
+            assert apparmor_policy_cli() == 1
+        permission.reset_mock()
+        profiles.write_text("all-os-openedr-workload (complain)\n")
+        try:
+            apparmor_policy_cli()
+        except SystemExit as error:
+            assert error.code == 2
+        else:
+            raise AssertionError("Verified a complain-mode profile")
+        permission.assert_not_called()
     for writes, directories in (([archive_file], []), ([], [archive]), ([], [archive.parent]),
                                 ([], [approved.parent])):
         try:
