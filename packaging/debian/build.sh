@@ -121,6 +121,7 @@ install -m 0644 "$root/packaging/debian/all-os-openedr.service" \
     "$root/packaging/debian/all-os-openedr-dns.service" \
     "$root/packaging/debian/all-os-openedr-protocol.service" \
     "$root/packaging/debian/all-os-openedr-containment-audit.service" \
+    "$root/packaging/debian/all-os-openedr-policy-recovery.service" \
     "$root/packaging/debian/all-os-openedr-launch-records.socket" \
     "$root/packaging/debian/all-os-openedr-launch-records.service" \
     "$root/packaging/debian/all-os-openedr-launch.socket" \

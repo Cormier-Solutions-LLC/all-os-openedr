@@ -3673,6 +3673,32 @@ with patch.object(policy, "local_enrollment", return_value=(target, None)), \
         call.activate(payload, target, new, digest, None, ima_scope=None),
     ]
 
+with (patch.object(policy, "local_enrollment", return_value=(target, None)),
+      patch.object(policy, "read_checkpoint", return_value=(payload, new)),
+      patch.object(policy, "current_catalog", return_value=(digest, new)) as active,
+      patch.object(policy, "check_sensor_target", return_value=target),
+      patch.object(policy, "read_catalog_payload", return_value=(digest + "\n").encode("ascii")) as expected,
+      patch.object(policy, "publish_expected_catalog") as publish,
+      patch.object(policy, "activate_catalog", return_value=0) as activate):
+    assert policy.recover(None, if_pending=True) == 0
+    publish.assert_not_called()
+    activate.assert_not_called()
+    expected.return_value = b"0" * 64 + b"\n"
+    try:
+        policy.recover(None, if_pending=True)
+    except policy.Rejected as error:
+        assert str(error) == "checkpoint_does_not_match_expected_digest"
+    else:
+        raise AssertionError("Unattended recovery accepted an unexpected checkpoint")
+    publish.assert_not_called()
+    activate.assert_not_called()
+    expected.return_value = (digest + "\n").encode("ascii")
+    active.return_value = ("old-digest", old)
+    assert policy.recover(None, if_pending=True) == 0
+    publish.assert_called_once_with(digest)
+    activate.assert_called_once_with(payload, target, new, digest, None,
+                                     reason="recovered_from_checkpoint", ima_scope=None)
+
 scope = {"filesystem": "/srv/ima", "uuid": "4252d14c-4487-4872-a607-18fc50d19498", "paths": ["bin/tool"]}
 assert ima.approval_scope(scope) == scope
 for invalid in ("/", "bin//tool", "..", "bin/.openedr-health/test", "bin/../tool", "/absolute"):
@@ -3748,6 +3774,7 @@ with (patch.object(ima.os.path, "lexists", return_value=True),
 PY
 units="$work/package/usr/lib/systemd/system"
 cmp packaging/debian/system-openedr.slice "$units/system-openedr.slice"
+cmp packaging/debian/all-os-openedr-policy-recovery.service "$units/all-os-openedr-policy-recovery.service"
 for broker in launch intake; do
     grep -qx 'Slice=system-openedr.slice' "$units/all-os-openedr-$broker@.service"
     grep -qx 'OOMPolicy=kill' "$units/all-os-openedr-$broker@.service"
