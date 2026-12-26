@@ -27,8 +27,8 @@ RECORD = re.compile(
     rb"(\d{1,3}|limit) (-?\d{1,10})(?: ([0-3]))?\n"
 )
 FILE_MUTATIONS = {
-    b"76": "truncate", b"77": "ftruncate", b"82": "rename", b"87": "unlink",
-    b"263": "unlinkat", b"264": "renameat", b"316": "renameat2",
+    b"76": "truncate", b"77": "ftruncate", b"82": "rename", b"83": "mkdir", b"84": "rmdir",
+    b"87": "unlink", b"258": "mkdirat", b"263": "unlinkat", b"264": "renameat", b"316": "renameat2",
 }
 SOCKET_OPERATIONS = {b"41": "socket", b"53": "socketpair"}
 SOCKET_FAMILIES = {b"1": "unix", b"2": "ipv4", b"3": "ipv6"}

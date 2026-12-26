@@ -37,8 +37,9 @@ rawtracepoint:sys_exit
   $regs = (struct pt_regs *)arg0;
   $operation = (int32)$regs->orig_ax;
   if ($operation != 2 && $operation != 41 && $operation != 53 && $operation != 76 && $operation != 77 &&
-      $operation != 82 && $operation != 85 && $operation != 87 && $operation != 257 &&
-      $operation != 263 && $operation != 264 && $operation != 316 && $operation != 437) {
+      $operation != 82 && $operation != 83 && $operation != 84 && $operation != 85 &&
+      $operation != 87 && $operation != 257 && $operation != 258 && $operation != 263 &&
+      $operation != 264 && $operation != 316 && $operation != 437) {
     return;
   }
   $session = curtask->sessionid;
