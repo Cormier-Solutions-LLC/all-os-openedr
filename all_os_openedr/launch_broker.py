@@ -84,7 +84,7 @@ PYTHON_CONSOLE_SOURCE = (
     b"sys.ps1 = '[OpenEDR] >>> '\n"
 )
 NODE_CONSOLE_SOURCE = b"OpenEDR Node.js interactive console v1\n"
-MAX_VIEWER_SESSION = 600
+MAX_GRAPHICAL_SESSION = 600
 OUTPUT_LIMIT = 256 * 1024
 DOCUMENT_LIMIT = 8 * 1024 * 1024
 DOCUMENT_LENGTH = struct.Struct("!I")
@@ -333,7 +333,8 @@ def parse_policy(value):
     download_settings = {"download_uids", "download_libraries", "download_python", "download_python_uids", "download_node_uids",
                          "download_node_project_folders", "download_perl_uids",
                          "download_intakes", "download_pending_uids", "download_withdrawing_uid", "download_native",
-                         "download_graphical", "download_x11_uids", "download_graphical_folders", "download_workspace_folders",
+                         "download_graphical", "download_graphical_session_seconds", "download_x11_uids",
+                         "download_graphical_folders", "download_workspace_folders",
                          *(f"download_{key}_uids" for key in DOWNLOAD_FILE_OPTIONS)}
     if (not isinstance(value, dict) or not base <= value.keys() <= base | staged | download_settings | {"catalog_target"}
             or type(value["schema"]) is not int or value["schema"] != 1):
@@ -382,6 +383,12 @@ def parse_policy(value):
         if type(value["download_graphical"]) is not bool:
             raise ValueError("Invalid download graphical permission")
         download_app["graphical"] = value["download_graphical"]
+    if "download_graphical_session_seconds" in value:
+        duration = value["download_graphical_session_seconds"]
+        if (not download_app.get("graphical") or type(duration) is not int
+                or not LAUNCH_TIMEOUT <= duration <= MAX_GRAPHICAL_SESSION):
+            raise ValueError("Invalid graphical download session limit")
+        download_app["graphical_session_seconds"] = duration
     if "download_x11_uids" in value:
         x11_uids = value["download_x11_uids"]
         if (not download_app.get("graphical") or not valid_uids(x11_uids)
@@ -484,7 +491,7 @@ def parse_policy(value):
         if "viewer_session_seconds" in app:
             duration = app["viewer_session_seconds"]
             if ("intake_document" not in app or not app.get("graphical") or type(duration) is not int
-                    or not LAUNCH_TIMEOUT <= duration <= MAX_VIEWER_SESSION):
+                    or not LAUNCH_TIMEOUT <= duration <= MAX_GRAPHICAL_SESSION):
                 raise ValueError("Only a graphical intake viewer can have a 30 to 600 second session")
         if app.get("desktop_default"):
             if "intake_document" not in app or not (app.get("interactive") or app.get("graphical")):
@@ -1460,11 +1467,16 @@ def service(connection, *, intake_only=False, audit_sink=None):
         if key in requested and not (app.get(key, False) or uid in app.get(f"{key}_uids", ())):
             block(f"{key}_not_allowed")
             return
-    graphical_viewer = intake_viewer and "graphical" in requested
+    timeout = LAUNCH_TIMEOUT
+    if "graphical" in requested:
+        if download:
+            timeout = app.get("graphical_session_seconds", LAUNCH_TIMEOUT)
+        elif intake_viewer:
+            timeout = app.get("viewer_session_seconds", LAUNCH_TIMEOUT)
     options = SimpleNamespace(
         catalog=catalog, arguments=request.get("arguments", app["arguments"]),
         audit_sink=audit_sink,
-        timeout=app.get("viewer_session_seconds", LAUNCH_TIMEOUT) if graphical_viewer else LAUNCH_TIMEOUT,
+        timeout=timeout,
         catalog_target=download_app.get("catalog_target"),
         x11=("graphical" in requested and (request.get("x11", False) or app.get("x11", False)
                                          or uid in app.get("x11_uids", ()))),
@@ -2078,8 +2090,8 @@ def client_main(args=None, *, input_enabled=True, expected_document=None, report
                         print("Contained application exceeded the 256 KiB output limit", file=sys.stderr)
                     return LAUNCH_FAILED
                 response_timeout = LAUNCH_TIMEOUT + 10
-                if options.graphical and intake_document is not None:
-                    response_timeout = MAX_VIEWER_SESSION + 10
+                if options.graphical and (options.download is not None or intake_document is not None):
+                    response_timeout = MAX_GRAPHICAL_SESSION + 20
                 prefix = b""
                 if announce_viewer:
                     connection.settimeout(LAUNCH_TIMEOUT + 10)
