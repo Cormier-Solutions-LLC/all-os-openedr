@@ -5,7 +5,7 @@ from pathlib import Path
 import sys
 
 sys.path.insert(0, str(Path(__file__).resolve().parents[2]))
-from all_os_openedr.manager import Index, SUMMARY_ROUTE
+from all_os_openedr.manager import FLEET_ROUTE, Index, SUMMARY_ROUTE
 
 rows = [json.loads(line) for line in Path(__file__).with_name("events.jsonl").read_text().splitlines() if line]
 stale_at = (datetime.now(timezone.utc) - timedelta(hours=1)).isoformat()
@@ -42,6 +42,25 @@ def fixture():
     index.rows = rows
     index.health = [health]
     index.agent = "007"
+
+    def search_response(query):
+        scope = query["query"]["bool"]["filter"]
+        ids = scope[-1]["terms"]["agent.id"]
+        assert query["size"] == 0
+        assert scope[:2] == [{"term": {"data.openedr_source": "all-os-openedr"}},
+                             {"term": {"data.openedr_event": "endpoint.protection_health"}}]
+        group = query["aggs"]["agents"]
+        assert group["filters"]["filters"] == {agent_id: {"term": {"agent.id": agent_id}} for agent_id in ids}
+        assert group["aggs"]["latest"]["top_hits"]["size"] == 1
+        assert "data.openedr_host" not in group["aggs"]["latest"]["top_hits"]["_source"]
+        buckets = {}
+        for agent_id in ids:
+            hits = [{"_source": {"agent": {"id": index.agent}, "data": item}} for item in index.health[:1]
+                    if agent_id == "007"]
+            buckets[agent_id] = {"latest": {"hits": {"hits": hits}}}
+        return {"aggregations": {"agents": {"buckets": buckets}}}
+
+    index.search_response = search_response
     return index
 
 
@@ -50,6 +69,12 @@ if __name__ == "__main__":
         assert not SUMMARY_ROUTE.fullmatch("/v1/agents/007/summary?limit=" + limit)
     assert not SUMMARY_ROUTE.fullmatch("/v1/agents/all/summary?limit=10")
     index = fixture()
+    assert not FLEET_ROUTE.fullmatch("/v1/fleet/health?agents=all")
+    assert not FLEET_ROUTE.fullmatch("/v1/fleet/health?agents=" + ",".join(str(agent_id) for agent_id in range(51)))
+    report = index.fleet_health(["008", "007"])
+    assert [agent["agentId"] for agent in report["agents"]] == ["008", "007"]
+    assert [agent["healthFreshness"] for agent in report["agents"]] == ["unknown", "stale"]
+    assert "fixture-private" not in json.dumps(report)
     report = index.agent_summary("007", 100)
     assert report["agentHealth"] == "degraded" and report["forwarder"] == "state_stale"
     assert report["healthFreshness"] == "stale" and report["reportedAt"] == stale_at

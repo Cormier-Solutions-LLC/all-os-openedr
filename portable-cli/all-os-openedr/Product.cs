@@ -11,6 +11,8 @@ internal static class Product
             ["https://openedr.example"], false),
         new("status", "origin agent-id", "Read the last indexed health report and a 25-event window",
             ["https://openedr.example", "007"], false),
+        new("fleet", "origin agent-ids", "Read protection health for 1 to 50 comma-separated agent IDs",
+            ["https://openedr.example", "007,042"], false),
         new("query", "origin agent-id limit", "Read redacted evidence for one agent (1 to 100 events)",
             ["https://openedr.example", "007", "50"], false),
         new("export", "origin agent-id limit output.json", "Preview or save a new redacted evidence file",
@@ -50,9 +52,56 @@ internal static class Product
         return summary.Result();
     }
 
+    const string InvalidEvidence = "Invalid manager evidence.";
+
+    static bool ValidAgentId(string value) => value.Length is >= 1 and <= 16 && value.All(char.IsAsciiDigit);
+
+    static string HealthState(JsonElement row, string key, params string[] allowed)
+    {
+        string? value = row.GetProperty(key).GetString();
+        Require(value == "unknown" || allowed.Contains(value), InvalidEvidence);
+        return value!;
+    }
+
+    static string? ReportedAt(JsonElement row)
+    {
+        var stamp = row.GetProperty("reportedAt").GetString();
+        Require(stamp == null || DateTimeOffset.TryParseExact(stamp,
+            ["yyyy-MM-dd'T'HH:mm:ss'+00:00'", "yyyy-MM-dd'T'HH:mm:ss.ffffff'+00:00'"],
+            CultureInfo.InvariantCulture, DateTimeStyles.AssumeUniversal, out _), InvalidEvidence);
+        return stamp;
+    }
+
+    static object Fleet(string origin, string selection)
+    {
+        Require(selection.Length <= 849, "Use 1 to 50 comma-separated numeric agent IDs.");
+        var agentIds = selection.Split(',');
+        Require(agentIds.Length is >= 1 and <= 50 && agentIds.All(ValidAgentId)
+            && agentIds.Distinct(StringComparer.Ordinal).Count() == agentIds.Length,
+            "Use 1 to 50 distinct comma-separated numeric agent IDs.");
+        using var doc = ReadManagerAsync(origin, "/v1/fleet/health?agents=" + selection, Token).GetAwaiter().GetResult();
+        var root = doc.RootElement;
+        var agents = root.GetProperty("agents");
+        Require(root.GetProperty("schema").GetInt32() == 1 && agents.GetArrayLength() == agentIds.Length, InvalidEvidence);
+        var reports = new List<object>(agentIds.Length);
+        foreach (var row in agents.EnumerateArray())
+        {
+            var agentId = row.GetProperty("agentId").GetString();
+            Require(agentId == agentIds[reports.Count], InvalidEvidence);
+            var reportedAt = ReportedAt(row);
+            var healthFreshness = HealthState(row, "healthFreshness", "fresh", "stale");
+            var agentHealth = HealthState(row, "agentHealth", "ready", "degraded");
+            var localProtection = HealthState(row, "localProtection", "ready", "degraded");
+            Require(reportedAt != null || (healthFreshness == "unknown"
+                && agentHealth == "unknown" && localProtection == "unknown"), InvalidEvidence);
+            reports.Add(new { agentId, reportedAt, healthFreshness, agentHealth, localProtection });
+        }
+        return new { schema = 1, agents = reports };
+    }
+
     static object Agent(string command, string[] args)
     {
-        Require(args[1].Length is >= 1 and <= 16 && args[1].All(char.IsAsciiDigit), "Use a numeric agent ID.");
+        Require(ValidAgentId(args[1]), "Use a numeric agent ID.");
         var limit = 25;
         if (command != "status")
             Require(int.TryParse(args[2], NumberStyles.None, CultureInfo.InvariantCulture, out limit)
@@ -60,19 +109,13 @@ internal static class Product
         var path = FormattableString.Invariant($"/v1/agents/{args[1]}/summary?limit={limit}");
         using var doc = ReadManagerAsync(args[0], path, Token).GetAwaiter().GetResult();
         var root = doc.RootElement;
-        const string invalid = "Invalid manager evidence.";
         int Count(string key)
         {
             int value = root.GetProperty(key).GetInt32();
-            Require(value >= 0 && value <= limit, invalid);
+            Require(value >= 0 && value <= limit, InvalidEvidence);
             return value;
         }
-        string State(string key, params string[] allowed)
-        {
-            string? value = root.GetProperty(key).GetString();
-            Require(value == "unknown" || allowed.Contains(value), invalid);
-            return value!;
-        }
+        string State(string key, params string[] allowed) => HealthState(root, key, allowed);
 
         var events = Count("events");
         var observations = Count("observations");
@@ -81,11 +124,8 @@ internal static class Product
         var telemetry = gaps > 0 ? "incomplete" : observations > 0 ? "observed" : "unknown";
         Require(root.GetProperty("schema").GetInt32() == 1 && root.GetProperty("limit").GetInt32() == limit
             && events + duplicates <= limit && observations + gaps <= events && (events > 0 || duplicates == 0)
-            && root.GetProperty("telemetry").GetString() == telemetry, invalid);
-        var reportedAt = root.GetProperty("reportedAt").GetString();
-        Require(reportedAt == null || DateTimeOffset.TryParseExact(reportedAt,
-            ["yyyy-MM-dd'T'HH:mm:ss'+00:00'", "yyyy-MM-dd'T'HH:mm:ss.ffffff'+00:00'"],
-            CultureInfo.InvariantCulture, DateTimeStyles.AssumeUniversal, out _), invalid);
+            && root.GetProperty("telemetry").GetString() == telemetry, InvalidEvidence);
+        var reportedAt = ReportedAt(root);
         var report = new
         {
             schema = 1, limit, events, observations, duplicates, gaps, telemetry, reportedAt,
@@ -104,7 +144,7 @@ internal static class Product
         };
         Require(reportedAt != null || (report.healthFreshness == "unknown"
             && report.agentHealth == "unknown" && report.localProtection == "unknown"
-            && report.sensors == "unknown" && report.forwarder == "unknown" && report.integrityPolicy == "unknown"), invalid);
+            && report.sensors == "unknown" && report.forwarder == "unknown" && report.integrityPolicy == "unknown"), InvalidEvidence);
         if (command != "export") return report;
         var bytes = JsonSerializer.SerializeToUtf8Bytes(report);
         if (Apply) SaveNew(args[3], bytes);
@@ -141,6 +181,7 @@ internal static class Product
     internal static object Run(string command, string[] args)
     {
         if (command == "events") return Recent(args[0]);
+        if (command == "fleet") return Fleet(args[0], args[1]);
         if (command is "status" or "query" or "export") return Agent(command, args);
         var summary = new TelemetrySummary();
         Require(new FileInfo(args[0]).Length <= 67108864, "Choose a redacted segment up to 64 MiB.");
