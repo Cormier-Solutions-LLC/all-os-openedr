@@ -213,4 +213,18 @@ jobs:
             sha256sum --check "SHA256SUMS-$VERSION.txt"
             exit 0
           fi
+          previous_tag=$(gh api --paginate "repos/$GITHUB_REPOSITORY/releases?per_page=100" \
+            --jq ".[] | select((.draft | not) and .prerelease == $(if [[ "$CHANNEL" == stable ]]; then echo false; else echo true; fi)) | .tag_name" |
+            sed -n '1p')
+          generate=(--method POST "repos/$GITHUB_REPOSITORY/releases/generate-notes"
+            -f "tag_name=$tag" -f "target_commitish=$GITHUB_SHA")
+          if [[ -n "$previous_tag" ]]; then
+            ancestry=$(gh api "repos/$GITHUB_REPOSITORY/compare/$previous_tag...$GITHUB_SHA" --jq .status)
+            if [[ "$ancestry" == ahead ]]; then generate+=(-f "previous_tag_name=$previous_tag"); fi
+          fi
+          changes=$(gh api "${generate[@]}" --jq .body | sed -E 's/^## /### /')
+          [[ -n "$changes" ]]
+          guide="https://github.com/$GITHUB_REPOSITORY/blob/$GITHUB_SHA/docs/all-os-openedr.md"
+          upgrade="Verify the selected versioned asset against the published checksum manifest. Follow the [installation guide]($guide) for your platform and keep any optional bundles on the same version."
+          printf -v notes '## Changes\n\n%s\n\n## Upgrade\n\n%s\n\n## Known limitations\n\nThe management API is read-only. %s' "$changes" "$upgrade" "$notes"
           gh release create "$tag" ./* --repo "$GITHUB_REPOSITORY" --title "All OS OpenEDR $VERSION" --notes "$notes" "${options[@]}"
