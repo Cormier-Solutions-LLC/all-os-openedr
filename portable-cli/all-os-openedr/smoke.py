@@ -53,3 +53,34 @@ with tempfile.TemporaryDirectory() as tmp:
 assert result["observations"] == 1 and result["duplicates"] == 1
 assert result["telemetry"] == "incomplete"
 assert call("inspect", "empty.jsonl")["telemetry"] == "unknown"
+
+
+# Exercise the actual manager handler with a disposable read-only index.
+from http.server import ThreadingHTTPServer
+import sys
+from threading import Thread
+from types import SimpleNamespace
+
+sys.path.insert(0, str(Path(__file__).resolve().parents[2]))
+from all_os_openedr.manager import Manager
+rows = [json.loads(line) for line in Path("events.jsonl").read_text().splitlines() if line.strip()]
+secret = "fixture-read-only-manager-token-12345"
+with ThreadingHTTPServer(("127.0.0.1", 0), Manager) as server:
+    server.authorization = ("Bearer " + secret).encode()
+    server.index = SimpleNamespace(search=lambda size: rows[:size])
+    thread = Thread(target=server.serve_forever, daemon=True)
+    thread.start()
+    origin = f"http://127.0.0.1:{server.server_port}"
+    prior = os.environ.get("OPENEDR_MANAGER_TOKEN")
+    try:
+        os.environ["OPENEDR_MANAGER_TOKEN"] = secret
+        assert call("events", origin) == call("inspect", "events.jsonl")
+        os.environ["OPENEDR_MANAGER_TOKEN"] = "fixture-expired-manager-token-123456"
+        call("events", origin, code=3)
+    finally:
+        if prior is None:
+            os.environ.pop("OPENEDR_MANAGER_TOKEN", None)
+        else:
+            os.environ["OPENEDR_MANAGER_TOKEN"] = prior
+        server.shutdown()
+        thread.join()

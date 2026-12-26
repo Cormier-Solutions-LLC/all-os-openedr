@@ -11,6 +11,12 @@ Try `python smoke.py` for a working assistant client and contract test.
 
 Read anonymous Linux preview events.jsonl files offline. Counts only and no agent changes. Repeated IDs count once. Missing telemetry is unknown and gaps indicate incomplete observations. No endpoint components or binaries are redistributed.
 
+Events uses the manager's authorized read-only API and returns aggregate counts.
+Supply the trusted manager HTTPS origin, and set OPENEDR_MANAGER_TOKEN from a
+local secret store. The bounded event batch does not establish endpoint health.
+
+    all-os-openedr events https://openedr.example --json --non-interactive
+
 ## Process contract v1
 
 Native clients should spawn the executable with an argument array, never a shell.
