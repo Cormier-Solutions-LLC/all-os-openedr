@@ -265,6 +265,8 @@ jobs:
       - uses: actions/checkout@34e114876b0b11c390a56381ad16ebd13914f8d5
         with:
           persist-credentials: false
+          sparse-checkout: /scripts/render-release-wiki.py
+          sparse-checkout-cone-mode: false
       - name: Publish and verify the versioned wiki page
         env:
           GH_TOKEN: ${{ secrets.OPENEDR_WIKI_TOKEN || github.token }}
