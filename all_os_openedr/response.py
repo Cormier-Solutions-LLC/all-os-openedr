@@ -362,12 +362,16 @@ def renew_isolation(request):
     duration_ms = request["seconds"] * 1000
     age_ms = approval_age(request)
     # nft's JSON expiry is rounded down to whole seconds.
-    require(duration_ms - age_ms > (max(expires.values()) + 1) * 1000, "renewal_does_not_extend")
+    previous_remaining_ms = (max(expires.values()) + 1) * 1000
+    previous_deadline_ms = time.monotonic_ns() // 1_000_000 + previous_remaining_ms
+    require(duration_ms - age_ms > previous_remaining_ms, "renewal_does_not_extend")
     consume_approval(request)
     audit("authorized", request)
     elapsed_ms = max(age_ms, time.time_ns() // 1_000_000 - request["issued_ms"])
     remaining_ms = duration_ms - elapsed_ms
     require(remaining_ms > 0, "approval_expired")
+    require(time.monotonic_ns() // 1_000_000 + remaining_ms > previous_deadline_ms,
+            "renewal_does_not_extend")
     # Recreate both timed elements in one batch without changing any rules.
     nft("-f", "-", script=f"delete element {TABLE} lease {{ ipv4, ipv6 }}\n"
                           f"{add_lease_elements(remaining_ms)}\n")

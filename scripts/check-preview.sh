@@ -1343,6 +1343,21 @@ with (patch("all_os_openedr.response.isolation_table", return_value=(renewal["le
                            "{ ipv4 timeout 120000ms, ipv6 timeout 120000ms }\n"),
     )
     assert receipt.call_args_list == [call("authorized", renewal), call("renewed", renewal)]
+with (patch("all_os_openedr.response.isolation_table", return_value=(renewal["lease"], timed_elements)),
+      patch("all_os_openedr.response.time.time_ns",
+            side_effect=[renewal["issued_ms"] * 1_000_000, (renewal["issued_ms"] + 100_000) * 1_000_000]),
+      patch("all_os_openedr.response.time.monotonic_ns", return_value=1_000_000_000),
+      patch("all_os_openedr.response.consume_approval"),
+      patch("all_os_openedr.response.audit") as receipt,
+      patch("all_os_openedr.response.nft") as firewall):
+    try:
+        apply(renewal, peers)
+    except ValueError as error:
+        assert str(error) == "renewal_does_not_extend"
+    else:
+        raise AssertionError("A clock adjustment let renewal shorten the lease")
+    firewall.assert_not_called()
+    receipt.assert_called_once_with("authorized", renewal)
 other_lease = "d" * 32
 with TemporaryDirectory() as directory, \
      patch("all_os_openedr.response.STATE", Path(directory)), \
