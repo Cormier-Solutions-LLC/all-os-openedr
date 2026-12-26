@@ -1472,10 +1472,10 @@ Nightly filenames and tags use `<version>-nightly.<UTC date>.r.<workflow run num
 After publication, render the release notes into a checkout of the project's GitHub Wiki with an authenticated GitHub CLI.
 
 ```sh
-python3 scripts/render-release-wiki.py RELEASE_TAG /path/to/wiki release-details.md
+python3 scripts/render-release-wiki.py RELEASE_TAG /path/to/wiki
 ```
 
-Use the same release-specific changes, upgrade steps, and known limitations in the release and the wiki. Supply them under the Markdown headings `## Changes`, `## Upgrade`, and `## Known limitations`. Review the versioned page and release index. Update affected wiki how-to and reference pages and add screenshots where useful. Commit and push the wiki changes, then verify the release page and its links. The renderer uses the published release notes and links to the installation guide at the tagged commit. Run it again with the same tag to refresh the existing page.
+Use the same release-specific changes, upgrade steps, and known limitations in the release and the wiki. Include them in the published release notes under the Markdown headings `## Changes`, `## Upgrade`, and `## Known limitations`. Review the versioned page and release index. Update affected wiki how-to and reference pages and add screenshots where useful. Commit and push the wiki changes, then verify the release page and its links. The renderer uses the published release notes and links to the installation guide at the tagged commit. Run it again with the same tag to refresh the existing page. Use `--draft-details FILE` with a separate directory to prepare notes for an older release whose published notes lack those sections. This mode labels the file as a draft and omits the release index.
 
 GitHub's repository Actions policy restricts workflow execution to the maintainer and permits only `push`, `pull_request_target`, `schedule`, and `workflow_dispatch`. Keep that policy active before enabling Actions. Maintainer updates and same-repository maintainer PRs from protected `codex/` or `release/` branches use `cormier-runners`. The PR workflow uses the base branch definition and checks out the exact head SHA after its identity checks pass. Contributors can run `sh scripts/check-preview.sh` in a local Linux environment and submit changes from their own forks. Keep the maintainer-only branch and stable tag rulesets active. Use Codex review on the exact PR revision before merging or publishing a stable release.
 
