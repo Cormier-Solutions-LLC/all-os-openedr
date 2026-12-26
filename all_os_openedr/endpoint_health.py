@@ -52,7 +52,13 @@ SENSORS = {
     "protocol": "all-os-openedr-protocol.service",
 }
 HEALTHY_SENSOR_STATES = {"active", "disabled", "masked"}
-EXECUTABLE_SENSOR_PROFILE = "all-os-openedr-executable-sensor (enforce)"
+SENSOR_PROFILES = {
+    "executable": "all-os-openedr-executable-sensor",
+    "containment_audit": "all-os-openedr-containment-audit-sensor",
+    "removable_copies": "all-os-openedr-removable-copies-sensor",
+    "tcp": "all-os-openedr-tcp-sensor",
+    "dns": "all-os-openedr-dns-sensor",
+}
 
 
 def broker_health(*, intake=False):
@@ -220,7 +226,7 @@ def sensor_status(properties):
     return "unavailable"
 
 
-def executable_sensor_profile(properties):
+def sensor_profile(properties, expected_profile):
     try:
         pid = int(properties.get("MainPID", "0"))
         if pid <= 0:
@@ -230,7 +236,7 @@ def executable_sensor_profile(properties):
         return "profile_unverified"
     if not label:
         return "profile_unverified"
-    return "active" if label == EXECUTABLE_SENSOR_PROFILE else "profile_not_enforced"
+    return "active" if label == f"{expected_profile} (enforce)" else "profile_not_enforced"
 
 
 def sensor_health():
@@ -249,8 +255,9 @@ def sensor_health():
             if name := properties.get("Id"):
                 records[name] = properties
     states = {name: sensor_status(records.get(unit, {})) for name, unit in SENSORS.items()}
-    if states["executable"] == "active":
-        states["executable"] = executable_sensor_profile(records[SENSORS["executable"]])
+    for name, profile in SENSOR_PROFILES.items():
+        if states[name] == "active":
+            states[name] = sensor_profile(records[SENSORS[name]], profile)
     return states
 
 

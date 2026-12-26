@@ -43,7 +43,7 @@ from all_os_openedr.containment import AuditUnavailable, IMMUTABLE_SEALS, LAUNCH
 from all_os_openedr.containment import load_launch_catalog, main as standalone_launch
 from all_os_openedr.dns_observations import DNSTrace, dns_name
 from all_os_openedr.endpoint_health import (
-    SENSORS, broker_health, forwarder_health, intake_broker_health, intake_health, intake_read_health,
+    SENSORS, SENSOR_PROFILES, broker_health, forwarder_health, intake_broker_health, intake_health, intake_read_health,
     native_health, sample, sensor_health,
 )
 from all_os_openedr.ima_policy import boot_policy_bytes
@@ -3074,7 +3074,7 @@ with (patch("all_os_openedr.endpoint_health.broker_health", return_value=("ready
     assert sample()["openedr_health_status"] == "ready"
 sensor_cases = {
     "process": ("loaded", "disabled", "inactive", "dead"),
-    "tcp": ("loaded", "enabled", "active", "running"),
+    "file_provenance": ("loaded", "enabled", "active", "running"),
     "dns": ("loaded", "disabled", "inactive", "dead"),
     "protocol": ("loaded", "enabled", "activating", "auto-restart"),
     "executable": ("masked", "masked", "inactive", "dead"),
@@ -3089,28 +3089,37 @@ with patch("all_os_openedr.endpoint_health.subprocess.run", return_value=SimpleN
     states = sensor_health()
     assert list(states) == list(SENSORS)
     assert states["process"] == "disabled"
-    assert (states["tcp"], states["dns"], states["protocol"], states["executable"],
+    assert (states["file_provenance"], states["dns"], states["protocol"], states["executable"],
             states["lifecycle"], states["removable_copies"], states["containment_audit"]) == (
                 "active", "disabled", "restarting", "masked", "not_installed", "failed", "unavailable",
             )
-executable_service = (
-    f"Id={SENSORS['executable']}\nLoadState=loaded\nUnitFileState=enabled\n"
-    "ActiveState=active\nSubState=running\nMainPID=123"
-)
-for label, status in (
-    ("all-os-openedr-executable-sensor (enforce)\n", "active"),
-    ("all-os-openedr-executable-sensor (complain)\n", "profile_not_enforced"),
-    ("unconfined\n", "profile_not_enforced"),
-    ("", "profile_unverified"),
-    (PermissionError("unreadable proc attr"), "profile_unverified"),
-):
-    labels = {"side_effect": label} if isinstance(label, Exception) else {"return_value": label}
-    with patch("all_os_openedr.endpoint_health.subprocess.run", return_value=SimpleNamespace(stdout=executable_service)), \
-            patch("all_os_openedr.endpoint_health.Path.read_text", **labels) as read_label:
-        states = sensor_health()
-        assert states["executable"] == status
-        assert states["process"] == "unavailable"
-        assert read_label.call_count == 1
+packaged_profiles = {}
+for name, unit in SENSORS.items():
+    for line in (Path("packaging/debian") / unit).read_text().splitlines():
+        if line.startswith("AppArmorProfile="):
+            packaged_profiles[name] = line.split("=", 1)[1].removeprefix("-")
+assert SENSOR_PROFILES == packaged_profiles
+
+for name, profile in packaged_profiles.items():
+    service = (
+        f"Id={SENSORS[name]}\nLoadState=loaded\nUnitFileState=enabled\n"
+        "ActiveState=active\nSubState=running\nMainPID=123"
+    )
+    for label, status in (
+        (f"{profile} (enforce)\n", "active"),
+        (f"{profile} (complain)\n", "profile_not_enforced"),
+        ("unconfined\n", "profile_not_enforced"),
+        ("other-profile (enforce)\n", "profile_not_enforced"),
+        ("", "profile_unverified"),
+        (PermissionError("unreadable proc attr"), "profile_unverified"),
+    ):
+        labels = {"side_effect": label} if isinstance(label, Exception) else {"return_value": label}
+        with patch("all_os_openedr.endpoint_health.subprocess.run", return_value=SimpleNamespace(stdout=service)), \
+                patch("all_os_openedr.endpoint_health.Path.read_text", **labels) as read_label:
+            states = sensor_health()
+            assert states[name] == status
+            assert states["process"] == "unavailable"
+            assert read_label.call_count == 1
 with patch("all_os_openedr.endpoint_health.pwd.getpwnam", side_effect=lambda name: SimpleNamespace(
         pw_uid={"tester": 1000, "openedr-broker": 999, "outside": 1001}[name])) as users, \
         patch("all_os_openedr.endpoint_health.read_policy", return_value=(
