@@ -45,10 +45,13 @@ fi
 source_prefix="all-os-openedr-${version}/"
 source_archive="$output/all-os-openedr-preview-source-${version}.tar.gz"
 git archive --format=tar.gz --prefix="$source_prefix" --output="$source_archive" HEAD \
-    LICENSE.md NOTICE.md README.md CHANGELOG.md VERSION .dockerignore all_os_openedr deploy integrations packaging scripts docs/all-os-openedr.md
+    LICENSE.md NOTICE.md README.md CHANGELOG.md VERSION .dockerignore all_os_openedr deploy integrations packaging scripts \
+    docs/all-os-openedr.md portable-cli/all-os-openedr
 tar -tzf "$source_archive" > "$work/source-members"
 grep -Fxq "${source_prefix}LICENSE.md" "$work/source-members"
 grep -Fxq "${source_prefix}NOTICE.md" "$work/source-members"
+grep -Fxq "${source_prefix}portable-cli/all-os-openedr/check_summary.py" "$work/source-members"
+grep -Fxq "${source_prefix}portable-cli/all-os-openedr/events.jsonl" "$work/source-members"
 tar -xOzf "$source_archive" "${source_prefix}NOTICE.md" > "$work/source-notice"
 grep -Fxq 'This software is subject to the terms of the Comodo Available Source License Agreement.' "$work/source-notice"
 if grep -Fvx "${source_prefix}packaging/debian/nautilus-intake/COPYING.LIB" "$work/source-members" |
