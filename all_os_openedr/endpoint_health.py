@@ -52,6 +52,13 @@ SENSORS = {
     "protocol": "all-os-openedr-protocol.service",
 }
 HEALTHY_SENSOR_STATES = {"active", "disabled", "masked"}
+SENSOR_PROFILES = {
+    "executable": "all-os-openedr-executable-sensor",
+    "containment_audit": "all-os-openedr-containment-audit-sensor",
+    "removable_copies": "all-os-openedr-removable-copies-sensor",
+    "tcp": "all-os-openedr-tcp-sensor",
+    "dns": "all-os-openedr-dns-sensor",
+}
 
 
 def broker_health(*, intake=False):
@@ -219,10 +226,23 @@ def sensor_status(properties):
     return "unavailable"
 
 
+def sensor_profile(properties, expected_profile):
+    try:
+        pid = int(properties.get("MainPID", "0"))
+        if pid <= 0:
+            return "profile_unverified"
+        label = Path(f"/proc/{pid}/attr/apparmor/current").read_text(encoding="ascii").strip("\x00\n")
+    except (OSError, ValueError):
+        return "profile_unverified"
+    if not label:
+        return "profile_unverified"
+    return "active" if label == f"{expected_profile} (enforce)" else "profile_not_enforced"
+
+
 def sensor_health():
     command = [
         "/usr/bin/systemctl", "show", "--no-pager",
-        "--property=Id,LoadState,UnitFileState,ActiveState,SubState", *SENSORS.values(),
+        "--property=Id,LoadState,UnitFileState,ActiveState,SubState,MainPID", *SENSORS.values(),
     ]
     try:
         result = subprocess.run(command, capture_output=True, text=True, timeout=3, check=False)
@@ -234,7 +254,11 @@ def sensor_health():
             properties = dict(line.split("=", 1) for line in block.splitlines() if "=" in line)
             if name := properties.get("Id"):
                 records[name] = properties
-    return {name: sensor_status(records.get(unit, {})) for name, unit in SENSORS.items()}
+    states = {name: sensor_status(records.get(unit, {})) for name, unit in SENSORS.items()}
+    for name, profile in SENSOR_PROFILES.items():
+        if states[name] == "active":
+            states[name] = sensor_profile(records[SENSORS[name]], profile)
+    return states
 
 
 def sample():

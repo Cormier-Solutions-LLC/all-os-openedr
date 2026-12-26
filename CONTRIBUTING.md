@@ -11,9 +11,14 @@ Open an issue label it question, also please help us to answer the question as w
 Improve our rules, correct it if necessary, please use similiar as bug/feature request, 
 
 ## Work on open issues
-We love pull requests from everyone. Either bug/feature requests, Take a task Fork, clone the repo and submit a pull request.
-Please do PR to the ‘develop’ branch only. 
-The 'main' branch stores flat history of all released versions. A tip of the 'main' branch points to the current version. Any direct commits to the main branch by developers are prohibited.
+
+Choose an open issue, fork the repository, and open a pull request against `main`. Describe the change, link the issue, and include what you tested. Use the source and versioned package that exercise the changed behavior.
+
+## Review and releases
+
+Codex automatically reviews team pull requests after each push. Check that the review covers the pull request's current commit. Address actionable findings and push the fixes for a fresh review. If a review is missing, comment `@codex review` on the pull request and verify the result before merging.
+
+The maintainer controls the release branches and stable release tags. Preview and publication workflows require the maintainer's GitHub identity. Pull requests from forks can provide changes and test evidence for review.
 
 ## Testing
 We need extensive testing since we might introduce some bugs to make it open source in hurry, please test it in various platforms and report your findings as issues

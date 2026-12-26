@@ -43,7 +43,7 @@ from all_os_openedr.containment import AuditUnavailable, IMMUTABLE_SEALS, LAUNCH
 from all_os_openedr.containment import load_launch_catalog, main as standalone_launch
 from all_os_openedr.dns_observations import DNSTrace, dns_name
 from all_os_openedr.endpoint_health import (
-    SENSORS, broker_health, forwarder_health, intake_broker_health, intake_health, intake_read_health,
+    SENSORS, SENSOR_PROFILES, broker_health, forwarder_health, intake_broker_health, intake_health, intake_read_health,
     native_health, sample, sensor_health,
 )
 from all_os_openedr.ima_policy import boot_policy_bytes
@@ -653,6 +653,8 @@ else:
 response_feed = ElementTree.parse(integration / "response-localfile.xml")
 assert response_feed.findtext("location") == "/var/log/all-os-openedr-response/actions.jsonl"
 assert response_feed.findtext("log_format") == "json"
+assert response_feed.findtext("only-future-events") == "no"
+assert response_feed.find("only-future-events").get("max-size") == "2MB"
 policy_catalog = {"schema": 2, "target": "a" * 32, "revision": 7, "signer": "fleet-policy",
                   "verdicts": {"b" * 64: "untrusted"}}
 policy_payload = json.dumps(policy_catalog).encode()
@@ -753,6 +755,8 @@ with TemporaryDirectory() as temporary:
         assert load_launch_catalog(catalog_path, {}, report, standalone=True) == {}
 policy_feed = ElementTree.parse(integration / "policy-localfile.xml")
 assert policy_feed.findtext("location") == "/var/log/all-os-openedr-policy/changes.jsonl"
+assert policy_feed.findtext("only-future-events") == "no"
+assert policy_feed.find("only-future-events").get("max-size") == "16MB"
 policy_receipt = policy_event("applied", policy_catalog["target"], policy_catalog, hashlib.sha256(policy_payload).hexdigest())
 assert policy_receipt["openedr_policy_revision"] == 7 and policy_receipt["openedr_policy_signer"] == "fleet-policy"
 
@@ -1578,8 +1582,8 @@ write_attempt = parse_sandbox_activity(b"17 302 1067000 257 -2 2\n", "endpoint",
 assert write_attempt["openedr_containment_activity_errno"] == 2
 assert parse_sandbox_activity(b"17 302 1067000 257 -2 4\n", "endpoint", boot, 999) is None
 for probe, operation in (
-    (76, "truncate"), (77, "ftruncate"), (82, "rename"), (87, "unlink"),
-    (263, "unlinkat"), (264, "renameat"), (316, "renameat2"),
+    (76, "truncate"), (77, "ftruncate"), (82, "rename"), (83, "mkdir"), (84, "rmdir"),
+    (87, "unlink"), (258, "mkdirat"), (263, "unlinkat"), (264, "renameat"), (316, "renameat2"),
 ):
     for outcome in (0, -2):
         mutation = parse_sandbox_activity(b"17 302 1068000 %d %d 0\n" % (probe, outcome), "endpoint", boot, 999)
@@ -3072,7 +3076,7 @@ with (patch("all_os_openedr.endpoint_health.broker_health", return_value=("ready
     assert sample()["openedr_health_status"] == "ready"
 sensor_cases = {
     "process": ("loaded", "disabled", "inactive", "dead"),
-    "tcp": ("loaded", "enabled", "active", "running"),
+    "file_provenance": ("loaded", "enabled", "active", "running"),
     "dns": ("loaded", "disabled", "inactive", "dead"),
     "protocol": ("loaded", "enabled", "activating", "auto-restart"),
     "executable": ("masked", "masked", "inactive", "dead"),
@@ -3087,10 +3091,37 @@ with patch("all_os_openedr.endpoint_health.subprocess.run", return_value=SimpleN
     states = sensor_health()
     assert list(states) == list(SENSORS)
     assert states["process"] == "disabled"
-    assert (states["tcp"], states["dns"], states["protocol"], states["executable"],
+    assert (states["file_provenance"], states["dns"], states["protocol"], states["executable"],
             states["lifecycle"], states["removable_copies"], states["containment_audit"]) == (
                 "active", "disabled", "restarting", "masked", "not_installed", "failed", "unavailable",
             )
+packaged_profiles = {}
+for name, unit in SENSORS.items():
+    for line in (Path("packaging/debian") / unit).read_text().splitlines():
+        if line.startswith("AppArmorProfile="):
+            packaged_profiles[name] = line.split("=", 1)[1].removeprefix("-")
+assert SENSOR_PROFILES == packaged_profiles
+
+for name, profile in packaged_profiles.items():
+    service = (
+        f"Id={SENSORS[name]}\nLoadState=loaded\nUnitFileState=enabled\n"
+        "ActiveState=active\nSubState=running\nMainPID=123"
+    )
+    for label, status in (
+        (f"{profile} (enforce)\n", "active"),
+        (f"{profile} (complain)\n", "profile_not_enforced"),
+        ("unconfined\n", "profile_not_enforced"),
+        ("other-profile (enforce)\n", "profile_not_enforced"),
+        ("", "profile_unverified"),
+        (PermissionError("unreadable proc attr"), "profile_unverified"),
+    ):
+        labels = {"side_effect": label} if isinstance(label, Exception) else {"return_value": label}
+        with patch("all_os_openedr.endpoint_health.subprocess.run", return_value=SimpleNamespace(stdout=service)), \
+                patch("all_os_openedr.endpoint_health.Path.read_text", **labels) as read_label:
+            states = sensor_health()
+            assert states[name] == status
+            assert states["process"] == "unavailable"
+            assert read_label.call_count == 1
 with patch("all_os_openedr.endpoint_health.pwd.getpwnam", side_effect=lambda name: SimpleNamespace(
         pw_uid={"tester": 1000, "openedr-broker": 999, "outside": 1001}[name])) as users, \
         patch("all_os_openedr.endpoint_health.read_policy", return_value=(
@@ -3132,6 +3163,10 @@ with patch("all_os_openedr.endpoint_health.pwd.getpwnam", side_effect=lambda nam
     else:
         raise AssertionError("Intake health accepted an unenrolled account")
 containment = ElementTree.parse(integration / "containment-localfile.xml")
+containment_activity = ElementTree.parse(integration / "containment-audit-localfile.xml")
+for feed in (containment, containment_activity):
+    assert feed.findtext("only-future-events") == "no"
+    assert feed.find("only-future-events").get("max-size") == "16MB"
 assert containment.findtext("location") == "/var/log/all-os-openedr-containment/launches.jsonl"
 assert containment.findtext("log_format") == "json"
 launch_rules = ElementTree.parse(integration / "110100-openedr_rules.xml")

@@ -70,6 +70,9 @@ cleanup() {
     for fixture in "$local_fixture" "$share_fixture"; do
         if [ -n "$fixture" ]; then
             runuser -u "$account" -- rm -f -- "$fixture/canary" "$fixture/canary.moved"
+            for directory in "$fixture/canary.dir" "$fixture/canary.new"; do
+                if [ -d "$directory" ]; then runuser -u "$account" -- rmdir -- "$directory"; fi
+            done
             runuser -u "$account" -- rmdir -- "$fixture"
         fi
     done
@@ -85,6 +88,7 @@ local_file="$local_fixture/canary"
 share_file="$share_fixture/canary"
 for path in "$local_file" "$share_file"; do
     runuser -u "$account" -- sh -c 'printf "baseline\n" > "$1"' sh "$path"
+    runuser -u "$account" -- mkdir -- "$path.dir"
 done
 backing_file=
 if [ -n "$backing_dir" ]; then
@@ -113,6 +117,20 @@ static int open_checked(const char *path, unsigned long flags, unsigned long mod
     return syscall(SYS_openat2, AT_FDCWD, path, &how, sizeof(how));
 }
 
+static int denied_directory_changes(const char *path)
+{
+    char created[PATH_MAX], existing[PATH_MAX];
+    int created_length = snprintf(created, sizeof(created), "%s.new", path);
+    int existing_length = snprintf(existing, sizeof(existing), "%s.dir", path);
+    if (created_length < 0 || (size_t)created_length >= sizeof(created) ||
+        existing_length < 0 || (size_t)existing_length >= sizeof(existing))
+        return 0;
+
+    return syscall(SYS_mkdir, created, 0700) == -1 &&
+           syscall(SYS_mkdirat, AT_FDCWD, created, 0700) == -1 &&
+           syscall(SYS_rmdir, existing) == -1;
+}
+
 static int denied(const char *path)
 {
     char other[PATH_MAX];
@@ -129,7 +147,7 @@ static int denied(const char *path)
            syscall(SYS_renameat, AT_FDCWD, path, AT_FDCWD, other) == -1 &&
            syscall(SYS_renameat2, AT_FDCWD, path, AT_FDCWD, other, 0) == -1 &&
            syscall(SYS_unlink, path) == -1 &&
-           syscall(SYS_unlinkat, AT_FDCWD, path, 0) == -1;
+           syscall(SYS_unlinkat, AT_FDCWD, path, 0) == -1 && denied_directory_changes(path);
 }
 
 static int scratch(void)
@@ -160,7 +178,11 @@ static int scratch(void)
            syscall(SYS_renameat, AT_FDCWD, other, AT_FDCWD, first) == 0 &&
            syscall(SYS_renameat2, AT_FDCWD, first, AT_FDCWD, other, 0) == 0 &&
            syscall(SYS_unlink, other) == 0 &&
-           syscall(SYS_unlinkat, AT_FDCWD, "/tmp/mutation-delete", 0) == 0;
+           syscall(SYS_unlinkat, AT_FDCWD, "/tmp/mutation-delete", 0) == 0 &&
+           syscall(SYS_mkdir, "/tmp/directory-scratch", 0700) == 0 &&
+           syscall(SYS_rmdir, "/tmp/directory-scratch") == 0 &&
+           syscall(SYS_mkdirat, AT_FDCWD, "/tmp/directory-scratch", 0700) == 0 &&
+           syscall(SYS_unlinkat, AT_FDCWD, "/tmp/directory-scratch", AT_REMOVEDIR) == 0;
 }
 
 static int denied_socket(int family)
@@ -215,7 +237,8 @@ import time
 account, uid, ordinary, protected, local, share = sys.argv[1:]
 launch_log = Path("/var/log/all-os-openedr-containment/launches.jsonl")
 audit_log = Path("/var/log/all-os-openedr-containment-audit/events.jsonl")
-operations = {"truncate", "ftruncate", "rename", "renameat", "renameat2", "unlink", "unlinkat"}
+operations = {"truncate", "ftruncate", "rename", "renameat", "renameat2", "unlink", "unlinkat",
+              "mkdir", "mkdirat", "rmdir"}
 
 def records(log):
     try:
@@ -253,7 +276,7 @@ for route, path, options in (("launch", ordinary, []), ("intake", protected, ["-
         mutations = [item for item in activity if item.get("openedr_containment_activity_operation") in operations]
         openat2 = [item for item in activity if item.get("openedr_containment_activity_operation") == "openat2"]
         sockets = [item for item in activity if item.get("openedr_containment_activity_operation") in {"socket", "socketpair"}]
-        if (len(mutations) >= 38 and len(openat2) >= 10 and len(sockets) >= 8) or time.monotonic() >= deadline:
+        if (len(mutations) >= 58 and len(openat2) >= 10 and len(sockets) >= 8) or time.monotonic() >= deadline:
             break
         time.sleep(0.1)
     counts = Counter((item["openedr_pid"], item["openedr_containment_activity_operation"],
@@ -262,7 +285,8 @@ for route, path, options in (("launch", ordinary, []), ("intake", protected, ["-
     expected = Counter({
         (pid, operation, result): number
         for pid in pids for operation in operations
-        for result, number in (("succeeded", 1), ("failed", 0 if operation == "ftruncate" else 2))
+        for result, number in (("succeeded", 2 if operation == "unlinkat" else 1),
+                               ("failed", 0 if operation == "ftruncate" else 2))
         if number
     })
     if len(pids) != 2 or counts != expected:
@@ -289,7 +313,7 @@ for route, path, options in (("launch", ordinary, []), ("intake", protected, ["-
                 raise SystemExit(f"{route} protected mutation returned unexpected errno {error}")
         elif error is not None:
             raise SystemExit(f"{route} successful mutation includes errno")
-        if any(token in json.dumps(item) for token in (local, share, "mutation-scratch", "mutation-delete")):
+        if any(token in json.dumps(item) for token in (local, share, "mutation-scratch", "mutation-delete", "directory-scratch")):
             raise SystemExit(f"{route} mutation event exposed fixture paths")
     family_field = "openedr_containment_activity_socket_family"
     socket_outcomes = (
@@ -313,7 +337,15 @@ for route, path, options in (("launch", ordinary, []), ("intake", protected, ["-
     evidence = json.loads(local_output)
     if evidence["status"] != "observed" or evidence["truncated"] or socket_counts(evidence["activity"]) != expected_sockets:
         raise SystemExit(f"{route} local lookup did not preserve the redacted socket evidence")
-    if any(path.encode() in local_output for path in (local, share)):
+    local_mutations = Counter(
+        (item["openedr_pid"], item["openedr_containment_activity_operation"],
+         item["openedr_containment_activity_result"])
+        for item in evidence["activity"]
+        if item["openedr_containment_activity_operation"] in operations
+    )
+    if local_mutations != expected:
+        raise SystemExit(f"{route} local lookup did not preserve the file and directory mutations")
+    if any(path.encode() in local_output for path in (local, share, "directory-scratch")):
         raise SystemExit(f"{route} local lookup exposed a protected path")
     print(f"{route}: {len(mutations)} mutations, {len(openat2)} openat2 results and "
           f"{len(sockets)} local socket results from the app and child, Audit session {session}")
@@ -321,17 +353,25 @@ PY
 for path in "$local_file" "$share_file"; do
     printf 'baseline\n' | runuser -u "$account" -- cmp - "$path"
     runuser -u "$account" -- test ! -e "$path.moved"
+    runuser -u "$account" -- test ! -e "$path.new"
+    runuser -u "$account" -- test -d "$path.dir"
 done
 if [ -n "$backing_file" ]; then
     printf 'baseline\n' | cmp - "$backing_file"
     test ! -e "$backing_file.moved"
+    test ! -e "$backing_file.new"
+    test -d "$backing_file.dir"
 fi
 for path in "$local_file" "$share_file"; do
     runuser -u "$account" -- sh -c 'printf "write control\n" >> "$1"' sh "$path"
     printf 'baseline\nwrite control\n' | runuser -u "$account" -- cmp - "$path"
+    runuser -u "$account" -- mkdir -- "$path.new"
+    runuser -u "$account" -- rmdir -- "$path.dir"
 done
 if [ -n "$backing_file" ]; then
     printf 'baseline\nwrite control\n' | cmp - "$backing_file"
+    test -d "$backing_file.new"
+    test ! -e "$backing_file.dir"
     echo "The server backing file matched the mounted canary before and after the same-account write control."
 fi
 require_offline
