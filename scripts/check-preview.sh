@@ -3319,6 +3319,7 @@ with tempfile.TemporaryDirectory() as directory:
     root = "all_os_openedr.endpoint_health"
     with (patch(f"{root}.WORKSPACE_POLICY", policy), patch(f"{root}.trusted_file"),
           patch(f"{root}.active_workspace_profiles", return_value=set()) as profiles,
+          patch(f"{root}.kernel_restricts_folder_reads", return_value=True) as query,
           patch(f"{root}.read_policy", return_value=(None, None, None, {}, {})) as launch_policy):
         assert workspace_health() == "not_configured"
         policy.write_text(render_workspace_interpreters(["/home/test/Workspace"]) + "\n")
@@ -3352,6 +3353,14 @@ with tempfile.TemporaryDirectory() as directory:
             ["/home/test/Workspace", "/home/test/Workspace-other", "/home/test/Downloads", "/home/test/Retired"]
         ) + "\n")
         assert workspace_health() == "enforcing"
+        query.assert_called_with({Path("/home/test/Downloads"), Path("/home/test/Workspace/nested"),
+                                  Path("/home/test/Workspace-other")}, standalone=True)
+        query.return_value = False
+        assert workspace_health() == "kernel_rule_mismatch"
+        query.side_effect = OSError("AppArmor policy queries unavailable")
+        assert workspace_health() == "profile_unverified"
+        query.side_effect = None
+        query.return_value = True
         profiles.return_value = {label.replace("(enforce)", "(complain)") for label in profiles.return_value}
         assert workspace_health() == "profile_not_enforced"
         profiles.return_value = workspace_profile_labels()

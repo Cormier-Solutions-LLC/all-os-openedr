@@ -17,7 +17,8 @@ from pathlib import Path
 from .download_intake import intake_mount_flags
 from .evidence_log import exclusive_log, rotate_evidence
 from .apparmor_policy import (
-    WORKSPACE_POLICY, WORKSPACE_STANDALONE, active_interpreter_folders, active_workspace_profiles, parse_workspace_interpreters,
+    WORKSPACE_POLICY, WORKSPACE_STANDALONE, active_interpreter_folders, active_workspace_profiles,
+    kernel_restricts_folder_reads, parse_workspace_interpreters,
     trusted_file, workspace_profile_labels, workspace_runtime_grants,
 )
 from .ima_policy import BOOT_POLICY, boot_policy_bytes, select_filesystem
@@ -207,7 +208,8 @@ def workspace_health():
         active = active_workspace_profiles()
     except OSError:
         return "profile_unverified"
-    expected = workspace_profile_labels(standalone=f"profile {WORKSPACE_STANDALONE} " in policy)
+    standalone = f"profile {WORKSPACE_STANDALONE} " in policy
+    expected = workspace_profile_labels(standalone=standalone)
     if active != expected:
         return "profile_not_enforced"
     protected_paths = {Path(folder) for folder in protected}
@@ -217,6 +219,11 @@ def workspace_health():
     runtimes = workspace_runtime_grants(downloads)
     if ("node" in runtimes and not include_node) or ("perl" in runtimes and not include_perl):
         return "interpreter_not_covered"
+    try:
+        if not kernel_restricts_folder_reads(enrolled_paths, standalone=standalone):
+            return "kernel_rule_mismatch"
+    except (AttributeError, OSError, ValueError):
+        return "profile_unverified"
     return "enforcing"
 
 
