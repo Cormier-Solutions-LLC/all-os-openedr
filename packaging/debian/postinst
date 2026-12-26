@@ -31,6 +31,7 @@ if [ "$1" = configure ] && [ -d /run/systemd/system ]; then
     fi
     systemctl daemon-reload
     if [ -n "${2:-}" ]; then
+        deb-systemd-invoke try-restart all-os-openedr-launch-records.service
         deb-systemd-invoke try-restart all-os-openedr.service all-os-openedr-lifecycle.service \
             all-os-openedr-file-provenance.service all-os-openedr-executable.service all-os-openedr-containment-audit.service \
             all-os-openedr-health.timer all-os-openedr-removable-storage.service all-os-openedr-removable-copies.service \

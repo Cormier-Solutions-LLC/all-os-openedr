@@ -1,0 +1,9 @@
+[Unit]
+Description=All OS OpenEDR launch decision input
+
+[Socket]
+ListenSequentialPacket=/run/all-os-openedr-launch-records.sock
+SocketUser=root
+SocketGroup=openedr-broker
+SocketMode=0660
+RemoveOnStop=yes

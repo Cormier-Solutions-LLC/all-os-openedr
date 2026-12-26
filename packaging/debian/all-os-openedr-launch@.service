@@ -2,6 +2,8 @@
 Description=All OS OpenEDR local containment request
 PartOf=all-os-openedr-launch.socket
 CollectMode=inactive-or-failed
+Wants=all-os-openedr-launch-records.socket
+After=all-os-openedr-launch-records.socket
 
 [Service]
 Slice=system-openedr.slice
@@ -10,7 +12,7 @@ User=openedr-broker
 ExecStart=/usr/lib/all-os-openedr/all-os-openedr-launch-broker
 StandardInput=socket
 StandardOutput=null
-StandardError=append:/var/log/all-os-openedr-containment/launches.jsonl
+StandardError=journal
 NoNewPrivileges=yes
 ProtectHome=yes
 ProtectSystem=strict

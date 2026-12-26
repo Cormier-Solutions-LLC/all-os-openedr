@@ -581,20 +581,25 @@ def has_volume_approval(fd, digest):
     return approval == IMA_SHA256_PREFIX + bytes.fromhex(digest)
 
 
-def write_record(event):
-    print(json.dumps({
+def write_record(event, *, sink=None):
+    record = json.dumps({
         **event,
         "openedr_observed_at": datetime.now(timezone.utc).isoformat(timespec="milliseconds"),
-    }, separators=(",", ":")), file=sys.stderr, flush=True)
+    }, separators=(",", ":")) + "\n"
+    if sink is None:
+        sys.stderr.write(record)
+        sys.stderr.flush()
+    else:
+        sink(record.encode("utf8"))
 
 
-def emit(event, decision, reason, **details):
+def emit(event, decision, reason, *, sink=None, **details):
     write_record({
         **event,
         "openedr_containment_decision": decision,
         "openedr_containment_reason": reason,
         **details,
-    })
+    }, sink=sink)
 
 
 def read_launch_catalog(path, *, target=None, standalone=False):
@@ -681,7 +686,7 @@ def contain_snapshot(snapshot, options, event, report, *, delegated, streams=Non
                 **event, **identity,
                 "openedr_event": "executable.sandbox_created",
                 "openedr_event_id": uuid.uuid4().hex,
-            })
+            }, sink=getattr(options, "audit_sink", None))
         except OSError as error:
             raise AuditUnavailable from error
         announce_ready = getattr(options, "announce_ready", None)
