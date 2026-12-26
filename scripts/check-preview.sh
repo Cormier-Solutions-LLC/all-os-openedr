@@ -1241,6 +1241,20 @@ with patch("all_os_openedr.response.BOOT_ID") as boot, \
         raise AssertionError("Terminated a process after its final identity check failed")
     assert consume.call_count == 2
     send.assert_not_called()
+
+    with patch("all_os_openedr.response.approval_age") as local_age:
+        consume.reset_mock()
+        target.side_effect = None
+        process_audit.reset_mock()
+        local_response = {field: process_approval[field] for field in
+                          ("pid", "uid", "boot_id", "actor_id", "unit", "action", "lease")}
+        assert apply_process_response(local_response, {"workload.service": 1200}, local=True) == "terminated"
+        assert process_audit.call_args_list == [
+            call("authorized", local_response, "local_console"),
+            call("terminated", local_response, "local_console"),
+        ]
+        local_age.assert_not_called()
+        consume.assert_not_called()
 quarantine_approval = {
     **approval, "action": "quarantine", "path": "tools/program file",
     "volume": "a431703b-1fb1-43c3-9344-4cfac8e9ef6c", "sha256": "d" * 64,
