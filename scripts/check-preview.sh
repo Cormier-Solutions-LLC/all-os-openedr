@@ -3547,6 +3547,10 @@ for rule_id, record in (("110142", degraded), ("110143", sensor_failure),
     health_rule = launch_rules.find(f"rule[@id='{rule_id}']")
     assert health_rule.findtext("if_sid") == "110128"
     assert all(re.fullmatch(field.text, record[field.attrib["name"]]) for field in health_rule.findall("field"))
+workspace_rules = launch_rules.find("rule[@id='110144']")
+assert workspace_rules.findtext("if_sid") == "110143"
+assert re.fullmatch(workspace_rules.findtext("field[@name='openedr_health_workspace']"), "kernel_rule_mismatch")
+assert not re.fullmatch(workspace_rules.findtext("field[@name='openedr_health_workspace']"), "workspace_not_covered")
 health_feed = ElementTree.parse(integration / "health-localfile.xml")
 assert health_feed.findtext("location") == "/var/log/all-os-openedr-health/checks.jsonl"
 assert health_feed.findtext("log_format") == "json"

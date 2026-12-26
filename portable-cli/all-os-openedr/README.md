@@ -33,7 +33,7 @@ Status reads 25 recent entries. Query and export accept 1 to 100. The manager
 serves the same report at `GET /v1/agents/007/summary?limit=50`. It counts
 distinct event IDs, duplicate entries, process observations and stream gaps.
 A separate health record supplies the UTC observation time and the last known
-local protection, sensor, forwarding and integrity policy states. Replaying an
+local protection, sensor, forwarding, workspace protection and integrity policy states. Replaying an
 older report cannot replace a more recent observation. Use `healthFreshness`
 to distinguish fresh reports, stale reports older than 15 minutes, and unknown
 freshness. Reports more than one minute ahead of the manager clock are skipped.
@@ -43,7 +43,7 @@ installed agent version. A successful empty query cannot establish agent identit
 
 Fleet reads protection health for 1 to 50 distinct comma-separated Wazuh agent
 IDs from your inventory. Keep leading zeros. Each result includes the supplied
-agent ID, observation time, freshness, and last known overall and local health.
+agent ID, observation time, freshness, last known overall and local health, and workspace protection. Managers without `workspaceProtection` return unknown for that field in the CLI.
 An agent with no eligible report is returned with unknown health and freshness.
 
 Preview reads the report without writing. Applying fetches fresh evidence,

@@ -63,6 +63,11 @@ internal static class Product
         return value!;
     }
 
+    static string WorkspaceProtection(JsonElement row) => row.TryGetProperty("workspaceProtection", out _)
+        ? HealthState(row, "workspaceProtection", "enforcing", "not_configured", "workspace_not_covered", "interpreter_not_covered",
+            "profile_not_enforced", "profile_unverified", "policy_unverified", "kernel_rule_mismatch")
+        : "unknown";
+
     static string? ReportedAt(JsonElement row)
     {
         var stamp = row.GetProperty("reportedAt").GetString();
@@ -92,9 +97,10 @@ internal static class Product
             var healthFreshness = HealthState(row, "healthFreshness", "fresh", "stale");
             var agentHealth = HealthState(row, "agentHealth", "ready", "degraded");
             var localProtection = HealthState(row, "localProtection", "ready", "degraded");
+            var workspaceProtection = WorkspaceProtection(row);
             Require(reportedAt != null || (healthFreshness == "unknown"
-                && agentHealth == "unknown" && localProtection == "unknown"), InvalidEvidence);
-            reports.Add(new { agentId, reportedAt, healthFreshness, agentHealth, localProtection });
+                && agentHealth == "unknown" && localProtection == "unknown" && workspaceProtection == "unknown"), InvalidEvidence);
+            reports.Add(new { agentId, reportedAt, healthFreshness, agentHealth, localProtection, workspaceProtection });
         }
         return new { schema = 1, agents = reports };
     }
@@ -133,6 +139,7 @@ internal static class Product
                 ? State("healthFreshness", "fresh", "stale") : "unknown",
             agentHealth = State("agentHealth", "ready", "degraded"),
             localProtection = State("localProtection", "ready", "degraded"),
+            workspaceProtection = WorkspaceProtection(root),
             sensors = State("sensors", "ready", "degraded"),
             forwarder = State("forwarder", "connected", "disconnected", "pending", "state_stale",
                 "service_inactive", "service_unavailable", "state_invalid", "state_changing", "state_unavailable"),
@@ -144,7 +151,8 @@ internal static class Product
         };
         Require(reportedAt != null || (report.healthFreshness == "unknown"
             && report.agentHealth == "unknown" && report.localProtection == "unknown"
-            && report.sensors == "unknown" && report.forwarder == "unknown" && report.integrityPolicy == "unknown"), InvalidEvidence);
+            && report.workspaceProtection == "unknown" && report.sensors == "unknown"
+            && report.forwarder == "unknown" && report.integrityPolicy == "unknown"), InvalidEvidence);
         if (command != "export") return report;
         var bytes = JsonSerializer.SerializeToUtf8Bytes(report);
         if (Apply) SaveNew(args[3], bytes);
