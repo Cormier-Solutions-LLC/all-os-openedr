@@ -79,7 +79,7 @@ from all_os_openedr.response import (
 from all_os_openedr import containment_lookup, sandbox_audit
 from all_os_openedr.sandbox_audit import ActivityBudget, parse_event as parse_sandbox_activity
 from all_os_openedr.removal_guard import changed_since_boot, removal_blockers, workspace_profile_loaded
-from all_os_openedr.samba_policy import account_name, export_directory, render_share, share_name
+from all_os_openedr.samba_policy import account_name, export_directory, render_share, share_name, verify_frozen_share
 from all_os_openedr.nfs_policy import client_network, export_path, render_export
 from all_os_openedr.tcp_observations import TCPTrace
 
@@ -479,6 +479,17 @@ with TemporaryDirectory() as temporary:
         "192.0.2.7", "198.51.100.0/25", "2001:db8::7",
     )).splitlines()
     assert frozen == ["    write list =" if line == "    write list = @archive-writers" else line for line in clients]
+    global_defaults = "[global]\nserver role = standalone server\nwrite list = @inherited-writers\n"
+    with patch("all_os_openedr.samba_policy.samba_command") as testparm:
+        testparm.return_value = global_defaults + "\n".join(frozen)
+        verify_frozen_share("archive")
+        testparm.return_value = global_defaults + "\n".join(line for line in frozen if line != "    write list =")
+        try:
+            verify_frozen_share("archive")
+        except ValueError:
+            pass
+        else:
+            raise AssertionError("Accepted a freeze with an inherited Samba write list")
     with (patch("all_os_openedr.samba_policy.pwd.getpwnam",
                 return_value=SimpleNamespace(pw_uid=1008, pw_gid=1007)),
           patch("all_os_openedr.samba_policy.os.getgrouplist", return_value=[1007, 1002]) as groups):

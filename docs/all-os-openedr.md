@@ -1241,11 +1241,10 @@ Reload alone can leave an existing write handle usable. Confirm the denied accou
 For a temporary write freeze, render the same share with `--freeze-writes` and retain its existing account and client restrictions. The new fragment clears the effective `write list` and keeps the authorized readers and writers eligible for read-only connections. Save the prior fragment, validate the replacement with `testparm -s`, and check that the named share shows `read only = Yes` and an empty write list.
 
 ```sh
-sudo smbcontrol smbd reload-config
-sudo smbcontrol smbd close-share protected-archive
+sudo all-os-openedr-samba-policy --share protected-archive --activate-freeze
 ```
 
-This disconnects every existing connection to the named share so that cached write access cannot survive the policy change. Verify that an authorized account can reconnect and read, that new writes are denied, and that protected data is intact. To restore writes, replace the prior validated fragment, reload Samba, and close the named share again so clients reconnect with the restored permissions. Both operations work with Wazuh offline.
+This command uses the standalone server's installed `/etc/samba/smb.conf`. It checks the effective share settings and the running Samba service, reloads the configuration, and closes connections to the named share. It reports success after Samba's connection table confirms that the previous connections are gone. Only the named share receives the disconnect request. Verify that an authorized account can reconnect and read, that new writes are denied, and that protected data is intact. To restore writes, replace the prior validated fragment, run `sudo smbcontrol smbd reload-config`, and run `sudo smbcontrol smbd close-share protected-archive` so clients reconnect with the restored permissions. Both operations work with Wazuh offline. [Samba control commands](https://www.samba.org/samba/docs/current/man-html/smbcontrol.1.html) · [Samba connection status](https://www.samba.org/samba/docs/current/man-html/smbstatus.1.html)
 
 Install `/usr/share/all-os-openedr/samba/rsyslog.conf` as a root-owned file under `/etc/rsyslog.d/`, validate with `rsyslogd -N1`, and reload the service. Merge the packaged `samba-localfile.xml` into the Wazuh agent on the Samba server. On the Wazuh manager, install `openedr-samba_decoders.xml` in the local decoders directory and `110114-openedr-samba_rules.xml` in the local rules directory. These files are under `/usr/share/all-os-openedr/wazuh/`. Confirm rule IDs 110114 through 110117 are available, validate the configuration, and restart the affected Wazuh components.
 
