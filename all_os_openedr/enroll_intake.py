@@ -716,7 +716,7 @@ def configure_ordinary_folder(account, folder, *, allow_python=False, allow_node
         policy["download_node_project_folders"] = projects
     else:
         policy.pop("download_node_project_folders", None)
-    enforce = workspace and not remove and os.path.lexists(WORKSPACE_POLICY)
+    enforce = workspace and not remove
     if enforce:
         launch_policy_contents(policy)
         # Apply denials before allowing the broker to serve the new path.
