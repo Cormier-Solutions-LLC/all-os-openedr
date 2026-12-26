@@ -50,7 +50,7 @@ from .ima_probe import check_ima
 from .launch_records import submit
 from .nested_display import connect_host_display, validate_host_display
 from .node_project import PROJECT_LIMIT, SCRIPT_TYPES, capture_project, read_project
-from .python_module import MODULE_LIMIT, valid_module_name, verify_workspace_module, workspace_module_archive
+from .python_module import MODULE_LIMIT, valid_module_name, workspace_module_archive
 from .sandbox_audit import start_audit_session
 
 
@@ -1584,9 +1584,7 @@ def service(connection, *, intake_only=False, audit_sink=None):
                     snapshot = stack.enter_context(receive_snapshot(
                         connection, limit=limit, name="openedr-download", timeout=DOWNLOAD_TIMEOUT,
                     ))
-                    if python_module:
-                        verify_workspace_module(snapshot, request["python_module"])
-                    elif node_project:
+                    if node_project:
                         entry, files = read_project(snapshot)
                         verify_node_project_members(connection, directory, root, uid, entry, identity, files)
                         if os.readlink(location) != root or file_identity(os.fstat(directory)) != file_identity(info):
