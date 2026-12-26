@@ -1,6 +1,7 @@
 """Render a Debian AppArmor allowlist for a managed workload."""
 
 import argparse
+import ctypes
 import os
 import platform
 import re
@@ -11,6 +12,7 @@ from pathlib import Path
 WORKSPACE_POLICY = Path("/etc/apparmor.d/all-os-openedr-workspace")
 APPARMOR_PROFILES = Path("/sys/kernel/security/apparmor/profiles")
 WORKSPACE_STOCK = "all-os-openedr-workspace-stock"
+AA_MAY_READ = 1 << 2
 WORKSPACE_STANDALONE = "all-os-openedr-workspace-standalone"
 WORKSPACE_LAUNCHERS = (
     ("all-os-openedr-workspace-client", "/usr/bin/all-os-openedr-run", "enforce"),
@@ -179,6 +181,30 @@ def workspace_profile_labels(*, standalone=True):
     if standalone:
         names += (WORKSPACE_STANDALONE,)
     return {f"{name} (enforce)" for name in names}
+
+
+def kernel_restricts_folder_reads(folders, *, standalone):
+    """Query loaded file rules without creating or reading a file in the enrolled folders."""
+    if not folders:
+        return True
+    libapparmor = ctypes.CDLL("libapparmor.so.1", use_errno=True)
+    query = libapparmor.aa_query_file_path
+    query.argtypes = (ctypes.c_uint32, ctypes.c_char_p, ctypes.c_char_p,
+                      ctypes.POINTER(ctypes.c_int), ctypes.POINTER(ctypes.c_int))
+    query.restype = ctypes.c_int
+    profiles = (WORKSPACE_STOCK, WORKSPACE_STANDALONE) if standalone else (WORKSPACE_STOCK,)
+    for profile in profiles:
+        label = profile.encode("ascii")
+        for folder in folders:
+            allowed, audited = ctypes.c_int(-1), ctypes.c_int()
+            path = os.fsencode(folder / ".openedr-policy-probe")
+            if query(AA_MAY_READ, label, path, ctypes.byref(allowed), ctypes.byref(audited)) != 0:
+                raise OSError(ctypes.get_errno(), "Cannot query loaded AppArmor profile")
+            if allowed.value not in (0, 1):
+                raise ValueError("Invalid AppArmor query result")
+            if allowed.value == 1:
+                return False
+    return True
 
 
 def active_workspace_profiles():
