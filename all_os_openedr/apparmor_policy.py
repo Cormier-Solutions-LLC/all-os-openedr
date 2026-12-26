@@ -164,9 +164,13 @@ def parse_workspace_interpreters(profile):
     raise ValueError("Existing workspace AppArmor policy differs from the generated policy")
 
 
+def active_interpreter_folders(downloads):
+    pending = set(downloads.get("pending_uids", ()))
+    return {int(uid): folders for uid, folders in downloads.get("folders", {}).items() if int(uid) not in pending}
+
+
 def workspace_runtime_grants(downloads):
-    accounts = {int(uid) for uid, folders in downloads.get("workspaces", {}).items() if folders}
-    accounts.difference_update(downloads.get("pending_uids", ()))
+    accounts = active_interpreter_folders(downloads).keys()
     return {runtime for runtime in ("node", "perl") if not accounts.isdisjoint(downloads.get(f"{runtime}_uids", ()))}
 
 

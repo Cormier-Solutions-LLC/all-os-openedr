@@ -18,7 +18,7 @@ from pathlib import Path
 
 from . import executable_policy
 from .apparmor_policy import (
-    ATD_PROFILE, CRON_PROFILE, WORKSPACE_LAUNCHERS, WORKSPACE_POLICY, WORKSPACE_STANDALONE, active_workspace_profiles,
+    ATD_PROFILE, CRON_PROFILE, WORKSPACE_LAUNCHERS, WORKSPACE_POLICY, WORKSPACE_STANDALONE, active_interpreter_folders, active_workspace_profiles,
     render_atd_profile, render_cron_profile, workspace_profile_labels,
     render_scheduler_dropin, render_scheduler_pam, render_user_manager_dropin, render_user_manager_profile,
     parse_workspace_interpreters, render_workspace_interpreters, trusted_file, workspace_runtime_grants,
@@ -716,7 +716,7 @@ def configure_ordinary_folder(account, folder, *, allow_python=False, allow_node
         policy["download_node_project_folders"] = projects
     else:
         policy.pop("download_node_project_folders", None)
-    enforce = workspace and not remove
+    enforce = not remove
     if enforce:
         launch_policy_contents(policy)
         # Apply denials before allowing the broker to serve the new path.
@@ -764,9 +764,9 @@ def workspace_apparmor_scope(policy=None):
     if policy is None:
         _, policy = stored_policy()
     _, volume, _, _, downloads = parse_policy(policy)
-    workspaces = downloads.get("workspaces", {})
-    if not workspaces or set(map(int, workspaces)) & set(downloads.get("pending_uids", ())):
-        raise ValueError("Activate a managed workspace before rendering the stock interpreter policy")
+    managed_folders = active_interpreter_folders(downloads)
+    if not managed_folders:
+        raise ValueError("Activate a managed Downloads folder or workspace before rendering interpreter protection")
     uids = sorted(map(int, downloads["intakes"]))
     accounts = accounts_for_uids(uids)
     broker, _ = broker_ids(accounts)
@@ -776,7 +776,7 @@ def workspace_apparmor_scope(policy=None):
         trusted_file(Path(path))
     folders = []
     for account in accounts:
-        selected = workspaces.get(str(account.pw_uid), ())
+        selected = managed_folders.get(account.pw_uid, ())
         if not selected:
             continue
         if check_native(account, broker)["status"] != "ready":
@@ -786,7 +786,7 @@ def workspace_apparmor_scope(policy=None):
             path = Path(folder)
             if (not path.is_relative_to(home) or path == home or path.resolve(strict=True) != path
                     or not path.is_dir() or path.stat().st_uid != account.pw_uid):
-                raise ValueError(f"Workspace ownership or path changed: {folder}")
+                raise ValueError(f"Managed folder ownership or path changed: {folder}")
             folders.append(folder)
     return folders, workspace_runtime_grants(downloads)
 
@@ -1127,7 +1127,7 @@ def main():
     sftp_action.add_argument("--config", type=Path, help="verify an installed listener configuration")
     commands.add_parser("use-signed-catalog", help="Use the applied signed executable policy for managed containment")
     workspace_apparmor = commands.add_parser(
-        "workspace-apparmor-profile", help="Render stock interpreter protection for enrolled workspaces",
+        "workspace-apparmor-profile", help="Render stock interpreter protection for enrolled Downloads folders and workspaces",
     )
     workspace_apparmor.add_argument("--include-node", action="store_true", help="also restrict reads by Debian Node.js")
     workspace_apparmor.add_argument("--include-perl", action="store_true", help="also restrict reads by Debian Perl")

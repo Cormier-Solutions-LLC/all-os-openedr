@@ -17,7 +17,7 @@ from pathlib import Path
 from .download_intake import intake_mount_flags
 from .evidence_log import exclusive_log, rotate_evidence
 from .apparmor_policy import (
-    WORKSPACE_POLICY, WORKSPACE_STANDALONE, active_workspace_profiles, parse_workspace_interpreters,
+    WORKSPACE_POLICY, WORKSPACE_STANDALONE, active_interpreter_folders, active_workspace_profiles, parse_workspace_interpreters,
     trusted_file, workspace_profile_labels, workspace_runtime_grants,
 )
 from .ima_policy import BOOT_POLICY, boot_policy_bytes, select_filesystem
@@ -177,13 +177,7 @@ def workspace_health():
         _, _, _, _, downloads = read_policy()
     except (OSError, ValueError, RuntimeError):
         return "policy_unverified"
-    pending = set(downloads.get("pending_uids", ()))
-    enrolled_paths = {
-        Path(folder)
-        for uid, folders in downloads.get("workspaces", {}).items()
-        if int(uid) not in pending
-        for folder in folders
-    }
+    enrolled_paths = {Path(folder) for folders in active_interpreter_folders(downloads).values() for folder in folders}
 
     try:
         WORKSPACE_POLICY.lstat()

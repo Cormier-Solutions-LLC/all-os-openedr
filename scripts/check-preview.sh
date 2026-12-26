@@ -3326,30 +3326,30 @@ with tempfile.TemporaryDirectory() as directory:
         profiles.return_value = workspace_profile_labels()
         assert workspace_health() == "enforcing"
         launch_policy.return_value[-1].update({
-            "folders": {"1000": ["/home/test/Downloads"]},
-            "workspaces": {
-                "1000": ["/home/test/Workspace/nested"],
+            "folders": {
+                "1000": ["/home/test/Downloads", "/home/test/Workspace/nested"],
                 "1001": ["/home/pending/Workspace"],
             },
             "pending_uids": [1001],
         })
-        assert workspace_health() == "enforcing"
+        assert workspace_health() == "workspace_not_covered"
+        policy.write_text(render_workspace_interpreters(["/home/test/Workspace", "/home/test/Downloads"]) + "\n")
         launch_policy.return_value[-1].update(node_uids=[1001, 1002], perl_uids=[1001])
         assert workspace_health() == "enforcing"
         launch_policy.return_value[-1].update(node_uids=[1000], perl_uids=[1000])
         assert workspace_health() == "interpreter_not_covered"
-        policy.write_text(render_workspace_interpreters(["/home/test/Workspace"], include_node=True) + "\n")
+        policy.write_text(render_workspace_interpreters(["/home/test/Workspace", "/home/test/Downloads"], include_node=True) + "\n")
         assert workspace_health() == "interpreter_not_covered"
         policy.write_text(render_workspace_interpreters(
-            ["/home/test/Workspace"], include_node=True, include_perl=True
+            ["/home/test/Workspace", "/home/test/Downloads"], include_node=True, include_perl=True
         ) + "\n")
         assert workspace_health() == "enforcing"
         del launch_policy.return_value[-1]["node_uids"]
         del launch_policy.return_value[-1]["perl_uids"]
-        launch_policy.return_value[-1]["workspaces"]["1000"].append("/home/test/Workspace-other")
+        launch_policy.return_value[-1]["folders"]["1000"].append("/home/test/Workspace-other")
         assert workspace_health() == "workspace_not_covered"
         policy.write_text(render_workspace_interpreters(
-            ["/home/test/Workspace", "/home/test/Workspace-other", "/home/test/Retired"]
+            ["/home/test/Workspace", "/home/test/Workspace-other", "/home/test/Downloads", "/home/test/Retired"]
         ) + "\n")
         assert workspace_health() == "enforcing"
         profiles.return_value = {label.replace("(enforce)", "(complain)") for label in profiles.return_value}
@@ -3371,7 +3371,7 @@ with tempfile.TemporaryDirectory() as directory:
         assert workspace_health() == "workspace_not_covered"
         profiles.side_effect = FileNotFoundError()
         assert workspace_health() == "workspace_not_covered"
-        del launch_policy.return_value[-1]["workspaces"]["1000"]
+        del launch_policy.return_value[-1]["folders"]["1000"]
         assert workspace_health() == "not_configured"
         launch_policy.side_effect = ValueError("Invalid launch policy")
         assert workspace_health() == "policy_unverified"
