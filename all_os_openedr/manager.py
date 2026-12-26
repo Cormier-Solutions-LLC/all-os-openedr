@@ -6,6 +6,7 @@ import json
 import os
 import re
 import ssl
+from datetime import datetime, timezone
 from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
 from pathlib import Path
 from urllib.error import URLError
@@ -18,6 +19,7 @@ from .process_tree import BOOT_ID, KERNEL_ORDER, containment_process_tree, posit
 CONTAINMENT_ROUTE = re.compile(r"/v1/containment/([0-9a-f]{32})")
 PROCESSES_ROUTE = re.compile(r"/v1/containment/([0-9a-f]{32})/processes")
 ACTIVITY_ROUTE = re.compile(r"/v1/containment/([0-9a-f]{32})/activity")
+SUMMARY_ROUTE = re.compile(r"/v1/agents/([0-9]{1,16})/summary\?limit=([1-9][0-9]?|100)")
 MAX_RESPONSE = 1024 * 1024
 
 
@@ -86,6 +88,78 @@ class Index:
         if payload.get("timed_out"):
             raise ValueError("OpenSearch search timed out")
         return [hit["_source"] for hit in payload["hits"]["hits"]]
+
+    def agent_summary(self, agent_id, size):
+        """Summarize a bounded event window and the latest separate health report."""
+        def records(fields, count, category=None):
+            filters = [
+                {"term": {"agent.id": agent_id}},
+                {"term": {"data.openedr_source": "all-os-openedr"}},
+            ]
+            if category:
+                filters.append({"term": {"data.openedr_event": category}})
+            query = {
+                "size": count,
+                "_source": ["agent.id", *(f"data.{field}" for field in fields)],
+                "query": {"bool": {"filter": filters}},
+                "sort": [{"timestamp": {"order": "desc", "unmapped_type": "date"}}],
+            }
+            for hit in self.execute(query):
+                data = hit.get("data", {})
+                if (hit.get("agent", {}).get("id") != agent_id
+                        or data.get("openedr_source") != "all-os-openedr"
+                        or str(data.get("openedr_schema")) != "1"
+                        or (category and data.get("openedr_event") != category)):
+                    raise ValueError("Unexpected index record")
+                if not isinstance(data.get("openedr_event"), str):
+                    raise ValueError("Missing category")
+                yield data
+
+        common = ("openedr_source", "openedr_schema", "openedr_event")
+        seen = set()
+        duplicates = observations = gaps = 0
+        for row in records((*common, "openedr_event_id"), size):
+            event_id = row.get("openedr_event_id")
+            if not isinstance(event_id, str) or not event_id.strip():
+                raise ValueError("Missing event ID")
+            if event_id in seen:
+                duplicates += 1
+                continue
+            seen.add(event_id)
+            observations += row["openedr_event"] == "process.observed"
+            gaps += row["openedr_event"] == "process.stream_gap"
+
+        fields = (*common, "openedr_observed_at", "openedr_health_status", "openedr_health_local",
+                  "openedr_health_forwarder", "openedr_health_sensors", "openedr_health_ima")
+        health = next(records(fields, 1, "endpoint.protection_health"), {})
+        observed = None
+        if health:
+            stamp = datetime.fromisoformat(health["openedr_observed_at"])
+            if stamp.tzinfo is None:
+                raise ValueError("Health timestamp has no offset")
+            observed = stamp.astimezone(timezone.utc).isoformat()
+
+        def status(name, allowed=("ready", "degraded")):
+            value = health.get("openedr_health_" + name)
+            return value if value in allowed else "unknown"
+
+        return {
+            "schema": 1, "limit": size, "events": len(seen), "observations": observations,
+            "duplicates": duplicates, "gaps": gaps,
+            "telemetry": "incomplete" if gaps else "observed" if observations else "unknown",
+            "reportedAt": observed, "agentHealth": status("status"),
+            "localProtection": status("local"), "sensors": status("sensors"),
+            "forwarder": status("forwarder", (
+                        "connected", "disconnected", "pending", "state_stale",
+                        "service_inactive", "service_unavailable", "state_invalid", "state_changing", "state_unavailable")),
+            "integrityPolicy": status("ima", (
+                        "enforcing", "intake_read_enforcing", "not_enforced", "approved_probe_failed",
+                        "probes_unavailable", "probe_failed", "execution_volume_unavailable", "execution_volume_unconfigured",
+                        "intake_read_required", "intake_read_unverified", "intake_read_probe_failed",
+                        "intake_read_checks_incomplete", "intake_read_not_enforced")),
+            # The indexed health event is not an authoritative enrollment or version record.
+            "enrollment": "unknown", "agentVersion": "unknown",
+        }
 
     def containment_activity(self, launch_id):
         result = {"launch_id": launch_id, "events": [], "truncated": False}
@@ -162,7 +236,8 @@ class Manager(BaseHTTPRequestHandler):
         containment = CONTAINMENT_ROUTE.fullmatch(self.path)
         processes = PROCESSES_ROUTE.fullmatch(self.path)
         activity = ACTIVITY_ROUTE.fullmatch(self.path)
-        if self.path not in ("/readyz", "/v1/events") and not (containment or processes or activity):
+        summary = SUMMARY_ROUTE.fullmatch(self.path)
+        if self.path not in ("/readyz", "/v1/events") and not (containment or processes or activity or summary):
             self.reply(404)
             return
         ready = self.path == "/readyz"
@@ -172,7 +247,9 @@ class Manager(BaseHTTPRequestHandler):
                 self.reply(401)
                 return
         try:
-            if activity is not None:
+            if summary is not None:
+                payload = self.server.index.agent_summary(summary[1], int(summary[2]))
+            elif activity is not None:
                 payload = self.server.index.containment_activity(activity[1])
             elif processes is not None:
                 payload = containment_process_tree(self.server.index, processes[1])
@@ -181,7 +258,7 @@ class Manager(BaseHTTPRequestHandler):
             else:
                 events = self.server.index.search(0 if ready else 25)
                 payload = {"status": "ready"} if ready else {"events": events}
-        except (AttributeError, OSError, URLError, KeyError, TypeError, ValueError):
+        except (AttributeError, OSError, OverflowError, URLError, KeyError, TypeError, ValueError):
             self.reply(503, {"status": "unavailable"})
             return
         self.reply(200, payload)

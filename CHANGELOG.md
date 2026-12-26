@@ -2,6 +2,8 @@
 
 ## 0.6.0 preview
 
+- Read historical agent health and export bounded, redacted event counts with the [portable CLI](portable-cli/all-os-openedr/README.md).
+
 - Deploy the Kubernetes management preview through Rancher Fleet: beta from `main`, production from `release/**`, image on GHCR.
 - Contain interactive Node.js sessions from enrolled Debian 13 terminals before the first prompt.
 - Contain bounded Debian 13 Node.js projects and their local JavaScript and JSON dependencies through the enrolled shell.
