@@ -89,9 +89,15 @@ share_fixture=
 remote_outbox=
 launch_override=
 intake_override=
-launch_audit_mount=
-intake_audit_mount=
+audit_mount=
+audit_override=
 restore_overrides() {
+    if [ -n "$audit_override" ]; then
+        systemctl stop all-os-openedr-launch-records.service
+        rm -f -- "$audit_override"
+        audit_override=
+        systemctl daemon-reload
+    fi
     if [ -n "$launch_override$intake_override" ]; then
         if [ -n "$launch_override" ]; then rm -f -- "$launch_override"; fi
         if [ -n "$intake_override" ]; then rm -f -- "$intake_override"; fi
@@ -102,11 +108,9 @@ restore_overrides() {
 }
 cleanup() {
     restore_overrides
-    for audit_mount in "$launch_audit_mount" "$intake_audit_mount"; do
-        if [ -n "$audit_mount" ] && mountpoint -q "$audit_mount"; then
-            umount -- "$audit_mount"
-        fi
-    done
+    if [ -n "$audit_mount" ] && mountpoint -q "$audit_mount"; then
+        umount -- "$audit_mount"
+    fi
     if [ -n "$remote_outbox" ]; then
         for route in launch intake; do
             for name in inplace rename fifo existing symlink; do
@@ -333,7 +337,7 @@ PY
 fi
 
 if [ "$audit_recovery" -eq 1 ]; then
-    exercise_dependency_outage 'StandardError=file:/dev/full' audit_unavailable audit_unavailable
+    exercise_dependency_outage 'InaccessiblePaths=/run/all-os-openedr-launch-records.sock' audit_unavailable audit_unavailable
 fi
 
 if [ "$audit_startup_recovery" -eq 1 ]; then
@@ -343,32 +347,27 @@ if [ "$audit_startup_recovery" -eq 1 ]; then
     fi
     require_idle_brokers
     expect_broker_health ready
-    for route in launch intake; do
-        directory="$work/$route-audit"
-        case "$route" in
-            launch) launch_audit_mount=$directory ;;
-            intake) intake_audit_mount=$directory ;;
-        esac
-        mkdir -- "$directory"
-        mount -t tmpfs -o size=4096,mode=0700,nosuid,nodev,noexec tmpfs "$directory"
-        printf '%3071s\n' '' > "$directory/launches.jsonl"
-        install_broker_override "$route" "StandardError=append:$directory/launches.jsonl"
-    done
+    audit_mount="$work/launch-audit"
+    mkdir -- "$audit_mount"
+    mount -t tmpfs -o size=4096,mode=0750,nosuid,nodev,noexec tmpfs "$audit_mount"
+    override_directory=/run/systemd/system/all-os-openedr-launch-records.service.d
+    audit_override="$override_directory/90-${work##*/}-storage.conf"
+    mkdir -p -- "$override_directory"
+    (set -C; printf '%s\n' '[Service]' "BindPaths=$audit_mount:/var/log/all-os-openedr-containment" > "$audit_override")
     systemctl daemon-reload
     for route in launch intake; do
+        systemctl stop all-os-openedr-launch-records.service
+        printf '%3071s\n' '' > "$audit_mount/launches.jsonl"
         expect_block "$route" audit_unavailable
-        python3 - "$work/$route-audit/launches.jsonl" <<'PY'
+        python3 - "$audit_mount/launches.jsonl" <<'PY'
 import json
 import sys
 from pathlib import Path
 
-data = Path(sys.argv[1]).read_bytes()
-assert len(data) == 4096, len(data)
-admission, separator, partial_creation = data[3072:].partition(b"\n")
-assert separator and json.loads(admission)["openedr_event"] == "executable.launch_requested"
-assert b'"openedr_event":"executable.sandbox_created"' in partial_creation
-assert b"\n" not in partial_creation
-print("Launch admission recorded. The sandbox creation audit record filled the audit filesystem.")
+data = Path(sys.argv[1]).read_bytes()[3072:]
+assert len(data.splitlines()) == 1 and data.endswith(b"\n"), data
+assert json.loads(data)["openedr_event"] == "executable.launch_requested"
+print("Launch admission recorded. The full audit filesystem prevented recording sandbox creation.")
 PY
     done
     runuser -u "$account" -- sha256sum -c - < "$work/protected.sha256"

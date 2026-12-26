@@ -47,6 +47,7 @@ from .executable import MAX_EXECUTABLE_SIZE, POLICY_TARGET, file_version
 from .file_provenance import fd_field, visible_text
 from .ima_policy import select_filesystem
 from .ima_probe import check_ima
+from .launch_records import submit
 from .nested_display import connect_host_display, validate_host_display
 from .node_project import PROJECT_LIMIT, SCRIPT_TYPES, capture_project, read_project
 from .python_module import MODULE_LIMIT, valid_module_name, verify_workspace_module, workspace_module_archive
@@ -1241,7 +1242,7 @@ def matches_document_format(snapshot, name, document_format):
     return "\0" not in content
 
 
-def service(connection, *, intake_only=False):
+def service(connection, *, intake_only=False, audit_sink=None):
     _, uid, _ = PEER.unpack(connection.getsockopt(socket.SOL_SOCKET, socket.SO_PEERCRED, PEER.size))
     event = launch_event()
     event["openedr_requester_uid"] = uid
@@ -1249,14 +1250,14 @@ def service(connection, *, intake_only=False):
 
     def report(record, decision, reason, **details):
         try:
-            emit(record, decision, reason, **details)
+            emit(record, decision, reason, sink=audit_sink, **details)
         except OSError as error:
             raise AuditUnavailable from error
         reply.update(decision=decision, reason=reason)
 
     def block(reason):
         with suppress(OSError):
-            emit(event, "blocked", reason)
+            emit(event, "blocked", reason, sink=audit_sink)
         send_message(connection, {**reply, "decision": "blocked", "reason": reason, "exit_code": LAUNCH_FAILED})
 
     try:
@@ -1273,7 +1274,7 @@ def service(connection, *, intake_only=False):
             block("request_not_authorized")
         else:
             try:
-                write_record({**event, "openedr_event": "executable.broker_audit_probe"})
+                write_record({**event, "openedr_event": "executable.broker_audit_probe"}, sink=audit_sink)
             except OSError:
                 send_message(connection, {"broker": "audit_unavailable", "ima": "unknown"})
             else:
@@ -1462,6 +1463,7 @@ def service(connection, *, intake_only=False):
     graphical_viewer = intake_viewer and "graphical" in requested
     options = SimpleNamespace(
         catalog=catalog, arguments=request.get("arguments", app["arguments"]),
+        audit_sink=audit_sink,
         timeout=app.get("viewer_session_seconds", LAUNCH_TIMEOUT) if graphical_viewer else LAUNCH_TIMEOUT,
         catalog_target=download_app.get("catalog_target"),
         x11=("graphical" in requested and (request.get("x11", False) or app.get("x11", False)
@@ -1480,7 +1482,7 @@ def service(connection, *, intake_only=False):
     try:
         write_record({
             **event, "openedr_event": "executable.launch_requested", "openedr_event_id": uuid.uuid4().hex,
-        })
+        }, sink=audit_sink)
     except OSError:
         block("audit_unavailable")
         return
@@ -1659,7 +1661,7 @@ def service_main(*, intake_only=False):
         with socket.socket(fileno=0) as connection:
             if connection.family != socket.AF_UNIX or connection.type != socket.SOCK_STREAM:
                 return 1
-            service(connection, intake_only=intake_only)
+            service(connection, intake_only=intake_only, audit_sink=submit)
     except OSError:
         return 1
     return 0
