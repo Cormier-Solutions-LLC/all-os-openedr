@@ -1124,6 +1124,17 @@ approval = {
 }
 encoded = base64.urlsafe_b64encode(json.dumps(approval).encode()).decode()
 assert decode_token(f"v1.{encoded}.")[0] == approval
+renewal = {**approval, "action": "renew", "seconds": 120}
+encoded = base64.urlsafe_b64encode(json.dumps(renewal).encode()).decode()
+assert decode_token(f"v1.{encoded}.")[0] == renewal
+for duration in (False, 0, 901):
+    encoded = base64.urlsafe_b64encode(json.dumps({**renewal, "seconds": duration}).encode()).decode()
+    try:
+        decode_token(f"v1.{encoded}.")
+    except ValueError as error:
+        assert str(error) == "invalid_duration"
+    else:
+        raise AssertionError("An invalid renewal duration was accepted")
 stop_approval = {
     **approval, "action": "stop-launch", "launch_id": "e" * 32,
     "boot_id": "a431703b-1fb1-43c3-9344-4cfac8e9ef6c",
@@ -1300,6 +1311,38 @@ rules = isolation_rules(lease, peers, 15_000, False)
 assert "input ip saddr 192.0.2.2 tcp sport 1514 ct state established ct direction reply accept" in rules
 assert "output ip6 daddr 2001:db8::2 tcp dport 2514 ct direction original accept" in rules
 assert "meta nfproto @lease counter drop" in rules
+timed_elements = [{"elem": {"val": family, "expires": 30}} for family in ("ipv4", "ipv6")]
+with (patch("all_os_openedr.response.isolation_table", return_value=(renewal["lease"], timed_elements)) as table,
+      patch("all_os_openedr.response.time.time_ns", return_value=renewal["issued_ms"] * 1_000_000),
+      patch("all_os_openedr.response.consume_approval") as consume,
+      patch("all_os_openedr.response.nft") as firewall,
+      patch("all_os_openedr.response.audit") as receipt):
+    for table_state, request, expected in (
+        ((None, []), renewal, "wrong_active_lease"),
+        (("f" * 32, timed_elements), renewal, "wrong_active_lease"),
+        ((renewal["lease"], []), renewal, "isolation_lease_not_active"),
+        ((renewal["lease"], timed_elements[:1]), renewal, "isolation_lease_not_active"),
+        ((renewal["lease"], timed_elements), {**renewal, "seconds": 30}, "renewal_does_not_extend"),
+    ):
+        table.return_value = table_state
+        try:
+            apply(request, peers)
+        except ValueError as error:
+            assert str(error) == expected
+        else:
+            raise AssertionError("An invalid isolation renewal was accepted")
+    consume.assert_not_called()
+    firewall.assert_not_called()
+    receipt.assert_not_called()
+    table.return_value = (renewal["lease"], timed_elements)
+    apply(renewal, peers)
+    consume.assert_called_once_with(renewal)
+    firewall.assert_called_once_with(
+        "-f", "-", script=("delete element inet all_os_openedr_response lease { ipv4, ipv6 }\n"
+                           "add element inet all_os_openedr_response lease "
+                           "{ ipv4 timeout 120000ms, ipv6 timeout 120000ms }\n"),
+    )
+    assert receipt.call_args_list == [call("authorized", renewal), call("renewed", renewal)]
 other_lease = "d" * 32
 with TemporaryDirectory() as directory, \
      patch("all_os_openedr.response.STATE", Path(directory)), \

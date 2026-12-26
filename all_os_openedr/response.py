@@ -52,7 +52,8 @@ QUARANTINE = ".openedr-quarantine"
 FILE_ACTIONS = ("quarantine", "restore")
 PROCESS_FIELDS = ("pid", "uid", "boot_id", "actor_id", "unit")
 LAUNCH_FIELDS = ("launch_id", "boot_id")
-RESPONSE_ACTIONS = ("isolate", "release", *FILE_ACTIONS, "terminate", "stop-launch")
+TIMED_ACTIONS = ("isolate", "renew")
+RESPONSE_ACTIONS = (*TIMED_ACTIONS, "release", *FILE_ACTIONS, "terminate", "stop-launch")
 RENAME_NOREPLACE = 1
 BOOT_ID = Path("/proc/sys/kernel/random/boot_id")
 CGROUP_ROOT = Path("/sys/fs/cgroup")
@@ -175,7 +176,7 @@ def decode_token(token):
                 "invalid_containment_target")
     seconds = request["seconds"]
     require(type(seconds) is int and
-            (1 <= seconds <= MAX_DURATION if action == "isolate" else seconds == 0),
+            (1 <= seconds <= MAX_DURATION if action in TIMED_ACTIONS else seconds == 0),
             "invalid_duration")
     require(type(request["issued_ms"]) is int, "invalid_issued_time")
     return request, payload, signature
@@ -218,18 +219,29 @@ def nft(*args, script=None):
                           capture_output=True, timeout=5, check=True).stdout
 
 
-def owned_table():
+def isolation_table():
     tables = json.loads(nft("-j", "list", "tables"))["nftables"]
     if not any(item.get("table", {}).get("family") == "inet"
                and item["table"].get("name") == "all_os_openedr_response" for item in tables):
-        return None, False
+        return None, []
     entries = json.loads(nft("-j", "list", "table", *TABLE.split()))["nftables"]
     comment = next((item["table"].get("comment", "") for item in entries if "table" in item), "")
     require(comment.startswith(TABLE_COMMENT) and matches(ENDPOINT, comment[len(TABLE_COMMENT):]),
             "foreign_firewall_table")
     lease_set = next((item["set"] for item in entries if item.get("set", {}).get("name") == "lease"), None)
     require(lease_set is not None, "invalid_isolation_table")
-    return comment[len(TABLE_COMMENT):], bool(lease_set.get("elem"))
+    elements = lease_set.get("elem", [])
+    require(isinstance(elements, list), "invalid_isolation_table")
+    return comment[len(TABLE_COMMENT):], elements
+
+
+def owned_table():
+    lease, elements = isolation_table()
+    return lease, bool(elements)
+
+
+def add_lease_elements(milliseconds):
+    return f"add element {TABLE} lease {{ ipv4 timeout {milliseconds}ms, ipv6 timeout {milliseconds}ms }}"
 
 
 def isolation_rules(lease, peers, milliseconds, replace):
@@ -237,7 +249,7 @@ def isolation_rules(lease, peers, milliseconds, replace):
     lines += [
         f'create table {TABLE} {{ comment "{TABLE_COMMENT}{lease}"; }}',
         f"add set {TABLE} lease {{ typeof meta nfproto; flags timeout; gc-interval 1s; }}",
-        f"add element {TABLE} lease {{ ipv4 timeout {milliseconds}ms, ipv6 timeout {milliseconds}ms }}",
+        add_lease_elements(milliseconds),
         f"add chain {TABLE} input {{ type filter hook input priority 50; policy accept; }}",
         f"add chain {TABLE} output {{ type filter hook output priority 50; policy accept; }}",
         f"add chain {TABLE} forward {{ type filter hook forward priority 50; policy accept; }}",
@@ -336,7 +348,35 @@ def approval_age(request):
     return age_ms
 
 
+def renew_isolation(request):
+    lease, elements = isolation_table()
+    require(lease == request["lease"], "wrong_active_lease")
+    expires = {}
+    for element in elements:
+        data = element.get("elem") if isinstance(element, dict) else None
+        require(isinstance(data, dict) and data.get("val") in ("ipv4", "ipv6")
+                and type(data.get("expires")) is int and data["expires"] > 0
+                and data["val"] not in expires, "isolation_lease_not_active")
+        expires[data["val"]] = data["expires"]
+    require(expires.keys() == {"ipv4", "ipv6"}, "isolation_lease_not_active")
+    duration_ms = request["seconds"] * 1000
+    age_ms = approval_age(request)
+    # nft's JSON expiry is rounded down to whole seconds.
+    require(duration_ms - age_ms > (max(expires.values()) + 1) * 1000, "renewal_does_not_extend")
+    consume_approval(request)
+    audit("authorized", request)
+    elapsed_ms = max(age_ms, time.time_ns() // 1_000_000 - request["issued_ms"])
+    remaining_ms = duration_ms - elapsed_ms
+    require(remaining_ms > 0, "approval_expired")
+    # Recreate both timed elements in one batch without changing any rules.
+    nft("-f", "-", script=f"delete element {TABLE} lease {{ ipv4, ipv6 }}\n"
+                          f"{add_lease_elements(remaining_ms)}\n")
+    audit("renewed", request)
+
+
 def apply(request, peers):
+    if request["action"] == "renew":
+        return renew_isolation(request)
     lease, active = owned_table()
     age_ms = approval_age(request)
     if request["action"] == "release":
