@@ -30,6 +30,10 @@ install -D -m 0644 80-all-os-openedr.preset %{buildroot}%{_presetdir}/80-all-os-
 
 %postun
 %systemd_postun_with_restart all-os-openedr.service
+# Refresh the live manager after the last copy of the unit file is removed.
+if [ "$1" -eq 0 ] && [ -d /run/systemd/system ] && ! /usr/bin/systemd-detect-virt --quiet --chroot; then
+    /usr/bin/systemctl daemon-reload >/dev/null 2>&1 || :
+fi
 
 %files
 %license LICENSE.md NOTICE.md
