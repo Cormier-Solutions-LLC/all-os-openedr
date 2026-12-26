@@ -80,7 +80,7 @@ from all_os_openedr import containment_lookup, sandbox_audit
 from all_os_openedr.sandbox_audit import ActivityBudget, parse_event as parse_sandbox_activity
 from all_os_openedr.removal_guard import changed_since_boot, removal_blockers, workspace_profile_loaded
 from all_os_openedr.samba_policy import account_name, export_directory, render_share, share_name, verify_frozen_share
-from all_os_openedr.nfs_policy import client_network, export_path, render_export
+from all_os_openedr.nfs_policy import activate_freeze, client_network, export_path, render_export
 from all_os_openedr.tcp_observations import TCPTrace
 
 with TemporaryDirectory() as work:
@@ -551,6 +551,36 @@ with TemporaryDirectory() as temporary:
         " 2001:db8::/64(sec=krb5p,rw,sync,root_squash,mountpoint,no_subtree_check)"
     )
     assert render_export(nfs_path, nfs_clients, security="krb5p", freeze_writes=True) == writable.replace(",rw,", ",ro,")
+    table_options = "sync,wdelay,hide,no_subtree_check,mountpoint,sec=krb5p,rw,secure,root_squash,no_all_squash"
+    other_export = "/srv/unrelated 198.51.100.1(sec=sys,rw)"
+    before = "\n".join((f"{nfs_path} 192.0.2.7({table_options})",
+                        f"{nfs_path} 2001:db8::/64({table_options})", other_export))
+    after = before.replace(f"({table_options})", f"({table_options.replace(',rw,', ',ro,')})")
+    fragment = Path("/etc/exports.d/archive.exports")
+    with (patch("all_os_openedr.nfs_policy.os.geteuid", return_value=0),
+          patch("all_os_openedr.nfs_policy.frozen_fragment", return_value=(("192.0.2.7", "2001:db8::/64"), "krb5p")),
+          patch("all_os_openedr.nfs_policy.nfs_command", side_effect=["", before, "", after]) as nfs):
+        assert activate_freeze(nfs_path, fragment) == 2
+        assert nfs.call_args_list[2].args == (
+            "/usr/sbin/exportfs", "-i", "-o", "sec=krb5p,ro,sync,root_squash,mountpoint,no_subtree_check",
+            f"192.0.2.7:{nfs_path}", f"[2001:db8::]/64:{nfs_path}",
+        )
+        nfs.reset_mock(side_effect=True)
+        nfs.side_effect = ["", before + f"\n{nfs_path} 192.0.2.42({table_options})"]
+        try:
+            activate_freeze(nfs_path, fragment)
+        except ValueError:
+            assert nfs.call_count == 2
+        else:
+            raise AssertionError("Activated an NFS freeze with an unlisted live client")
+        nfs.reset_mock(side_effect=True)
+        nfs.side_effect = ["", before.replace("sec=krb5p", "sec=sys")]
+        try:
+            activate_freeze(nfs_path, fragment)
+        except ValueError:
+            assert nfs.call_count == 2
+        else:
+            raise AssertionError("Activated an NFS freeze over a different live security flavor")
     limited = render_export(nfs_path, ["192.0.2.0/28", "192.0.2.5", "2001:db8::/126"], security="krb5p",
                             write_clients=["192.0.2.4/30", "2001:db8::1", "2001:db8::1/128"])
     assert limited.split()[1:] == [
