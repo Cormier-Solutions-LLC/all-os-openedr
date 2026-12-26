@@ -1580,8 +1580,8 @@ write_attempt = parse_sandbox_activity(b"17 302 1067000 257 -2 2\n", "endpoint",
 assert write_attempt["openedr_containment_activity_errno"] == 2
 assert parse_sandbox_activity(b"17 302 1067000 257 -2 4\n", "endpoint", boot, 999) is None
 for probe, operation in (
-    (76, "truncate"), (77, "ftruncate"), (82, "rename"), (87, "unlink"),
-    (263, "unlinkat"), (264, "renameat"), (316, "renameat2"),
+    (76, "truncate"), (77, "ftruncate"), (82, "rename"), (83, "mkdir"), (84, "rmdir"),
+    (87, "unlink"), (258, "mkdirat"), (263, "unlinkat"), (264, "renameat"), (316, "renameat2"),
 ):
     for outcome in (0, -2):
         mutation = parse_sandbox_activity(b"17 302 1068000 %d %d 0\n" % (probe, outcome), "endpoint", boot, 999)
