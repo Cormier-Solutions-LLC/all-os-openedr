@@ -1469,6 +1469,14 @@ The project moves work from Backlog to Open, In Process, Pending Merge, Merged, 
 
 Nightly filenames and tags use `<version>-nightly.<UTC date>.r.<workflow run number>.g<commit>`. The run number orders builds from the same day, including when the commit hashes sort in reverse order. Rerunning the workflow keeps its original date, run number, and tag. Scheduled and manually dispatched nightlies skip building when the same commit already has a published nightly. A failed publication leaves the commit eligible for the next nightly. Publication validates an existing tag against the build commit and verifies the published checksums before leaving the assets in place.
 
+After publication, render the release notes into a checkout of the project's GitHub Wiki with an authenticated GitHub CLI.
+
+```sh
+python3 scripts/render-release-wiki.py RELEASE_TAG /path/to/wiki
+```
+
+Use the same release-specific changes, upgrade steps, and known limitations in the release and the wiki. Include them in the published release notes under the Markdown headings `## Changes`, `## Upgrade`, and `## Known limitations`. Review the versioned page and release index. Update affected wiki how-to and reference pages and add screenshots where useful. Commit and push the wiki changes, then verify the release page and its links. The renderer uses the published release notes and links to the installation guide at the tagged commit. Run it again with the same tag to refresh the existing page. Use `--draft-details FILE` with a separate directory to prepare notes for an older release whose published notes lack those sections. This mode labels the file as a draft and omits the release index.
+
 GitHub's repository Actions policy restricts workflow execution to the maintainer and permits only `push`, `pull_request_target`, `schedule`, and `workflow_dispatch`. Keep that policy active before enabling Actions. Maintainer updates and same-repository maintainer PRs from protected `codex/` or `release/` branches use `cormier-runners`. The PR workflow uses the base branch definition and checks out the exact head SHA after its identity checks pass. Contributors can run `sh scripts/check-preview.sh` in a local Linux environment and submit changes from their own forks. Keep the maintainer-only branch and stable tag rulesets active. Use Codex review on the exact PR revision before merging or publishing a stable release.
 
 For stable publication, open the maintainer release PR against main. Verify the Codex summary reports a completed code review with no unresolved findings on the final PR head. Merge while the PR head and resulting release commit have the same tree. Update the maintainer branch `release/<version>` to that release commit, push the matching `v<version>` tag, and dispatch `Preview CI and release` on that branch with the stable channel.
