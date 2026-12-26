@@ -25,7 +25,7 @@ from .apparmor_policy import (
 )
 from .containment import node_runtime_bindings, perl_runtime_bindings, python_runtime_bindings, runtime_library_bindings
 from .download_intake import file_identity, intake_mount_flags
-from .endpoint_health import broker_health, intake_health
+from .endpoint_health import broker_health, intake_health, workspace_health
 from .executable import read_catalog, unique_fields
 from .ima_policy import BOOT_POLICY, boot_policy_bytes, device_number, select_filesystem
 from .ima_probe import PROBE_DIR, check_native, prepare_probes, verify_probes
@@ -791,6 +791,22 @@ def workspace_apparmor_scope(policy=None):
     return folders, workspace_runtime_grants(downloads)
 
 
+def refresh_workspace_apparmor():
+    if not os.path.lexists(POLICY_PATH):
+        return
+    _, policy = stored_policy()
+    if not active_interpreter_folders(parse_policy(policy)[-1]):
+        return
+    health = workspace_health()
+    if health == "enforcing":
+        return
+    if health not in {"workspace_not_covered", "interpreter_not_covered", "profile_not_enforced"}:
+        raise ValueError(f"Cannot verify the existing interpreter policy ({health})")
+    folders, runtimes = workspace_apparmor_scope(policy)
+    install_workspace_apparmor(folders, include_node="node" in runtimes, include_perl="perl" in runtimes,
+                               preserve_folders=True)
+
+
 def load_workspace_policy(operation, contents):
     subprocess.run([APPARMOR_PARSER, operation, "--skip-cache"], input=contents, check=True, timeout=45)
 
@@ -1131,7 +1147,10 @@ def main():
     )
     workspace_apparmor.add_argument("--include-node", action="store_true", help="also restrict reads by Debian Node.js")
     workspace_apparmor.add_argument("--include-perl", action="store_true", help="also restrict reads by Debian Perl")
-    workspace_apparmor.add_argument("--install", action="store_true", help="install or replace the active workspace policy")
+    apply_profile = workspace_apparmor.add_mutually_exclusive_group()
+    apply_profile.add_argument("--install", action="store_true", help="install or replace the active workspace policy")
+    apply_profile.add_argument("--refresh-on-upgrade", action="store_true",
+                               help="refresh missing protection for enrolled folders during a live package upgrade")
     services = commands.add_parser("user-service-policy", help="Render per-account systemd user service execution policy")
     services.add_argument("user")
     services.add_argument("--allow-executable", action="append", default=[], help="allow an approved root-controlled ELF program")
@@ -1207,6 +1226,9 @@ def main():
                 use_signed_catalog()
                 return 0
             if args.command == "workspace-apparmor-profile":
+                if args.refresh_on_upgrade:
+                    refresh_workspace_apparmor()
+                    return 0
                 folders, runtimes = workspace_apparmor_scope()
                 options = {"include_node": args.include_node or "node" in runtimes,
                            "include_perl": args.include_perl or "perl" in runtimes}

@@ -31,6 +31,11 @@ if [ "$1" = configure ] && [ -d /run/systemd/system ]; then
     fi
     systemctl daemon-reload
     if [ -n "${2:-}" ]; then
+        if [ "${DPKG_ROOT:-/}" = / ] && [ -r /sys/kernel/security/apparmor/profiles ] &&
+            [ -x /usr/sbin/apparmor_parser ]; then
+            /usr/bin/all-os-openedr-enroll-intake workspace-apparmor-profile --refresh-on-upgrade ||
+                printf '%s\n' 'OpenEDR could not refresh enrolled folder protection. Check endpoint health and refresh the workspace AppArmor policy after resolving the reported error.' >&2
+        fi
         deb-systemd-invoke try-restart all-os-openedr-launch-records.service
         deb-systemd-invoke try-restart all-os-openedr.service all-os-openedr-lifecycle.service \
             all-os-openedr-file-provenance.service all-os-openedr-executable.service all-os-openedr-containment-audit.service \
