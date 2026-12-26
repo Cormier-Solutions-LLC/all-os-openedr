@@ -3318,6 +3318,18 @@ with tempfile.TemporaryDirectory() as directory:
             "pending_uids": [1001],
         })
         assert workspace_health() == "enforcing"
+        launch_policy.return_value[-1].update(node_uids=[1001, 1002], perl_uids=[1001])
+        assert workspace_health() == "enforcing"
+        launch_policy.return_value[-1].update(node_uids=[1000], perl_uids=[1000])
+        assert workspace_health() == "interpreter_not_covered"
+        policy.write_text(render_workspace_interpreters(["/home/test/Workspace"], include_node=True) + "\n")
+        assert workspace_health() == "interpreter_not_covered"
+        policy.write_text(render_workspace_interpreters(
+            ["/home/test/Workspace"], include_node=True, include_perl=True
+        ) + "\n")
+        assert workspace_health() == "enforcing"
+        del launch_policy.return_value[-1]["node_uids"]
+        del launch_policy.return_value[-1]["perl_uids"]
         launch_policy.return_value[-1]["workspaces"]["1000"].append("/home/test/Workspace-other")
         assert workspace_health() == "workspace_not_covered"
         policy.write_text(render_workspace_interpreters(
