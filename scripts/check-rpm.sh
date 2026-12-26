@@ -25,7 +25,13 @@ for version in 0.2.0-nightly.20260101.gffffffffffff 0.2.0-nightly.20260101.r.9.g
     sh "$root/packaging/rpm/build.sh" "$version" "$work"
     expected=$(printf '%s' "$version" | sed 's/-/~/')
     if [ -n "$fingerprint" ]; then
-        rpmsign --define "_openpgp_sign gpg" --addsign --key-id "$fingerprint" "$work"/all-os-openedr-"$version".*.rpm
+        if [ -n "$(rpm --eval '%{?rhel}')" ]; then
+            rpmsign --define "__gpg /usr/bin/gpg" --define "_gpg_name $fingerprint" \
+                --addsign "$work"/all-os-openedr-"$version".*.rpm
+        else
+            rpmsign --define "_openpgp_sign gpg" --addsign --key-id "$fingerprint" \
+                "$work"/all-os-openedr-"$version".*.rpm
+        fi
     fi
     if rpm -q all-os-openedr >/dev/null 2>&1; then
         dnf -y "$@" upgrade "$work"/all-os-openedr-"$version".*.rpm
