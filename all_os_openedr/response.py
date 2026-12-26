@@ -402,6 +402,21 @@ def apply(request, peers):
     audit("isolated", request)
 
 
+def apply_local_isolation(request, peers, seconds):
+    require(type(seconds) is int and 1 <= seconds <= MAX_DURATION, "invalid_isolation_duration")
+    previous, active = owned_table()
+    require(not active, "already_isolated")
+    deadline_ns = time.monotonic_ns() + seconds * 1_000_000_000
+    request.update(seconds=seconds, issued_ms=time.time_ns() // 1_000_000)
+    audit("local_authorized", request)
+    remaining_ms = (deadline_ns - time.monotonic_ns()) // 1_000_000
+    require(remaining_ms > 0, "local_isolation_expired")
+    nft("-f", "-", script=isolation_rules(request["lease"], peers, remaining_ms, previous is not None))
+    # Keep the console recovery ID visible even if the final receipt fails.
+    print(request["lease"], flush=True)
+    audit("local_isolated", request)
+
+
 def open_directory(stack, path):
     descriptor = os.open(path, os.O_RDONLY | os.O_DIRECTORY | os.O_NOFOLLOW | os.O_CLOEXEC)
     stack.callback(os.close, descriptor)
@@ -589,7 +604,7 @@ def apply_containment_stop(request, *, allowed=False):
         print(f"stopped {launch_id}")
 
 
-def serve(local_release, local_restore=None, *, expected_lease=None, local_stop=None):
+def serve(local_release, local_restore=None, *, expected_lease=None, local_stop=None, local_isolate=None):
     request = None
     audit_ready = False
     os.umask(0o077)
@@ -601,7 +616,7 @@ def serve(local_release, local_restore=None, *, expected_lease=None, local_stop=
             request = {"action": "local-stop", "launch_id": local_stop}
             apply_containment_stop(request)
             return 0
-        if not local_release and local_restore is None:
+        if not local_release and local_restore is None and local_isolate is None:
             candidate, payload, signature = approval_from_wazuh()
         with (STATE / "lock").open("a") as lock:
             fcntl.flock(lock, fcntl.LOCK_EX)
@@ -615,6 +630,12 @@ def serve(local_release, local_restore=None, *, expected_lease=None, local_stop=
                     request["lease"] = lease
                     nft("delete", "table", *TABLE.split())
                 audit("local_release", request, reason="active_lease_removed" if active else "already_inactive")
+                return 0
+            if local_isolate is not None:
+                request = {"action": "local-isolate", "lease": uuid.uuid4().hex}
+                _, agent, peers, _ = load_config(check_enrollment=False)
+                request["agent"] = agent
+                apply_local_isolation(request, peers, local_isolate)
                 return 0
             endpoint, agent, peers, config = load_config(check_enrollment=local_restore is None)
             if local_restore is not None:
@@ -688,6 +709,8 @@ def main():
     parser = argparse.ArgumentParser(description=__doc__)
     options = parser.add_subparsers(dest="operation", required=True)
     options.add_parser("receive")
+    local_isolate = options.add_parser("local-isolate", help="isolate the endpoint from its root console")
+    local_isolate.add_argument("--seconds", type=int, required=True, help=f"isolation duration from 1 to {MAX_DURATION} seconds")
     local_release = options.add_parser("local-release")
     local_release.add_argument("--lease", help="release only the specified network isolation lease")
     local_restore = options.add_parser("local-restore")
@@ -729,6 +752,10 @@ def main():
         except (KeyError, OSError, ValueError) as error:
             parser.error(f"cannot list containment launches: {error}")
         return 0
+    if parsed.operation == "local-isolate":
+        if not 1 <= parsed.seconds <= MAX_DURATION:
+            parser.error(f"isolation duration must be between 1 and {MAX_DURATION} seconds")
+        return serve(False, local_isolate=parsed.seconds)
     if parsed.operation == "local-release":
         if parsed.lease is not None and not matches(ENDPOINT, parsed.lease):
             parser.error("invalid network isolation lease ID")
