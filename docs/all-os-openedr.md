@@ -459,6 +459,17 @@ The packaged launcher and protected intake brokers share a local audit writer. T
 
 Before upgrading from a package that writes directly to this file, drain active containment sessions and move any custom standalone units that share the file to their own audit destination. The first new record rolls an oversized legacy file into the first backup without truncating it. Archive that backup separately if it must outlive normal retention.
 
+To recover selected records that already rotated, compare the launch ID and the original event IDs with the manager. Use the launch ID and each missing event ID to stage the original JSON lines. Run the command as root and write to a new root-only file.
+
+```sh
+sudo sh -c 'umask 077; set -C; all-os-openedr-containment-evidence "$@" > /root/openedr-case.jsonl' sh \
+  "$launch_id" --replay-jsonl --event-id "$missing_decision_id" --event-id "$missing_activity_id"
+```
+
+Launch decision and creation IDs contain 32 hexadecimal characters. Audit activity IDs contain 64. The command verifies the activity against the launch's host, boot, UID, and kernel Audit session. It writes complete records in the order requested and preserves their bytes, including IDs and timestamps. A missing ID, ambiguous match, or incomplete scan fails without emitting records. If an older oversized segment is outside the bounded scan or the log rotated during the read, inspect the source segments or retry after rotation.
+
+Configure a separate, initially empty Wazuh recovery input. Wait for logcollector to report that it is monitoring the path, then append the staged records. Confirm delivery by event ID and remove the temporary input. [Wazuh rollover recovery procedure](https://github.com/Cormier-Solutions-LLC/all-os-openedr/wiki/Debian-13-and-Wazuh#recover-launch-decisions-after-log-rollover)
+
 A local administrator can inspect one launch while Wazuh or the manager is offline. Use the 32-character launch ID printed by the broker or recorded in `launches.jsonl`.
 
 ```sh

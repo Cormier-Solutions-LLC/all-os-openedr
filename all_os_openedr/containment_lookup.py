@@ -18,6 +18,7 @@ LAUNCH_LOG = Path("/var/log/all-os-openedr-containment/launches.jsonl")
 LIFECYCLE_LOG = Path("/var/log/private/all-os-openedr-lifecycle/events.jsonl")
 LIFECYCLE_LIMIT = 65_536
 LAUNCH_ID = re.compile(r"[0-9a-f]{32}")
+EVENT_ID = re.compile(r"(?:[0-9a-f]{32}|[0-9a-f]{64})")
 CREATE_EVENT, DECISION_EVENT = CONTAINMENT_EVENTS
 SESSION = "openedr_containment_audit_session"
 CORRELATION = ("openedr_host", "openedr_boot_id", "openedr_uid", SESSION)
@@ -31,7 +32,7 @@ def identity(metadata):
     return metadata.st_dev, metadata.st_ino
 
 
-def retained_records(path, matches, limit, *, private=False):
+def retained_records(path, matches, limit, *, private=False, raw=False):
     records, partial = deque(maxlen=limit), False
     flags = os.O_RDONLY | os.O_NOFOLLOW | os.O_CLOEXEC
     with ExitStack() as handles:
@@ -94,7 +95,7 @@ def retained_records(path, matches, limit, *, private=False):
                         partial = True
                         if not private:
                             continue
-                    records.append(event)
+                    records.append((event, line) if raw else event)
         for name in names:
             try:
                 current = identity(os.stat(name, dir_fd=directory, follow_symlinks=False))
@@ -112,9 +113,59 @@ def public_fields(event, fields):
     }
 
 
-def read_launches(launch_id, launch_log):
+def read_launches(launch_id, launch_log, *, raw=False):
     return retained_records(launch_log, lambda event:
-        event.get("openedr_containment_launch_id") == launch_id and event.get("openedr_event") in CONTAINMENT_EVENTS, 3)
+        event.get("openedr_containment_launch_id") == launch_id and event.get("openedr_event") in CONTAINMENT_EVENTS,
+        3, raw=raw)
+
+
+def audit_session(event):
+    host, boot, uid, session = (event.get(key) for key in CORRELATION)
+    if (not isinstance(host, str) or not 0 < len(host) <= 256 or not isinstance(boot, str) or not BOOT_ID.fullmatch(boot)
+            or type(uid) is not int or not 0 < uid < 2**32 - 1 or type(session) is not int or not 0 <= session < 2**32 - 1):
+        return None
+    return host, boot, uid, session
+
+
+def replay_records(launch_id, event_ids, launch_log=LAUNCH_LOG, activity_log=ACTIVITY_LOG):
+    wanted = set(event_ids)
+    if (not 0 < len(event_ids) <= MAX_ACTIVITY + len(CONTAINMENT_EVENTS) or len(event_ids) != len(wanted)
+            or any(not EVENT_ID.fullmatch(event_id) for event_id in event_ids)):
+        raise ValueError("Select distinct 32- or 64-character hexadecimal event IDs within the retention limit")
+
+    launches, partial = read_launches(launch_id, launch_log, raw=True)
+    by_type = {event["openedr_event"]: event for event, _ in launches}
+    if partial:
+        raise ValueError("The retained launch evidence is incomplete. Retry or inspect the source files.")
+    if not launches or len(by_type) != len(launches):
+        raise ValueError("The retained launch is missing or ambiguous")
+
+    candidates = launches
+    activity_ids = {event_id for event_id in wanted if len(event_id) == 64}
+    if activity_ids:
+        session = audit_session(by_type.get(CREATE_EVENT, {}))
+        if session is None or (DECISION_EVENT in by_type and audit_session(by_type[DECISION_EVENT]) != session):
+            raise ValueError("A verified kernel Audit session is required to recover activity")
+        activity, partial = retained_records(activity_log, lambda event:
+            event.get("openedr_event") == "executable.sandbox_activity"
+            and isinstance(event.get("openedr_event_id"), str) and event["openedr_event_id"] in activity_ids
+            and audit_session(event) == session, len(activity_ids), raw=True)
+        if partial:
+            raise ValueError("The retained activity evidence is incomplete. Retry or inspect the source files.")
+        candidates = [*launches, *activity]
+
+    selected = {}
+    for event, line in candidates:
+        event_id = event.get("openedr_event_id")
+        if not isinstance(event_id, str) or event_id not in wanted:
+            continue
+        if event_id in selected:
+            raise ValueError(f"Event ID {event_id} is ambiguous")
+        selected[event_id] = line
+    missing = wanted - selected.keys()
+    if missing:
+        raise ValueError("Selected events were not found for this launch: " + ", ".join(sorted(missing)))
+    return b"".join(selected[event_id] for event_id in event_ids)
 
 
 def lookup(launch_id, launch_log=LAUNCH_LOG, activity_log=ACTIVITY_LOG):
@@ -135,18 +186,15 @@ def launch_activity(launch_id, launches, partial, activity_log):
     if creation is None:
         status = "creation_unavailable" if decision.get("openedr_containment_decision") == "isolated" else "no_sandbox_observed"
         return {**result, "status": status}
-    host, boot, uid, session = (creation.get(key) for key in CORRELATION)
-    if (not isinstance(host, str) or not 0 < len(host) <= 256 or not isinstance(boot, str) or not BOOT_ID.fullmatch(boot)
-            or type(uid) is not int or not 0 < uid < 2**32 - 1 or type(session) is not int or not 0 <= session < 2**32 - 1):
+    session = audit_session(creation)
+    if session is None:
         return {**result, "status": "audit_session_unavailable"}
-    def same_session(event):
-        return all(type(event.get(key)) is type(creation[key]) and event[key] == creation[key] for key in CORRELATION)
 
-    if decision and not same_session(decision):
+    if decision and audit_session(decision) != session:
         return {**result, "status": "ambiguous_launch", "launch": []}
 
     def matches_activity(event):
-        return event.get("openedr_event") == "executable.sandbox_activity" and same_session(event)
+        return event.get("openedr_event") == "executable.sandbox_activity" and audit_session(event) == session
 
     activity, partial_activity = retained_records(activity_log, matches_activity, MAX_ACTIVITY + 2)
     visible = [event for event in activity if event.get("openedr_containment_activity_result") != "limit_reached"]
@@ -252,12 +300,19 @@ def main():
     view = parser.add_mutually_exclusive_group()
     view.add_argument("--processes", action="store_true", help="show the retained process tree for this launch")
     view.add_argument("--timeline", action="store_true", help="show process and audit events in kernel timestamp order")
+    view.add_argument("--replay-jsonl", action="store_true", help="export selected retained records for Wazuh replay")
+    parser.add_argument("--event-id", action="append", default=[], help="missing event ID to export, repeat as needed")
     args = parser.parse_args()
+    if bool(args.event_id) != args.replay_jsonl:
+        parser.error("--replay-jsonl requires one or more --event-id options")
     if not LAUNCH_ID.fullmatch(args.launch_id):
         parser.error("Expected a 32-character lowercase hexadecimal launch ID")
     if os.geteuid() != 0:
         parser.exit(2, "Run the containment evidence lookup as a local administrator.\n")
     try:
+        if args.replay_jsonl:
+            sys.stdout.buffer.write(replay_records(args.launch_id, args.event_id))
+            return 0
         if args.timeline:
             result = lookup_timeline(args.launch_id)
         elif args.processes:
