@@ -8,6 +8,8 @@ from functools import partial
 from pathlib import Path
 
 
+WORKSPACE_POLICY = Path("/etc/apparmor.d/all-os-openedr-workspace")
+APPARMOR_PROFILES = Path("/sys/kernel/security/apparmor/profiles")
 WORKSPACE_STOCK = "all-os-openedr-workspace-stock"
 WORKSPACE_STANDALONE = "all-os-openedr-workspace-standalone"
 WORKSPACE_LAUNCHERS = (
@@ -160,6 +162,18 @@ def parse_workspace_interpreters(profile):
         if folders and profile in (current, prior, legacy):
             return folders, node, perl
     raise ValueError("Existing workspace AppArmor policy differs from the generated policy")
+
+
+def workspace_profile_labels(*, standalone=True):
+    names = (WORKSPACE_STOCK, *(entry[0] for entry in WORKSPACE_LAUNCHERS))
+    if standalone:
+        names += (WORKSPACE_STANDALONE,)
+    return {f"{name} (enforce)" for name in names}
+
+
+def active_workspace_profiles():
+    with APPARMOR_PROFILES.open(encoding="utf-8", errors="surrogateescape") as profiles:
+        return {line.rstrip("\n") for line in profiles if line.startswith("all-os-openedr-workspace-")}
 
 
 def user_manager_profile_name(uid):

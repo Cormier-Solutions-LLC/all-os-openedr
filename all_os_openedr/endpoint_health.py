@@ -16,7 +16,10 @@ from pathlib import Path
 
 from .download_intake import intake_mount_flags
 from .evidence_log import exclusive_log, rotate_evidence
-from .apparmor_policy import trusted_file
+from .apparmor_policy import (
+    WORKSPACE_POLICY, WORKSPACE_STANDALONE, active_workspace_profiles, parse_workspace_interpreters,
+    trusted_file, workspace_profile_labels,
+)
 from .ima_policy import BOOT_POLICY, boot_policy_bytes, select_filesystem
 from .ima_probe import (
     IMA_RESULTS, NATIVE_ALLOWED, NATIVE_DENIED, check_native, native_canaries, observe_native, observe_read,
@@ -169,6 +172,37 @@ def intake_read_health():
     return "intake_read_enforcing"
 
 
+def workspace_health():
+    try:
+        WORKSPACE_POLICY.lstat()
+    except FileNotFoundError:
+        try:
+            return "policy_unverified" if active_workspace_profiles() else "not_configured"
+        except FileNotFoundError:
+            return "not_configured"
+        except OSError:
+            return "profile_unverified"
+    except OSError:
+        return "policy_unverified"
+    try:
+        if WORKSPACE_POLICY.is_symlink():
+            return "policy_unverified"
+        trusted_file(WORKSPACE_POLICY)
+        policy = read_local_file(WORKSPACE_POLICY, MAX_POLICY).decode("utf-8").removesuffix("\n")
+        parse_workspace_interpreters(policy)
+    except (OSError, ValueError):
+        return "policy_unverified"
+    if any(os.path.lexists(WORKSPACE_POLICY.parent / mode / WORKSPACE_POLICY.name)
+           for mode in ("disable", "force-complain")):
+        return "profile_not_enforced"
+    try:
+        active = active_workspace_profiles()
+    except OSError:
+        return "profile_unverified"
+    expected = workspace_profile_labels(standalone=f"profile {WORKSPACE_STANDALONE} " in policy)
+    return "enforcing" if active == expected else "profile_not_enforced"
+
+
 def forwarder_health():
     try:
         owners = {0, pwd.getpwnam("wazuh").pw_uid}
@@ -267,13 +301,15 @@ def sample():
     if ima == "intake_read_required" and intake == "ready":
         ima = intake_read_health()
     native = native_health()
+    workspace = workspace_health()
     forwarder = forwarder_health()
     sensors = sensor_health()
     sensors_ready = all(state in HEALTHY_SENSOR_STATES for state in sensors.values())
     local_ready = (
         broker == "ready" and intake in {"ready", "not_configured"}
         and ima in {"enforcing", "intake_read_enforcing"}
-        and native in {"enforcing", "not_configured"} and sensors_ready
+        and native in {"enforcing", "not_configured"}
+        and workspace in {"enforcing", "not_configured"} and sensors_ready
     )
     ready = local_ready and forwarder == "connected"
     report = {
@@ -289,6 +325,7 @@ def sample():
         "openedr_health_intake": intake,
         "openedr_health_ima": ima,
         "openedr_health_native": native,
+        "openedr_health_workspace": workspace,
         "openedr_health_forwarder": forwarder,
         "openedr_health_sensors": "ready" if sensors_ready else "degraded",
         **{f"openedr_health_sensor_{name}": state for name, state in sensors.items()},

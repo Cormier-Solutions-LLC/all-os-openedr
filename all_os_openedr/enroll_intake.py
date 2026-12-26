@@ -18,7 +18,8 @@ from pathlib import Path
 
 from . import executable_policy
 from .apparmor_policy import (
-    ATD_PROFILE, CRON_PROFILE, WORKSPACE_LAUNCHERS, WORKSPACE_STANDALONE, WORKSPACE_STOCK, render_atd_profile, render_cron_profile,
+    ATD_PROFILE, CRON_PROFILE, WORKSPACE_LAUNCHERS, WORKSPACE_POLICY, WORKSPACE_STANDALONE, active_workspace_profiles,
+    render_atd_profile, render_cron_profile, workspace_profile_labels,
     render_scheduler_dropin, render_scheduler_pam, render_user_manager_dropin, render_user_manager_profile,
     parse_workspace_interpreters, render_workspace_interpreters, trusted_file,
 )
@@ -47,8 +48,6 @@ LAUNCH_GROUP = "openedr-launch"
 NOLOGIN = "/usr/sbin/nologin"
 SOCKETS = ("all-os-openedr-launch.socket", "all-os-openedr-intake.socket")
 SYSTEMCTL = "/usr/bin/systemctl"
-WORKSPACE_POLICY = Path("/etc/apparmor.d/all-os-openedr-workspace")
-APPARMOR_PROFILES = Path("/sys/kernel/security/apparmor/profiles")
 APPARMOR_PARSER = Path("/usr/sbin/apparmor_parser")
 SSHD = Path("/usr/sbin/sshd")
 SSHD_CONFIG = Path("/etc/ssh/sshd_config")
@@ -790,11 +789,6 @@ def workspace_apparmor_folders(policy=None):
     return folders
 
 
-def active_workspace_profiles():
-    with APPARMOR_PROFILES.open(encoding="utf-8", errors="surrogateescape") as profiles:
-        return {line.rstrip("\n") for line in profiles if line.startswith("all-os-openedr-workspace-")}
-
-
 def load_workspace_policy(operation, contents):
     subprocess.run([APPARMOR_PARSER, operation, "--skip-cache"], input=contents, check=True, timeout=45)
 
@@ -820,9 +814,9 @@ def install_workspace_apparmor(folders, *, include_node=False, include_perl=Fals
         include_node |= node
         include_perl |= perl
 
-    existing = {f"{name} (enforce)" for name in (WORKSPACE_STOCK, *(entry[0] for entry in WORKSPACE_LAUNCHERS))}
+    existing = workspace_profile_labels(standalone=False)
     standalone_label = f"{WORKSPACE_STANDALONE} (enforce)"
-    enforcing = existing | {standalone_label}
+    enforcing = workspace_profile_labels()
     active = active_workspace_profiles()
     expected_previous = enforcing if previous and f"profile {WORKSPACE_STANDALONE} ".encode() in previous else existing
     if active and (previous is None or active != expected_previous):
