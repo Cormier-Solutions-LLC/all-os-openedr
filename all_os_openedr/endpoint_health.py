@@ -174,14 +174,28 @@ def intake_read_health():
 
 def workspace_health():
     try:
+        _, _, _, _, downloads = read_policy()
+    except (OSError, ValueError, RuntimeError):
+        return "policy_unverified"
+    pending = set(downloads.get("pending_uids", ()))
+    enrolled_paths = {
+        Path(folder)
+        for uid, folders in downloads.get("workspaces", {}).items()
+        if int(uid) not in pending
+        for folder in folders
+    }
+
+    try:
         WORKSPACE_POLICY.lstat()
     except FileNotFoundError:
         try:
-            return "policy_unverified" if active_workspace_profiles() else "not_configured"
+            if active_workspace_profiles():
+                return "policy_unverified"
         except FileNotFoundError:
-            return "not_configured"
+            pass
         except OSError:
             return "profile_unverified"
+        return "workspace_not_covered" if enrolled_paths else "not_configured"
     except OSError:
         return "policy_unverified"
     try:
@@ -190,7 +204,6 @@ def workspace_health():
         trusted_file(WORKSPACE_POLICY)
         policy = read_local_file(WORKSPACE_POLICY, MAX_POLICY).decode("utf-8").removesuffix("\n")
         protected, _, _ = parse_workspace_interpreters(policy)
-        _, _, _, _, downloads = read_policy()
     except (OSError, ValueError, RuntimeError):
         return "policy_unverified"
     if any(os.path.lexists(WORKSPACE_POLICY.parent / mode / WORKSPACE_POLICY.name)
@@ -204,14 +217,9 @@ def workspace_health():
     if active != expected:
         return "profile_not_enforced"
     protected_paths = {Path(folder) for folder in protected}
-    pending = set(downloads.get("pending_uids", ()))
-    for uid, folders in downloads.get("workspaces", {}).items():
-        if int(uid) in pending:
-            continue
-        for folder in folders:
-            path = Path(folder)
-            if path not in protected_paths and protected_paths.isdisjoint(path.parents):
-                return "workspace_not_covered"
+    for path in enrolled_paths:
+        if path not in protected_paths and protected_paths.isdisjoint(path.parents):
+            return "workspace_not_covered"
     return "enforcing"
 
 

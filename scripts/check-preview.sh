@@ -3339,6 +3339,14 @@ with tempfile.TemporaryDirectory() as directory:
         assert workspace_health() == "policy_unverified"
         policy.unlink()
         assert workspace_health() == "policy_unverified"
+        profiles.return_value = set()
+        assert workspace_health() == "workspace_not_covered"
+        profiles.side_effect = FileNotFoundError()
+        assert workspace_health() == "workspace_not_covered"
+        del launch_policy.return_value[-1]["workspaces"]["1000"]
+        assert workspace_health() == "not_configured"
+        launch_policy.side_effect = ValueError("Invalid launch policy")
+        assert workspace_health() == "policy_unverified"
 with patch("all_os_openedr.endpoint_health.broker_health", return_value=("ready", "enforcing")), \
         patch("all_os_openedr.endpoint_health.intake_broker_health", return_value="not_configured"), \
         patch("all_os_openedr.endpoint_health.native_health", return_value="not_configured"), \
