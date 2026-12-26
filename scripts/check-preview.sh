@@ -448,6 +448,27 @@ with TemporaryDirectory() as temporary:
         "192.0.2.7", "198.51.100.0/25", "2001:db8::7",
     )).splitlines()
     assert frozen == ["    write list =" if line == "    write list = @archive-writers" else line for line in clients]
+    with (patch("all_os_openedr.samba_policy.pwd.getpwnam",
+                return_value=SimpleNamespace(pw_uid=1008, pw_gid=1007)),
+          patch("all_os_openedr.samba_policy.os.getgrouplist", return_value=[1007, 1002]) as groups):
+        selected = render_share("archive", export, readers, writers, ("blocked",),
+                                allowed_writers=("approved", "approved")).splitlines()
+        assert "    write list = approved" in selected and "    invalid users = blocked" in selected
+        assert "    valid users = @archive-readers @archive-writers" in selected
+        groups.assert_called_once_with("approved", 1007)
+        groups.return_value = [1007, 1001]
+        try:
+            render_share("archive", export, readers, writers, allowed_writers=("reader",))
+        except ValueError:
+            pass
+        else:
+            raise AssertionError("Allowed write access for an account outside the writer group")
+    try:
+        render_share("archive", export, readers, writers, allowed_writers=("approved",), freeze_writes=True)
+    except ValueError:
+        pass
+    else:
+        raise AssertionError("Accepted writer exceptions during a write freeze")
     for value in ("ALL", "workstation", "192.0.2.7/24", "192.0.2.7,ALL", "fe80::1%eth0", "2001:db8::/64",
                   "192.0.2.7\n[global]"):
         try:

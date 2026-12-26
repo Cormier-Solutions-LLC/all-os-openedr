@@ -2,6 +2,8 @@
 
 import argparse
 import grp
+import os
+import pwd
 from ipaddress import ip_network
 import re
 from pathlib import Path
@@ -60,9 +62,26 @@ def client_rule(value):
     return f"{network.network_address}/{network.netmask}"
 
 
-def render_share(name, path, readers, writers, denied_users=(), *, allowed_clients=(), freeze_writes=False):
+def selected_writers(names, group):
+    users = tuple(dict.fromkeys(account_name(name) for name in names))
+    for name in users:
+        try:
+            account = pwd.getpwnam(name)
+        except KeyError as error:
+            raise ValueError(f"Writer account does not exist: {name}") from error
+        if account.pw_uid == 0 or group.gr_gid not in os.getgrouplist(name, account.pw_gid):
+            raise ValueError(f"Writer {name} must be a non-root member of {group.gr_name}")
+    return users
+
+
+def render_share(name, path, readers, writers, denied_users=(), *, allowed_clients=(), allowed_writers=(), freeze_writes=False):
     if readers.gr_gid == writers.gr_gid:
         raise ValueError("Configure distinct reader and writer groups")
+    if freeze_writes and allowed_writers:
+        raise ValueError("A write freeze cannot include allowed writers")
+    writer_list = ()
+    if not freeze_writes:
+        writer_list = selected_writers(allowed_writers, writers) if allowed_writers else (f"@{writers.gr_name}",)
     settings = [
         f"[{name}]",
         f"    path = {path}",
@@ -76,7 +95,7 @@ def render_share(name, path, readers, writers, denied_users=(), *, allowed_clien
     if clients:
         settings.extend((f"    hosts allow = {' '.join(clients)}", "    hosts deny = ALL"))
     settings.extend((
-        "    write list =" if freeze_writes else f"    write list = @{writers.gr_name}",
+        "    write list =" + (" " + " ".join(writer_list) if writer_list else ""),
         "    admin users =",
         "    force user =",
         "    force group =",
@@ -103,12 +122,16 @@ def main():
                         help="deny a local account on this share, including members of the writer group")
     parser.add_argument("--allow-client", action="append", default=[], metavar="IP_OR_CIDR",
                         help="permit this source address or IPv4 network to access the share")
-    parser.add_argument("--freeze-writes", action="store_true",
-                        help="make this share read-only for both authorized groups")
+    writer_mode = parser.add_mutually_exclusive_group()
+    writer_mode.add_argument("--allow-writer", action="append", default=[], type=account_name,
+                             help="allow this local writer-group member to write; other members keep read access")
+    writer_mode.add_argument("--freeze-writes", action="store_true",
+                             help="make this share read-only for both authorized groups")
     options = parser.parse_args()
     try:
         print(render_share(options.share, options.directory, options.readers_group, options.writers_group,
-                           options.deny_user, allowed_clients=options.allow_client, freeze_writes=options.freeze_writes))
+                           options.deny_user, allowed_clients=options.allow_client, allowed_writers=options.allow_writer,
+                           freeze_writes=options.freeze_writes))
     except ValueError as error:
         parser.error(str(error))
     return 0
