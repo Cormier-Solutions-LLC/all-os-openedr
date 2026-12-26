@@ -23,7 +23,10 @@ from pathlib import Path, PurePosixPath
 
 from .apparmor_policy import trusted_file
 from .containment_control import OperatorStopped, stop_control
-from .executable import SIGNED_CATALOG, file_version, inspect_descriptor, read_catalog, shared_catalog_target
+from .executable import (
+    SIGNED_CATALOG, SIGNED_CATALOG_EXPECTED, file_version, inspect_descriptor, read_catalog,
+    read_catalog_payload, shared_catalog_target,
+)
 from .file_provenance import visible_text
 from .ima_policy import IMA_ATTRIBUTE, IMA_SHA256_PREFIX, select_filesystem
 from .nested_display import connect_display, connect_x11
@@ -605,12 +608,17 @@ def emit(event, decision, reason, *, sink=None, **details):
 def read_launch_catalog(path, *, target=None, standalone=False):
     try:
         catalog = Path(path)
-        if target is None and not (standalone and catalog == SIGNED_CATALOG):
+        if target is None and catalog != SIGNED_CATALOG:
             catalog = catalog.resolve(strict=True)
-        if standalone and catalog == SIGNED_CATALOG:
+        shared = catalog == SIGNED_CATALOG
+        if shared and target is None:
             target = shared_catalog_target()
         trusted_file(catalog)
-        return read_catalog(catalog, target=target, allow_unscoped_policy=not standalone)
+        digest, verdicts = read_catalog(catalog, target=target, allow_unscoped_policy=not (standalone or shared))
+        if digest is not None and shared and target is not None:
+            if read_catalog_payload(SIGNED_CATALOG_EXPECTED) != (digest + "\n").encode("ascii"):
+                return None, {}
+        return digest, verdicts
     except (OSError, RuntimeError, ValueError):
         return None, {}
 

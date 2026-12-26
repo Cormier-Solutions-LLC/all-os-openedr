@@ -17,7 +17,8 @@ from pathlib import Path
 
 from .apparmor_policy import trusted_file
 from .executable import (
-    MAX_CATALOG_SIZE, POLICY_TARGET, SIGNED_CATALOG, SIGNED_CATALOG_ENROLLMENT, SIGNED_CATALOG_TARGET,
+    MAX_CATALOG_SIZE, POLICY_TARGET, SIGNED_CATALOG, SIGNED_CATALOG_ENROLLMENT, SIGNED_CATALOG_EXPECTED,
+    SIGNED_CATALOG_TARGET,
     file_version, parse_catalog, read_catalog_payload, read_catalog_record, read_catalog_target, unique_fields,
 )
 from .ima_policy import approval_scope, revoke_denied_approvals
@@ -131,6 +132,11 @@ def publish_sensor_target(target):
     if check_sensor_target(target) is None:
         update_catalog((target + "\n").encode("ascii"), destination=SIGNED_CATALOG_TARGET)
         sync_directory(SIGNED_CATALOG_TARGET.parent)
+
+
+def publish_expected_catalog(digest):
+    update_catalog((digest + "\n").encode("ascii"), destination=SIGNED_CATALOG_EXPECTED)
+    sync_directory(SIGNED_CATALOG_EXPECTED.parent)
 
 
 def policy_event(result, target=None, catalog=None, digest=None, reason=None, *, ima_revoked=None):
@@ -251,6 +257,8 @@ def apply(payload_path, signature_path, log):
     except Rejected as error:
         emit(policy_event("rejected", target, verified, digest, str(error)), log)
         return 1
+    # Stop accepting the old catalog before saving the new checkpoint or changing kernel approvals.
+    publish_expected_catalog(digest)
     update_catalog(payload, destination=CHECKPOINT)
     sync_directory(CHECKPOINT.parent)
     return activate_catalog(payload, target, catalog, digest, log, ima_scope=ima_scope)
@@ -265,7 +273,9 @@ def recover(log):
     if active.get("revision", 0) > catalog["revision"]:
         raise Rejected("checkpoint_older_than_active")
     check_sensor_target(target)
-    return activate_catalog(payload, target, catalog, hashlib.sha256(payload).hexdigest(), log,
+    digest = hashlib.sha256(payload).hexdigest()
+    publish_expected_catalog(digest)
+    return activate_catalog(payload, target, catalog, digest, log,
                             reason="recovered_from_checkpoint", ima_scope=ima_scope)
 
 
@@ -278,7 +288,7 @@ def main():
     commands.add_parser("recover", help="Restore the latest verified local checkpoint")
     status = commands.add_parser("status", help="Report the active catalog revision and digest")
     status.add_argument("--record", action="store_true", help="Write the current state to the audit log")
-    commands.add_parser("prepare-sensor", help="Restore the public target for an already applied signed revision")
+    commands.add_parser("prepare-sensor", help="Initialize public signed policy metadata for an enrolled endpoint")
     args = parser.parse_args()
     if os.geteuid() != 0:
         parser.error("Executable policy administration requires root")
@@ -288,12 +298,20 @@ def main():
         if args.action in ("apply", "recover"):
             with open_log() as log, catalog_lock():
                 return apply(args.catalog, args.signature, log) if args.action == "apply" else recover(log)
+        if args.action == "prepare-sensor":
+            with catalog_lock():
+                target = local_target()
+                digest, catalog = current_catalog(target)
+                if catalog.get("schema") == 2:
+                    publish_sensor_target(target)
+                    try:
+                        SIGNED_CATALOG_EXPECTED.lstat()
+                    except FileNotFoundError:
+                        payload, _ = read_checkpoint(target)
+                        publish_expected_catalog(digest if payload is None else hashlib.sha256(payload).hexdigest())
+            return 0
         target = local_target()
         digest, catalog = current_catalog(target)
-        if args.action == "prepare-sensor":
-            if catalog.get("schema") == 2:
-                publish_sensor_target(target)
-            return 0
         event = policy_event("current", target, catalog, digest)
         if args.record:
             with open_log() as log:
