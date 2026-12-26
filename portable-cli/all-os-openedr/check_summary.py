@@ -1,4 +1,5 @@
 """Offline contract for the manager and installed CLI. No cluster or credentials required."""
+from datetime import datetime, timedelta, timezone
 import json
 from pathlib import Path
 import sys
@@ -7,7 +8,8 @@ sys.path.insert(0, str(Path(__file__).resolve().parents[2]))
 from all_os_openedr.manager import Index, SUMMARY_ROUTE
 
 rows = [json.loads(line) for line in Path(__file__).with_name("events.jsonl").read_text().splitlines() if line]
-health = dict(rows[0], openedr_event="endpoint.protection_health", openedr_observed_at="2026-10-05T12:00:00Z",
+stale_at = (datetime.now(timezone.utc) - timedelta(hours=1)).isoformat()
+health = dict(rows[0], openedr_event="endpoint.protection_health", openedr_observed_at=stale_at,
               openedr_health_status="degraded", openedr_health_local="ready", openedr_health_sensors="ready",
               openedr_health_forwarder="state_stale", openedr_health_ima="enforcing", openedr_host="fixture-private")
 
@@ -19,12 +21,20 @@ def fixture():
         filters = query["query"]["bool"]["filter"]
         assert filters[:2] == [{"term": {"agent.id": "007"}}, {"term": {"data.openedr_source": "all-os-openedr"}}]
         assert "data.openedr_host" not in query["_source"] and "*" not in query["_source"]
-        if len(filters) == 3:
-            assert filters[-1] == {"term": {"data.openedr_event": "endpoint.protection_health"}}
+        if len(filters) == 4:
+            assert filters[2] == {"term": {"data.openedr_event": "endpoint.protection_health"}}
             assert query["size"] == 1
-            records = index.health
+            assert query["sort"] == [
+                {"data.openedr_observed_at": {"order": "desc", "unmapped_type": "date"}},
+                {"timestamp": {"order": "desc", "unmapped_type": "date"}},
+            ]
+            latest = datetime.fromisoformat(filters[3]["range"]["data.openedr_observed_at"]["lte"])
+            eligible = [(datetime.fromisoformat(item["openedr_observed_at"]), item) for item in index.health]
+            records = [item for stamp, item in sorted(eligible, key=lambda pair: pair[0], reverse=True)
+                       if stamp <= latest][:query["size"]]
         else:
             assert len(filters) == 2
+            assert query["sort"] == [{"timestamp": {"order": "desc", "unmapped_type": "date"}}]
             records = index.rows[:query["size"]]
         return [{"agent": {"id": index.agent}, "data": item} for item in records]
 
@@ -42,10 +52,20 @@ if __name__ == "__main__":
     index = fixture()
     report = index.agent_summary("007", 100)
     assert report["agentHealth"] == "degraded" and report["forwarder"] == "state_stale"
+    assert report["healthFreshness"] == "stale" and report["reportedAt"] == stale_at
     assert report["gaps"] == report["duplicates"] == report["observations"] == 1
     assert report["telemetry"] == "incomplete" and "fixture-private" not in json.dumps(report)
     index.health = [dict(health, openedr_health_ima="fixture-private")]
     assert index.agent_summary("007", 1)["integrityPolicy"] == "unknown"
+    now = datetime.now(timezone.utc)
+    current = dict(health, openedr_observed_at=now.isoformat(), openedr_health_local="degraded")
+    future = dict(health, openedr_observed_at=(now + timedelta(hours=1)).isoformat())
+    index.health = [health, future, current]
+    report = index.agent_summary("007", 1)
+    assert report["healthFreshness"] == "fresh" and report["reportedAt"] == current["openedr_observed_at"]
+    assert report["localProtection"] == "degraded"
+    index.health = [future]
+    assert index.agent_summary("007", 1)["healthFreshness"] == "unknown"
     index.health = []
     assert index.agent_summary("007", 1)["reportedAt"] is None
     index.agent = "008"

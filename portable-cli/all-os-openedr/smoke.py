@@ -96,9 +96,17 @@ with ThreadingHTTPServer(("127.0.0.1", 0), Manager) as server:
             index.rows = index.health = []
             empty = call("status", origin, "007")
             assert empty["agentVersion"] == empty["enrollment"] == empty["agentHealth"] == empty["telemetry"] == "unknown"
+            assert empty["healthFreshness"] == "unknown"
             index.rows = rows
             index.agent = "008"
             call("status", origin, "007", code=5)
+            def old_summary(*args):
+                return {key: value for key, value in empty.items() if key != "healthFreshness"}
+
+            index.agent_summary = old_summary
+            assert call("status", origin, "007") == empty
+            index.agent_summary = lambda *args: dict(empty, healthFreshness="fresh")
+            call("status", origin, "007", code=3)
             index.agent_summary = lambda *args: dict(empty, agentHealth="fixture-private")
             call("status", origin, "007", code=3)
         os.environ["OPENEDR_MANAGER_TOKEN"] = "fixture-expired-manager-token-123456"
