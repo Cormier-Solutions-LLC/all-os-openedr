@@ -3197,11 +3197,27 @@ with tempfile.TemporaryDirectory() as directory:
     policy = Path(directory) / "all-os-openedr-workspace"
     root = "all_os_openedr.endpoint_health"
     with (patch(f"{root}.WORKSPACE_POLICY", policy), patch(f"{root}.trusted_file"),
-          patch(f"{root}.active_workspace_profiles", return_value=set()) as profiles):
+          patch(f"{root}.active_workspace_profiles", return_value=set()) as profiles,
+          patch(f"{root}.read_policy", return_value=(None, None, None, {}, {})) as launch_policy):
         assert workspace_health() == "not_configured"
         policy.write_text(render_workspace_interpreters(["/home/test/Workspace"]) + "\n")
         assert workspace_health() == "profile_not_enforced"
         profiles.return_value = workspace_profile_labels()
+        assert workspace_health() == "enforcing"
+        launch_policy.return_value[-1].update({
+            "folders": {"1000": ["/home/test/Downloads"]},
+            "workspaces": {
+                "1000": ["/home/test/Workspace/nested"],
+                "1001": ["/home/pending/Workspace"],
+            },
+            "pending_uids": [1001],
+        })
+        assert workspace_health() == "enforcing"
+        launch_policy.return_value[-1]["workspaces"]["1000"].append("/home/test/Workspace-other")
+        assert workspace_health() == "workspace_not_covered"
+        policy.write_text(render_workspace_interpreters(
+            ["/home/test/Workspace", "/home/test/Workspace-other", "/home/test/Retired"]
+        ) + "\n")
         assert workspace_health() == "enforcing"
         profiles.return_value = {label.replace("(enforce)", "(complain)") for label in profiles.return_value}
         assert workspace_health() == "profile_not_enforced"
@@ -3243,9 +3259,9 @@ with patch("all_os_openedr.endpoint_health.broker_health", return_value=("ready"
     assert missing_sensor["openedr_health_sensor_tcp"] == "not_installed"
     with (patch("all_os_openedr.endpoint_health.sensor_health", return_value={"tcp": "active"}),
           patch("all_os_openedr.endpoint_health.forwarder_health", return_value="disconnected"),
-          patch("all_os_openedr.endpoint_health.workspace_health", return_value="profile_not_enforced")):
+          patch("all_os_openedr.endpoint_health.workspace_health", return_value="workspace_not_covered")):
         workspace_failure = sample()
-    assert workspace_failure["openedr_health_workspace"] == "profile_not_enforced"
+    assert workspace_failure["openedr_health_workspace"] == "workspace_not_covered"
     assert workspace_failure["openedr_health_local"] == "degraded"
 with patch("all_os_openedr.endpoint_health.broker_health", return_value=("ready", "enforcing")), \
         patch("all_os_openedr.endpoint_health.intake_broker_health", side_effect=("broker_unavailable", "ready")), \

@@ -439,6 +439,8 @@ def parse_policy(value):
         folders.setdefault(account, []).extend(paths)
     if folders:
         download_app["folders"] = folders
+    if workspaces:
+        download_app["workspaces"] = workspaces
     projects = value.get("download_node_project_folders", {})
     if not isinstance(projects, dict) or len(projects) > 256:
         raise ValueError("Invalid Node.js project folder mapping")

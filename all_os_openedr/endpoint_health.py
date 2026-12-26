@@ -189,8 +189,9 @@ def workspace_health():
             return "policy_unverified"
         trusted_file(WORKSPACE_POLICY)
         policy = read_local_file(WORKSPACE_POLICY, MAX_POLICY).decode("utf-8").removesuffix("\n")
-        parse_workspace_interpreters(policy)
-    except (OSError, ValueError):
+        protected, _, _ = parse_workspace_interpreters(policy)
+        _, _, _, _, downloads = read_policy()
+    except (OSError, ValueError, RuntimeError):
         return "policy_unverified"
     if any(os.path.lexists(WORKSPACE_POLICY.parent / mode / WORKSPACE_POLICY.name)
            for mode in ("disable", "force-complain")):
@@ -200,7 +201,18 @@ def workspace_health():
     except OSError:
         return "profile_unverified"
     expected = workspace_profile_labels(standalone=f"profile {WORKSPACE_STANDALONE} " in policy)
-    return "enforcing" if active == expected else "profile_not_enforced"
+    if active != expected:
+        return "profile_not_enforced"
+    protected_paths = {Path(folder) for folder in protected}
+    pending = set(downloads.get("pending_uids", ()))
+    for uid, folders in downloads.get("workspaces", {}).items():
+        if int(uid) in pending:
+            continue
+        for folder in folders:
+            path = Path(folder)
+            if path not in protected_paths and protected_paths.isdisjoint(path.parents):
+                return "workspace_not_covered"
+    return "enforcing"
 
 
 def forwarder_health():

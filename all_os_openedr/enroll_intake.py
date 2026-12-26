@@ -762,7 +762,7 @@ def workspace_apparmor_folders(policy=None):
     if policy is None:
         _, policy = stored_policy()
     _, volume, _, _, downloads = parse_policy(policy)
-    workspaces = policy.get("download_workspace_folders", {})
+    workspaces = downloads.get("workspaces", {})
     if not workspaces or set(map(int, workspaces)) & set(downloads.get("pending_uids", ())):
         raise ValueError("Activate a managed workspace before rendering the stock interpreter policy")
     uids = sorted(map(int, downloads["intakes"]))
