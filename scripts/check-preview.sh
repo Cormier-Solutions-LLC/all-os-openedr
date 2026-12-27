@@ -4515,6 +4515,8 @@ cmp packaging/debian/all-os-openedr-file-provenance.service \
 cmp packaging/debian/all-os-openedr-executable.service \
     "$work/package/usr/lib/systemd/system/all-os-openedr-executable.service"
 test -x "$work/package/usr/bin/all-os-openedr-audit-rules"
+test -x "$work/package/usr/bin/all-os-openedr-systemd-config-diff"
+python3 scripts/test-systemd-config-diff.py "$work/package/usr/lib/all-os-openedr/all_os_openedr/systemd_config_diff.py"
 test -x "$work/package/usr/bin/all-os-openedr-ima"
 test -x "$work/package/usr/bin/all-os-openedr-launch"
 test -x "$work/package/usr/bin/all-os-openedr-run"
