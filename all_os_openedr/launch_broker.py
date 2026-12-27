@@ -38,7 +38,7 @@ from .console_terminal import (
 from .containment import (
     AuditUnavailable, EXPORT_NAME, IMMUTABLE_SEALS, LAUNCH_FAILED, MEMFD_NOEXEC, PYTHON_EXECUTABLE, emit, launch,
     LaunchAuthorizationRejected, launch_download, launch_event,
-    read_launch_catalog, sandbox, valid_runtime_libraries, write_record,
+    read_launch_catalog, sandbox, script_runtime, valid_runtime_libraries, write_record,
     RUBY_CONSOLE_SOURCE,
 )
 from .download_intake import (
@@ -960,9 +960,8 @@ def run_shell_selection(path, identity, arguments, *, operand_option=None):
         return LAUNCH_FAILED
     if operand_option is None and route == ORDINARY_BASH_OPERAND:
         operand_option = "--bash-operand"
-    if operand_option in ("--node-operand", "--ruby-operand") and route == ORDINARY_BASH_OPERAND:
-        runtime = operand_option.split("-")[2]
-        result = run_workspace_project(path, identity, arguments, runtime=runtime)
+    if operand_option == "--node-operand" and route == ORDINARY_BASH_OPERAND:
+        result = run_node_project(path, identity, arguments)
         if result is not None:
             return result
     options = ["--interactive", "--split-output", TERMINAL_DOWNLOAD_ROUTES[route], f"--terminal-selection={identity}",
@@ -974,8 +973,8 @@ def run_shell_selection(path, identity, arguments, *, operand_option=None):
     return client_main(options)
 
 
-def run_workspace_project(path, identity, arguments, *, runtime, digest_only=False):
-    project_format = PROJECT_FORMATS[runtime]
+def run_node_project(path, identity, arguments, *, digest_only=False):
+    project_format = PROJECT_FORMATS["node"]
     try:
         root = Path.cwd()
         selected = Path(path).resolve(strict=True)
@@ -984,7 +983,7 @@ def run_workspace_project(path, identity, arguments, *, runtime, digest_only=Fal
         downloads = read_policy()[-1]
         uid = os.getuid()
         if (uid not in downloads["uids"] or uid in downloads.get("pending_uids", ())
-                or str(root) not in downloads.get(f"{runtime}_projects", {}).get(str(uid), ())):
+                or str(root) not in downloads.get("node_projects", {}).get(str(uid), ())):
             return None
         entry = selected.relative_to(root).as_posix()
         directory = os.open(".", os.O_PATH | os.O_DIRECTORY | os.O_CLOEXEC)
@@ -995,17 +994,16 @@ def run_workspace_project(path, identity, arguments, *, runtime, digest_only=Fal
                 except FileNotFoundError:
                     return None
             with ExitStack() as sources:
-                archive, members = capture_project(root, directory, entry, identity, sources, runtime=runtime)
+                archive, members = capture_project(root, directory, entry, identity, sources)
                 if digest_only:
                     print(hashlib.sha256(archive).hexdigest())
                     return 0
-                return run_interpreter_source(entry, arguments, module_archive=archive,
-                                              node_mode="project" if runtime == "node" else None,
-                                              ruby=runtime == "ruby", project=(identity, directory, members))
+                return run_interpreter_source(entry, arguments, module_archive=archive, node_mode="project",
+                                              project=(identity, directory, members))
         finally:
             os.close(directory)
     except (OSError, ValueError, RuntimeError) as error:
-        print(f"{project_format.label} project launch refused: {error}", file=sys.stderr)
+        print(f"Node.js project launch refused: {error}", file=sys.stderr)
         return LAUNCH_FAILED
 
 
@@ -1063,8 +1061,7 @@ def run_interpreter_source(command, arguments, *, stdin_operand=None, console=Fa
     elif shell is not None:
         request["shell_command"] = shell
     elif project is not None:
-        runtime = "ruby" if ruby else "node"
-        request.update({f"{runtime}_project": True, "terminal_selection": project[0]})
+        request.update(node_project=True, terminal_selection=project[0])
     elif perl_mode is not None or ruby:
         runtime = "ruby" if ruby else "perl"
         if stdin_operand is None:
@@ -1241,6 +1238,37 @@ def open_account_download(path, *, route=None, identity=None):
                 or file_identity(before) != file_identity(os.fstat(stream.fileno()))):
             raise ValueError("The selected file or folder changed before launch")
         yield directory, stream, file_identity(before)
+
+
+def capture_ruby_selection(path, directory, stream, identity, sources, *, direct):
+    if path.suffix not in PROJECT_FORMATS["ruby"].scripts:
+        return None
+    if direct and script_runtime(stream) != ("ruby", ()):
+        return None
+    root = Path(os.readlink(f"/proc/self/fd/{directory}"))
+    downloads = read_policy()[-1]
+    uid = os.getuid()
+    if (uid not in downloads["uids"] or uid in downloads.get("pending_uids", ())
+            or str(root) not in downloads.get("ruby_projects", {}).get(str(uid), ())):
+        return None
+    entry = path.relative_to(root).as_posix()
+    return capture_project(root, directory, entry, identity, sources, runtime="ruby")
+
+
+def ruby_project_digest(path):
+    path = Path(path).absolute()
+    try:
+        with ExitStack() as sources:
+            directory, stream, identity = sources.enter_context(open_account_download(str(path)))
+            project = capture_ruby_selection(path, directory, stream, identity, sources, direct=False)
+            if project is not None:
+                print(hashlib.sha256(project[0]).hexdigest())
+                return 0
+    except (OSError, ValueError, RuntimeError) as error:
+        print(f"Ruby project selection refused: {error}", file=sys.stderr)
+        return LAUNCH_FAILED
+    print("Select a Ruby entry in an enrolled project workspace", file=sys.stderr)
+    return LAUNCH_FAILED
 
 
 def ordinary_selection_chunks(directory, fd, folder, uid, identity, kind, path):
@@ -1424,8 +1452,10 @@ def service(connection, *, intake_only=False, audit_sink=None):
                  and all(request[field] is True for field in ("download", "interactive", console_field))
                  and valid_dimensions(request["rows"], request["columns"]))
     elif project_runtime is not None:
-        required = ("download", "interactive", "split_output", f"{project_runtime}_project")
-        valid = (not intake_only and request.keys() <= {*required, "arguments", "terminal_selection"}
+        required = ("download", "interactive", f"{project_runtime}_project")
+        if project_runtime == "node":
+            required += ("split_output",)
+        valid = (not intake_only and request.keys() <= {*required, "arguments", "terminal_selection", "split_output"}
                  and all(request.get(field) is True for field in required)
                  and isinstance(identity, str) and FILE_IDENTITY.fullmatch(identity))
     elif node_source:
@@ -2010,14 +2040,15 @@ def client_main(args=None, *, input_enabled=True, expected_document=None, report
     if args == ["--node-console-digest"]:
         print(hashlib.sha256(NODE_CONSOLE_SOURCE).hexdigest())
         return 0
-    if len(args) == 2 and args[0] in ("--node-project-digest", "--ruby-project-digest"):
-        runtime = args[0].split("-")[2]
+    if len(args) == 2 and args[0] == "--ruby-project-digest":
+        return ruby_project_digest(args[1])
+    if len(args) == 2 and args[0] == "--node-project-digest":
         route, identity = identify_terminal_selection(args[1], shell=True, bash_operand=True)
         if route == ORDINARY_BASH_OPERAND:
-            result = run_workspace_project(args[1], identity, [], runtime=runtime, digest_only=True)
+            result = run_node_project(args[1], identity, [], digest_only=True)
             if result is not None:
                 return result
-        print(f"Select a {PROJECT_FORMATS[runtime].label} entry from the enrolled project root", file=sys.stderr)
+        print("Select a Node.js entry from the enrolled project root", file=sys.stderr)
         return LAUNCH_FAILED
     if len(args) >= 4 and args[1] == "" and args[3] == "--":
         if args[0] == "--run-ruby-command":
@@ -2181,12 +2212,18 @@ def client_main(args=None, *, input_enabled=True, expected_document=None, report
                     raise ValueError("The desktop document changed before launch")
         with ExitStack() as stack:
             selection = None
+            project = None
             selection_identity = options.terminal_selection
             if intake_path is None and (options.operand_field or ordinary_kind is not None):
+                path = options.download.absolute()
                 directory, stream, selection_identity = stack.enter_context(open_account_download(
-                    str(options.download.absolute()), route=ORDINARY_ROUTES.get(ordinary_kind), identity=selection_identity,
+                    str(path), route=ORDINARY_ROUTES.get(ordinary_kind), identity=selection_identity,
                 ))
                 selection = directory, stream.fileno()
+                ruby_selection = options.operand_field == "ruby_operand" or ordinary_kind == "script"
+                if ruby_selection and document is None and options.export is None:
+                    project = capture_ruby_selection(path, directory, stream, selection_identity, stack,
+                                                     direct=ordinary_kind == "script")
             connection = stack.enter_context(socket.socket(socket.AF_UNIX, socket.SOCK_STREAM))
             connection.settimeout(3)
             protected_intake = intake_path is not None or intake_document is not None
@@ -2213,13 +2250,15 @@ def client_main(args=None, *, input_enabled=True, expected_document=None, report
                 request["document_selection"] = document_selection
             if selection_identity is not None:
                 request["terminal_selection"] = selection_identity
-            if ordinary_kind is not None:
+            if project is not None:
+                request["ruby_project"] = True
+            elif ordinary_kind is not None:
                 request["ordinary_kind"] = ordinary_kind
             if options.interactive:
                 request["interactive"] = True
             if options.split_output:
                 request["split_output"] = True
-            if options.operand_field:
+            if options.operand_field and project is None:
                 request[options.operand_field] = True
             if options.graphical:
                 request["graphical"] = True
@@ -2236,7 +2275,12 @@ def client_main(args=None, *, input_enabled=True, expected_document=None, report
             send_message(connection, request)
             reply = receive_message(connection, LAUNCH_TIMEOUT + 10)
             if (options.download is not None or len(request) > 1) and reply == IO_READY:
-                if selection is not None:
+                if project is not None:
+                    archive, members = project
+                    send_descriptors(connection, b"J", selection[0])
+                    send_snapshot(connection, archive, DOWNLOAD_TIMEOUT)
+                    send_descriptors(connection, b"F", *members)
+                elif selection is not None:
                     send_descriptors(connection, b"B", *selection)
                 if download is not None:
                     send_snapshot(connection, download, DOWNLOAD_TIMEOUT)
