@@ -11,5 +11,6 @@ ExecStart=/usr/bin/all-os-openedr-enroll-intake workspace-apparmor-profile --res
 TimeoutStartSec=2min
 UMask=0077
 NoNewPrivileges=yes
+AppArmorProfile=-all-os-openedr-workspace-standalone
 ProtectSystem=full
 ReadWritePaths=/etc/apparmor.d
