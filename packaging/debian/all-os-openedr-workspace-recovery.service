@@ -1,0 +1,13 @@
+[Unit]
+Description=Restore verified All OS OpenEDR workspace AppArmor protection
+After=apparmor.service local-fs.target
+ConditionSecurity=apparmor
+ConditionPathExists=/etc/apparmor.d/all-os-openedr-workspace
+
+[Service]
+Type=oneshot
+ExecStart=/usr/bin/all-os-openedr-enroll-intake workspace-apparmor-profile --restore-unloaded
+TimeoutStartSec=2min
+UMask=0077
+NoNewPrivileges=yes
+ProtectSystem=full

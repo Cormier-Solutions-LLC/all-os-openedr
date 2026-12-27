@@ -117,6 +117,7 @@ install -m 0644 "$root/integrations/wazuh/audit-localfile.xml" \
 install -m 0644 "$root/integrations/samba/rsyslog.conf" "$stage/usr/share/all-os-openedr/samba/"
 install -m 0644 "$root/packaging/debian/all-os-openedr.service" \
     "$root/packaging/debian/all-os-openedr-health.service" \
+    "$root/packaging/debian/all-os-openedr-workspace-recovery.service" \
     "$root/packaging/debian/all-os-openedr-health.timer" \
     "$root/packaging/debian/all-os-openedr-removable-copies.service" \
     "$root/packaging/debian/all-os-openedr-removable-storage.service" \

@@ -833,13 +833,57 @@ def load_workspace_policy(operation, contents):
     subprocess.run([APPARMOR_PARSER, operation, "--skip-cache"], input=contents, check=True, timeout=45)
 
 
+def workspace_apparmor_mode_override():
+    for directory in ("disable", "force-complain"):
+        if os.path.lexists(WORKSPACE_POLICY.parent / directory / WORKSPACE_POLICY.name):
+            return directory
+    return None
+
+
+def restore_workspace_apparmor():
+    if not os.path.lexists(POLICY_PATH) or not os.path.lexists(WORKSPACE_POLICY) or workspace_apparmor_mode_override():
+        return
+    active = active_workspace_profiles()
+    if active:
+        if active != workspace_profile_labels():
+            raise ValueError("Existing workspace AppArmor profiles need operator review before recovery")
+        return
+    trusted_file(WORKSPACE_POLICY.parent)
+    published_file(WORKSPACE_POLICY, 0o644)
+    contents = read_contents(WORKSPACE_POLICY, MAX_POLICY)
+    if len(contents) > MAX_POLICY:
+        raise ValueError("Saved workspace AppArmor policy is too large")
+    saved = contents.decode("utf-8").removesuffix("\n")
+    folders, node, perl, ruby = parse_workspace_interpreters(saved)
+    if saved != render_workspace_interpreters(folders, include_node=node, include_perl=perl, include_ruby=ruby):
+        raise ValueError("Refresh the saved workspace policy before automatic recovery")
+    _, policy = stored_policy()
+    if not active_interpreter_folders(parse_policy(policy)[-1]):
+        return
+    active_folders, runtimes = workspace_apparmor_scope(policy)
+    protected = set(map(Path, folders))
+    included = {name for name, enabled in (("node", node), ("perl", perl), ("ruby", ruby)) if enabled}
+    if not runtimes <= included or any(
+        protected.isdisjoint((path, *path.parents)) for path in map(Path, active_folders)
+    ):
+        raise ValueError("The saved workspace policy does not cover the active enrollment")
+    load_workspace_policy("--skip-kernel-load", contents)
+    require_contents(WORKSPACE_POLICY, contents)
+    if workspace_apparmor_mode_override():
+        return
+    load_workspace_policy("--add", contents)
+    health = workspace_health()
+    if health != "enforcing":
+        raise ValueError(f"Could not verify restored workspace AppArmor protection ({health})")
+    print(json.dumps({"status": "workspace_protection_restored"}))
+
+
 def install_workspace_apparmor(folders, *, include_node=False, include_perl=False, include_ruby=False, preserve_folders=False):
     trusted_file(WORKSPACE_POLICY.parent)
     if WORKSPACE_POLICY.parent.resolve(strict=True) != WORKSPACE_POLICY.parent:
         raise ValueError(f"Use a real AppArmor policy directory: {WORKSPACE_POLICY.parent}")
-    for directory in ("disable", "force-complain"):
-        if os.path.lexists(WORKSPACE_POLICY.parent / directory / WORKSPACE_POLICY.name):
-            raise ValueError(f"Remove the workspace profile entry from AppArmor's {directory} directory before installing")
+    if directory := workspace_apparmor_mode_override():
+        raise ValueError(f"Remove the workspace profile entry from AppArmor's {directory} directory before installing")
     run(SYSTEMCTL, "is-enabled", "--quiet", "apparmor.service")
 
     previous = None
@@ -1175,6 +1219,8 @@ def main():
     apply_profile.add_argument("--install", action="store_true", help="install or replace the active workspace policy")
     apply_profile.add_argument("--refresh-on-upgrade", action="store_true",
                                help="refresh missing protection for enrolled folders during a live package upgrade")
+    apply_profile.add_argument("--restore-unloaded", action="store_true",
+                               help="reload a verified saved policy when no workspace profiles are loaded")
     services = commands.add_parser("user-service-policy", help="Render per-account systemd user service execution policy")
     services.add_argument("user")
     services.add_argument("--allow-executable", action="append", default=[], help="allow an approved root-controlled ELF program")
@@ -1259,6 +1305,9 @@ def main():
                 use_signed_catalog()
                 return 0
             if args.command == "workspace-apparmor-profile":
+                if args.restore_unloaded:
+                    restore_workspace_apparmor()
+                    return 0
                 if args.refresh_on_upgrade:
                     refresh_workspace_apparmor()
                     return 0

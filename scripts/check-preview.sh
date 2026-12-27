@@ -5067,6 +5067,41 @@ assert enrollment.parse_workspace_interpreters(ruby_profile) == (["/home/alex/Ap
 
 with tempfile.TemporaryDirectory() as directory:
     launch_policy = Path(directory) / "launch.json"
+    launch_policy.touch()
+    saved_policy = Path(directory) / "all-os-openedr-workspace"
+    saved_policy.write_text(ruby_profile + "\n")
+    with (patch.object(enrollment, "POLICY_PATH", launch_policy),
+          patch.object(enrollment, "WORKSPACE_POLICY", saved_policy),
+          patch.object(enrollment, "trusted_file"), patch.object(enrollment, "published_file"),
+          patch.object(enrollment, "stored_policy", return_value=(b"", {})),
+          patch.object(enrollment, "parse_policy", return_value=(None, None, None, {}, {"folders": {"1000": ["/home/alex/Apps"]}})),
+          patch.object(enrollment, "workspace_apparmor_scope", return_value=(["/home/alex/Apps/Child"], {"ruby"})),
+          patch.object(enrollment, "workspace_health", return_value="enforcing"),
+          patch.object(enrollment, "active_workspace_profiles", return_value=set()) as active,
+          patch.object(enrollment, "load_workspace_policy") as load):
+        enrollment.restore_workspace_apparmor()
+        assert [call.args for call in load.call_args_list] == [
+            ("--skip-kernel-load", saved_policy.read_bytes()), ("--add", saved_policy.read_bytes()),
+        ]
+        load.reset_mock()
+        (saved_policy.parent / "force-complain").mkdir()
+        override = saved_policy.parent / "force-complain" / saved_policy.name
+        override.touch()
+        enrollment.restore_workspace_apparmor()
+        override.unlink()
+        for loaded, contents in (({"all-os-openedr-workspace-stock (complain)"}, ruby_profile), (set(), ruby_profile + "# changed")):
+            active.return_value = loaded
+            saved_policy.write_text(contents + "\n")
+            try:
+                enrollment.restore_workspace_apparmor()
+            except ValueError:
+                pass
+            else:
+                raise AssertionError("Recovery accepted a partial or modified workspace policy")
+        load.assert_not_called()
+
+with tempfile.TemporaryDirectory() as directory:
+    launch_policy = Path(directory) / "launch.json"
     downloads = {"folders": {"1000": ["/home/alex/Downloads"]}, "pending_uids": [1000]}
     with (patch.object(enrollment, "POLICY_PATH", launch_policy),
           patch.object(enrollment, "stored_policy", return_value=(b"", {"schema": 1})) as read,
@@ -5294,6 +5329,8 @@ with (patch.object(enrollment, "broker_ids", return_value=(broker, 901)),
                                      "catalog_target": target}, broker, 901, previous=b"sample-policy")
 PY
 grep -qx "AppArmorProfile=-all-os-openedr-workspace-standalone" "$work/package/usr/lib/systemd/system/all-os-openedr-health.service"
+cmp packaging/debian/all-os-openedr-workspace-recovery.service \
+    "$work/package/usr/lib/systemd/system/all-os-openedr-workspace-recovery.service"
 for unit in all-os-openedr-health.service all-os-openedr-health.timer all-os-openedr-removable-storage.service \
     all-os-openedr-removable-copies.service all-os-openedr-tcp.service all-os-openedr-dns.service \
     all-os-openedr-protocol.service; do
