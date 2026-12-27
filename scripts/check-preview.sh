@@ -843,6 +843,29 @@ fixture = json.loads(Path("integrations/wazuh/process-observed.json").read_text(
 from runpy import run_path
 
 verify_alert = run_path("scripts/verify-wazuh-alert.py")["verify"]
+compose_replay = run_path("scripts/compose-wazuh-replay-pipeline.py")["compose"]
+replay_processor, = json.loads(Path("integrations/wazuh/openedr-native-replay-pipeline.json").read_text())["processors"]
+native_pipeline = {"description": "fixture", "processors": [
+    {"json": {"field": "message", "add_to_root": True}},
+    {"date_index_name": {"field": "timestamp", "date_rounding": "d"}},
+    {"remove": {"field": "message"}},
+], "on_failure": [{"remove": {"field": "message"}}]}
+combined_pipeline = compose_replay(native_pipeline, replay_processor)
+assert combined_pipeline == {**native_pipeline, "processors": [
+    *native_pipeline["processors"][:-1], replay_processor, native_pipeline["processors"][-1],
+]}
+assert compose_replay(combined_pipeline, replay_processor) == combined_pipeline
+for invalid_pipeline in (
+    {"processors": native_pipeline["processors"][:-1]},
+    {"processors": [replay_processor, *native_pipeline["processors"]]},
+    {"processors": [*combined_pipeline["processors"], replay_processor]},
+):
+    try:
+        compose_replay(invalid_pipeline, replay_processor)
+    except ValueError:
+        pass
+    else:
+        raise AssertionError("Accepted an unrelated pipeline or a misplaced replay processor")
 alert = {
     "agent": {"id": "002"}, "rule": {"id": "110101"}, "data": fixture,
     "timestamp": "2026-11-26T00:00:15.432+0000", "private": "fixture-private",
