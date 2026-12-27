@@ -993,20 +993,19 @@ with TemporaryDirectory() as temporary:
             patch("all_os_openedr.executable.read_catalog_target", return_value=policy_catalog["target"]) as endpoint_target:
         assert load_launch_catalog(catalog_path, event, report, standalone=True) == policy_catalog["verdicts"]
         assert event["openedr_executable_catalog_sha256"] == hashlib.sha256(policy_payload).hexdigest()
-        denied_digest = "f" * 64
-        with patch.dict(policy_catalog["verdicts"], {denied_digest: "untrusted"}):
-            trusted_digest = next(digest for digest, verdict in policy_catalog["verdicts"].items() if verdict == "trusted")
-            with patch("all_os_openedr.containment.read_catalog", return_value=(
-                event["openedr_executable_catalog_sha256"], policy_catalog["verdicts"],
-            )), patch("all_os_openedr.containment.read_local_blocks", return_value=("local", {trusted_digest})) as local:
-                blocked = load_launch_catalog(catalog_path, {}, report, standalone=True)
-                assert blocked[trusted_digest] == blocked[denied_digest] == "untrusted"
-                local.return_value = ("empty", set())
-                rolled_back = load_launch_catalog(catalog_path, {}, report, standalone=True)
-                assert rolled_back[trusted_digest] == "trusted" and rolled_back[denied_digest] == "untrusted"
-                local.side_effect = ValueError("invalid_local_executable_blocks")
-                assert load_launch_catalog(catalog_path, {}, report, standalone=True) is None
-                assert report.call_args.args[1:] == ("blocked", "local_blocks_unavailable")
+        denied_digest, trusted_digest = "b" * 64, "e" * 64
+        signed_verdicts = {**policy_catalog["verdicts"], trusted_digest: "trusted"}
+        with patch("all_os_openedr.containment.read_catalog", return_value=(
+            event["openedr_executable_catalog_sha256"], signed_verdicts,
+        )), patch("all_os_openedr.containment.read_local_blocks", return_value=("local", {trusted_digest})) as local:
+            blocked = load_launch_catalog(catalog_path, {}, report, standalone=True)
+            assert blocked[trusted_digest] == blocked[denied_digest] == "untrusted"
+            local.return_value = ("empty", set())
+            rolled_back = load_launch_catalog(catalog_path, {}, report, standalone=True)
+            assert rolled_back[trusted_digest] == "trusted" and rolled_back[denied_digest] == "untrusted"
+            local.side_effect = ValueError("invalid_local_executable_blocks")
+            assert load_launch_catalog(catalog_path, {}, report, standalone=True) is None
+            assert report.call_args.args[1:] == ("blocked", "local_blocks_unavailable")
         expected_catalog.return_value = b"0" * 64 + b"\n"
         assert load_launch_catalog(catalog_path, {}, report, standalone=True) is None
         assert load_launch_catalog(catalog_path, {}, report, target=policy_catalog["target"]) is None
