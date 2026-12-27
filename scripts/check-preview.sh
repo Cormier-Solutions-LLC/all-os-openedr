@@ -3353,6 +3353,21 @@ requester = os.getuid()
 staged_policy = ("/srv/execution", "uuid", None, {
     "fixture": {"program": "fixture", "uids": [requester], "arguments": []},
 }, {})
+for graphical in (False, True):
+    app = {**staged_policy[3]["fixture"], "graphical": True, "graphical_session_seconds": 70}
+    configured = (*staged_policy[:3], {"fixture": app}, {})
+    peer, worker = socket.socketpair()
+    with (peer, worker, patch("all_os_openedr.launch_broker.read_policy", return_value=configured),
+          patch("all_os_openedr.launch_broker.os.getuid", return_value=requester + 1),
+          patch("all_os_openedr.launch_broker.emit"),
+          patch("all_os_openedr.launch_broker.receive_descriptors", return_value=nullcontext((3,))),
+          patch("all_os_openedr.launch_broker.validate_host_display"),
+          patch("all_os_openedr.launch_broker.launch", return_value=0) as launch_app):
+        send_message(peer, {"application": "fixture", **({"graphical": True} if graphical else {})})
+        service(worker)
+        if graphical:
+            assert receive_message(peer, 1) == {"ready_for_io": True}
+        assert launch_app.call_args.args[0].timeout == (70 if graphical else 30)
 for outcome in ("isolated", "client_disconnected", "launch_policy_changed", "launch_policy_unavailable"):
     peer, worker = socket.socketpair()
     with peer, worker:
@@ -3797,7 +3812,19 @@ with patch("all_os_openedr.launch_broker.PEER", SimpleNamespace(size=struct.calc
                 snapshot.assert_not_called()
                 run_download.assert_not_called()
 viewer = {**policy["applications"]["fixture"], "document": True, "contain_only": True, "intake_document": "text"}
+for duration in (30, 70, 600):
+    application = {**policy["applications"]["fixture"], "graphical": True, "graphical_session_seconds": duration}
+    assert parse_policy({**policy, "applications": {"fixture": application}})[3]["fixture"] == application
+for overrides in ({"graphical": False, "graphical_session_seconds": 70},
+                  *({"graphical": True, "graphical_session_seconds": value} for value in (True, 29, 601, "70"))):
+    try:
+        parse_policy({**policy, "applications": {"fixture": {**policy["applications"]["fixture"], **overrides}}})
+    except ValueError:
+        pass
+    else:
+        raise AssertionError("Accepted an invalid named graphical session")
 for overrides in ({"document": False}, {"contain_only": False}, {"intake_document": "html"}, {"uids": [1001]},
+                  {"graphical": True, "graphical_session_seconds": 120},
                   {"viewer_session_seconds": 120}, {"x11": True}, {"graphical": True, "x11": "true"},
                   *({"graphical": True, "viewer_session_seconds": value} for value in (True, 29, 601, "120"))):
     try:
