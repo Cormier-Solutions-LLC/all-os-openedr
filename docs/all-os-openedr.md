@@ -1150,7 +1150,7 @@ The sandbox holds the application before execution until the local audit writer 
 
 Both broker probes validate the configured verdict catalog using the same path ownership, file permissions, and endpoint target checks as a launch. A failed catalog check reports `catalog_invalid` and skips the sandbox canary.
 
-After the local creation record is acknowledged, the broker checks the verdict catalog again before releasing the application. A different digest returns `catalog_changed`. A missing, invalid, or unavailable catalog returns `catalog_unavailable`. Both results end the waiting sandbox and withhold its export. Start the application again to request a verdict under the active catalog. On a disposable endpoint, add `--catalog-startup-recovery` to the protected-file fixture to verify a catalog replacement during the audit acknowledgement.
+After the local creation record is acknowledged, the broker checks the verdict catalog again before releasing the application. A different digest returns `catalog_changed`. A missing, invalid, or unavailable catalog returns `catalog_unavailable`. Both results end the waiting sandbox and withhold its export. The ordinary and protected intake brokers also recheck the launch policy. An updated policy returns `launch_policy_changed`, and a missing or invalid policy returns `launch_policy_unavailable`. This covers grants withdrawn while a launch is waiting. Start a new request under the current launch policy and catalog. On a disposable endpoint, add `--catalog-startup-recovery` to the protected-file fixture to verify a catalog replacement during the audit acknowledgement.
 
 Forwarding status reflects the fresh local Wazuh agent connection. Confirm end-to-end delivery by checking for the event ID on the manager.
 
