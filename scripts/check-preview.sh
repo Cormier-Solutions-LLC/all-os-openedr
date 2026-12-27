@@ -46,7 +46,7 @@ from all_os_openedr.application_protocols import FTPRequests, HTTPRequests, PATH
 from all_os_openedr.audit_rules import config_target, executable, login_uid, render_config_rules, render_rules
 from all_os_openedr.containment import AuditUnavailable, IMMUTABLE_SEALS, LAUNCH_FAILED, has_volume_approval, launch, launch_download, namespace_status, run_backend, sandbox_identity, script_runtime
 from all_os_openedr.containment import (
-    LaunchCatalogRejected, load_launch_catalog, main as standalone_launch, verify_startup_catalog,
+    LaunchAuthorizationRejected, load_launch_catalog, main as standalone_launch, verify_startup_catalog,
 )
 from all_os_openedr.dns_observations import DNSTrace, dns_name
 from all_os_openedr.endpoint_health import (
@@ -1844,7 +1844,7 @@ with TemporaryDirectory() as directory:
                 elif outcome.startswith("catalog_"):
                     try:
                         result.result(5)
-                    except LaunchCatalogRejected as error:
+                    except LaunchAuthorizationRejected as error:
                         assert str(error) == outcome and not marker.exists()
                         assert not Path(f"/proc/{creation['openedr_containment_pid']}").exists()
                     else:
@@ -2944,14 +2944,19 @@ requester = os.getuid()
 staged_policy = ("/srv/execution", "uuid", None, {
     "fixture": {"program": "fixture", "uids": [requester], "arguments": []},
 }, {})
-for disconnect in (False, True):
+for outcome in ("isolated", "client_disconnected", "launch_policy_changed", "launch_policy_unavailable"):
     peer, worker = socket.socketpair()
     with peer, worker:
         send_message(peer, {"application": "fixture"})
 
         def run_staged(options, event, *, delegated, reporter, cancelled, libraries):
             assert delegated and not cancelled()
-            if disconnect:
+            try:
+                options.check_launch_policy()
+            except LaunchAuthorizationRejected as error:
+                reporter(event, "blocked", str(error))
+                return LAUNCH_FAILED
+            if outcome == "client_disconnected":
                 peer.close()
                 assert cancelled()
                 reporter(event, "blocked", "client_disconnected")
@@ -2959,16 +2964,23 @@ for disconnect in (False, True):
             reporter(event, "isolated", "catalog_unknown")
             return 37
 
-        with patch("all_os_openedr.launch_broker.read_policy", return_value=staged_policy), \
+        current_policy = {
+            "launch_policy_changed": (*staged_policy[:3], {}, {}),
+            "launch_policy_unavailable": FileNotFoundError(),
+        }.get(outcome, staged_policy)
+        with patch("all_os_openedr.launch_broker.read_policy", side_effect=[staged_policy, current_policy]), \
                 patch("all_os_openedr.launch_broker.os.getuid", return_value=requester + 1), \
                 patch("all_os_openedr.launch_broker.emit") as emit, \
                 patch("all_os_openedr.launch_broker.launch", side_effect=run_staged) as launch_app:
             service(worker)
             launch_app.assert_called_once()
-            if disconnect:
-                assert emit.call_args.args[1:] == ("blocked", "client_disconnected")
-            else:
+            if outcome == "client_disconnected":
+                assert emit.call_args.args[1:] == ("blocked", outcome)
+            elif outcome == "isolated":
                 assert receive_message(peer, 1)["exit_code"] == 37
+            else:
+                reply = receive_message(peer, 1)
+                assert (reply["decision"], reply["reason"], reply["exit_code"]) == ("blocked", outcome, LAUNCH_FAILED)
 terminal_output = TerminalOutput()
 assert terminal_output.feed(b"\x1b[2") == b""
 assert terminal_output.feed(b"Kline\r\n\x1b]52;ignored") == b"\x1b[2Kline\r\n"

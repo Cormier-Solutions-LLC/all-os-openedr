@@ -36,7 +36,7 @@ from .console_terminal import (
 )
 from .containment import (
     AuditUnavailable, EXPORT_NAME, IMMUTABLE_SEALS, LAUNCH_FAILED, MEMFD_NOEXEC, PYTHON_EXECUTABLE, emit, launch,
-    launch_download, launch_event,
+    LaunchAuthorizationRejected, launch_download, launch_event,
     read_launch_catalog, sandbox, valid_runtime_libraries, write_record,
 )
 from .download_intake import (
@@ -1406,10 +1406,20 @@ def service(connection, *, intake_only=False, audit_sink=None):
         block("invalid_request")
         return
     try:
-        filesystem, volume, catalog, applications, download_app = read_policy()
+        admitted_policy = read_policy()
     except (OSError, ValueError, RuntimeError):
         block("launch_policy_unavailable")
         return
+    filesystem, volume, catalog, applications, download_app = admitted_policy
+
+    def check_launch_policy():
+        try:
+            current = read_policy()
+        except (OSError, ValueError, RuntimeError) as error:
+            raise LaunchAuthorizationRejected("launch_policy_unavailable") from error
+        if current != admitted_policy:
+            raise LaunchAuthorizationRejected("launch_policy_changed")
+
     app = download_app if download else applications.get(name)
     if app is None or uid == os.getuid() or uid not in app["uids"] or uid in app.get("pending_uids", ()):
         block("request_not_authorized")
@@ -1478,6 +1488,7 @@ def service(connection, *, intake_only=False, audit_sink=None):
     options = SimpleNamespace(
         catalog=catalog, arguments=request.get("arguments", app["arguments"]),
         audit_sink=audit_sink,
+        check_launch_policy=check_launch_policy,
         timeout=timeout,
         catalog_target=download_app.get("catalog_target"),
         x11=("graphical" in requested and (request.get("x11", False) or app.get("x11", False)

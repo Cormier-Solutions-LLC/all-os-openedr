@@ -170,8 +170,8 @@ class AuditUnavailable(Exception):
     """The containment audit destination rejected a record."""
 
 
-class LaunchCatalogRejected(Exception):
-    """The verdict catalog no longer authorizes the pending startup."""
+class LaunchAuthorizationRejected(Exception):
+    """Local policy no longer authorizes the pending startup."""
 
 
 def gated_child_handle(identity, monitor_pid):
@@ -616,7 +616,7 @@ def sandbox(snapshot, arguments, timeout, script, on_created, *, streams=None, d
             return LAUNCH_FAILED, "sandbox_timeout", None
         except AuditUnavailable:
             return LAUNCH_FAILED, "audit_unavailable", None
-        except LaunchCatalogRejected as error:
+        except LaunchAuthorizationRejected as error:
             return LAUNCH_FAILED, str(error), None
         except OSError:
             return LAUNCH_FAILED, "sandbox_backend_unavailable", None
@@ -698,9 +698,9 @@ def load_launch_catalog(path, event, report, *, target=None, standalone=False):
 def verify_startup_catalog(path, expected, *, target=None, standalone=False):
     current, _ = read_launch_catalog(path, target=target, standalone=standalone)
     if current is None:
-        raise LaunchCatalogRejected("catalog_unavailable")
+        raise LaunchAuthorizationRejected("catalog_unavailable")
     if current != expected:
-        raise LaunchCatalogRejected("catalog_changed")
+        raise LaunchAuthorizationRejected("catalog_changed")
 
 
 def check_verdict(event, verdicts, report, *, path=None):
@@ -800,6 +800,9 @@ def contain_snapshot(snapshot, options, event, report, *, delegated, streams=Non
         def check_startup():
             verify_startup_catalog(options.catalog, event["openedr_executable_catalog_sha256"],
                                    target=getattr(options, "catalog_target", None), standalone=not delegated)
+            check_launch_policy = getattr(options, "check_launch_policy", None)
+            if check_launch_policy is not None:
+                check_launch_policy()
 
         try:
             exit_code, outcome, pid = sandbox(snapshot, options.arguments, options.timeout, script, on_created,
@@ -943,7 +946,7 @@ def launch(options, event, *, delegated=False, reporter=None, streams=None, docu
                 try:
                     verify_startup_catalog(options.catalog, event["openedr_executable_catalog_sha256"],
                                            target=getattr(options, "catalog_target", None), standalone=True)
-                except LaunchCatalogRejected as error:
+                except LaunchAuthorizationRejected as error:
                     report({**event, "openedr_event_id": uuid.uuid4().hex}, "blocked", str(error))
                     return LAUNCH_FAILED
                 try:
