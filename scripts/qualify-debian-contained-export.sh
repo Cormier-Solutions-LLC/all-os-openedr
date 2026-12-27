@@ -6,6 +6,7 @@ share_outbox=0
 backend_recovery=0
 catalog_recovery=0
 catalog_startup_recovery=0
+catalog_export_recovery=0
 audit_recovery=0
 audit_startup_recovery=0
 while :; do
@@ -14,13 +15,14 @@ while :; do
         --backend-recovery) backend_recovery=1; shift ;;
         --catalog-recovery) catalog_recovery=1; shift ;;
         --catalog-startup-recovery) catalog_startup_recovery=1; shift ;;
+        --catalog-export-recovery) catalog_export_recovery=1; shift ;;
         --audit-recovery) audit_recovery=1; shift ;;
         --audit-startup-recovery) audit_startup_recovery=1; shift ;;
         *) break ;;
     esac
 done
 if [ "$#" -ne 3 ] || [ "$(id -u)" -ne 0 ]; then
-    echo "Usage: sudo sh $0 [--share-outbox] [--backend-recovery] [--catalog-recovery] [--catalog-startup-recovery] [--audit-recovery] [--audit-startup-recovery] ENROLLED_USER LOCAL_DIRECTORY SHARE_DIRECTORY" >&2
+    echo "Usage: sudo sh $0 [--share-outbox] [--backend-recovery] [--catalog-recovery] [--catalog-startup-recovery] [--catalog-export-recovery] [--audit-recovery] [--audit-startup-recovery] ENROLLED_USER LOCAL_DIRECTORY SHARE_DIRECTORY" >&2
     exit 2
 fi
 . /etc/os-release
@@ -115,7 +117,7 @@ cleanup() {
     fi
     if [ -n "$remote_outbox" ]; then
         for route in launch intake; do
-            for name in inplace rename fifo existing symlink; do
+            for name in inplace rename fifo existing symlink catalog_changed catalog_denied; do
                 runuser -u "$account" -- rm -f -- "$remote_outbox/$route-$name"
             done
         done
@@ -131,7 +133,7 @@ cleanup() {
     rm -rf -- "$work"
 }
 trap cleanup EXIT
-if [ "$backend_recovery$catalog_recovery$catalog_startup_recovery$audit_recovery$audit_startup_recovery" != 00000 ]; then
+if [ "$backend_recovery$catalog_recovery$catalog_startup_recovery$catalog_export_recovery$audit_recovery$audit_startup_recovery" != 000000 ]; then
     trap 'exit 129' HUP
     trap 'exit 130' INT
     trap 'exit 143' TERM
@@ -288,18 +290,23 @@ install_broker_override() {
 expect_block() {
     route=$1
     blocked_reason=$2
+    expect_started=${3:-0}
     set --
     program="$work/probe"
     if [ "$route" = intake ]; then
         set -- --intake-only
         program="$protected"
     fi
-    out="$work/user/$route-$blocked_reason"
+    out="$outbox/$route-$blocked_reason"
     status=0
     invoke "$program" inplace "$out" "$@" > "$work/outage.log" 2>&1 || status=$?
     test "$status" -eq 125 || { cat "$work/outage.log"; exit 1; }
     grep -F "blocked $blocked_reason " "$work/outage.log" || { cat "$work/outage.log"; exit 1; }
-    ! grep -Fq 'contained application code started' "$work/outage.log" || { cat "$work/outage.log"; exit 1; }
+    if [ "$expect_started" -eq 1 ]; then
+        grep -Fq 'contained application code started' "$work/outage.log" || { cat "$work/outage.log"; exit 1; }
+    else
+        ! grep -Fq 'contained application code started' "$work/outage.log" || { cat "$work/outage.log"; exit 1; }
+    fi
     runuser -u "$account" -- test ! -e "$out"
     runuser -u "$account" -- test ! -L "$out"
 }
@@ -382,9 +389,9 @@ PY
     require_offline
 fi
 
-if [ "$catalog_startup_recovery" -eq 1 ]; then
+if [ "$catalog_startup_recovery$catalog_export_recovery" != 00 ]; then
     if systemctl is-active --quiet all-os-openedr-health.timer all-os-openedr-health.service; then
-        echo "Stop the endpoint health timer and service before testing catalog replacement at startup." >&2
+        echo "Stop the endpoint health timer and service before testing catalog replacement." >&2
         exit 2
     fi
     require_idle_brokers
@@ -427,8 +434,14 @@ append_record = launch_records.append_record
 def append_and_replace(path, record):
     append_record(path, record)
     event = json.loads(record)
-    pending = catalog / "pending.json"
-    if event["openedr_event"] == "executable.sandbox_created" and pending.exists():
+    stage = None
+    if event["openedr_event"] == "executable.sandbox_created":
+        stage = "startup"
+    elif (event["openedr_event"] == "executable.launch_decision"
+          and event.get("openedr_containment_decision") == "isolated"):
+        stage = "export"
+    pending = catalog / f"pending-{stage}.json"
+    if stage is not None and pending.exists():
         assert event["openedr_executable_sha256"] in json.loads(pending.read_bytes())["verdicts"]
         pending.replace(catalog / "active.json")
 
@@ -448,35 +461,55 @@ PY
     systemctl daemon-reload
     systemctl stop all-os-openedr-launch-records.service
     for route in launch intake; do
-        install -m 0644 "$catalog_fixture/admitted.json" "$catalog_fixture/active.json"
-        install -m 0644 "$catalog_fixture/denied.json" "$catalog_fixture/pending.json"
-        expect_block "$route" catalog_changed
-        test ! -e "$catalog_fixture/pending.json"
-        expect_block "$route" catalog_denied
+        for stage in startup export; do
+            case "$stage" in
+                startup) [ "$catalog_startup_recovery" -eq 1 ] || continue; expect_started=0 ;;
+                export) [ "$catalog_export_recovery" -eq 1 ] || continue; expect_started=1 ;;
+            esac
+            install -m 0644 "$catalog_fixture/admitted.json" "$catalog_fixture/active.json"
+            install -m 0644 "$catalog_fixture/denied.json" "$catalog_fixture/pending-$stage.json"
+            expect_block "$route" catalog_changed "$expect_started"
+            test ! -e "$catalog_fixture/pending-$stage.json"
+            expect_block "$route" catalog_denied
+        done
     done
-    python3 - "$work/catalog-audit/launches.jsonl" "$catalog_fixture" <<'PY'
+    python3 - "$work/catalog-audit/launches.jsonl" "$catalog_fixture" "$catalog_startup_recovery" "$catalog_export_recovery" <<'PY'
 from hashlib import sha256
 import json
 from pathlib import Path
 import sys
 
-log, catalog = map(Path, sys.argv[1:])
+log, catalog = map(Path, sys.argv[1:3])
+startup, export = map(int, sys.argv[3:])
 events = [json.loads(line) for line in log.read_bytes().splitlines()]
 created = {event["openedr_containment_launch_id"]: event for event in events
            if event["openedr_event"] == "executable.sandbox_created"}
+isolated = {event["openedr_containment_launch_id"]: event for event in events
+            if event["openedr_event"] == "executable.launch_decision"
+            and event.get("openedr_containment_decision") == "isolated"}
 admitted, denied = (sha256((catalog / f"{name}.json").read_bytes()).hexdigest()
                     for name in ("admitted", "denied"))
-for reason, digest in (("catalog_changed", admitted), ("catalog_denied", denied)):
-    decisions = [event for event in events if event.get("openedr_containment_reason") == reason]
-    assert len(decisions) == 2, decisions
-    for decision in decisions:
-        assert decision["openedr_executable_catalog_sha256"] == digest, decision
-        creation = created.get(decision["openedr_containment_launch_id"])
-        if reason == "catalog_changed":
-            assert creation and creation["openedr_executable_catalog_sha256"] == admitted, decision
+for reason, recorded_event, digest, count in (
+    ("catalog_changed", "executable.launch_decision", admitted, 2 * startup),
+    ("catalog_changed", "executable.export_denied", admitted, 2 * export),
+    ("catalog_denied", "executable.launch_decision", denied, 2 * (startup + export)),
+):
+    records = [event for event in events if (event["openedr_event"] == recorded_event
+                                            and event.get("openedr_containment_reason") == reason)]
+    assert len(records) == count, records
+    for record in records:
+        assert record["openedr_executable_catalog_sha256"] == digest, record
+        launch_id = record["openedr_containment_launch_id"]
+        if reason == "catalog_denied":
+            assert launch_id not in created, record
         else:
-            assert creation is None, decision
-print("Both broker routes rejected a pending launch after catalog replacement and denied a fresh retry.")
+            assert created[launch_id]["openedr_executable_catalog_sha256"] == admitted, record
+        if recorded_event == "executable.export_denied":
+            assert isolated[launch_id]["openedr_event_id"] != record["openedr_event_id"], record
+if startup:
+    print("Both broker routes rejected a pending launch after catalog replacement and denied a fresh retry.")
+if export:
+    print("Both broker routes withheld a completed export after catalog replacement and denied a fresh retry.")
 PY
     runuser -u "$account" -- sha256sum -c - < "$work/protected.sha256"
     restore_overrides

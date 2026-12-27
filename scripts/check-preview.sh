@@ -3511,8 +3511,15 @@ for outcome in ("isolated", "client_disconnected", "launch_policy_changed", "lau
                 assert (reply["decision"], reply["reason"], reply["exit_code"]) == ("blocked", outcome, LAUNCH_FAILED)
 export_policy = (*staged_policy[:3], {"fixture": {**staged_policy[3]["fixture"], "export": True}}, {})
 export_revoked = (*staged_policy[:3], {"fixture": {**staged_policy[3]["fixture"], "export": False}}, {})
-for current, reason in ((export_policy, None), (export_revoked, "launch_policy_changed"),
-                        (ValueError("invalid policy"), "launch_policy_unavailable")):
+for current, catalog, blocks, reason in (
+    (export_policy, "approved", (None, set()), None),
+    (export_revoked, "approved", (None, set()), "launch_policy_changed"),
+    (ValueError("invalid policy"), "approved", (None, set()), "launch_policy_unavailable"),
+    (export_policy, "newer", (None, set()), "catalog_changed"),
+    (export_policy, None, (None, set()), "catalog_unavailable"),
+    (export_policy, "approved", ("new-blocks", {"sha256"}), "local_blocks_changed"),
+    (export_policy, "approved", ValueError("invalid local blocks"), "local_blocks_unavailable"),
+):
     peer, worker = socket.socketpair()
     with TemporaryDirectory() as temporary, peer, worker:
         records = []
@@ -3520,6 +3527,7 @@ for current, reason in ((export_policy, None), (export_revoked, "launch_policy_c
         def finish_export(options, event, *, reporter, export, **kwargs):
             options.check_launch_policy()
             (Path(export) / "export").write_bytes(b"test export")
+            event["openedr_executable_catalog_sha256"] = "approved"
             reporter(event, "isolated", "catalog_unknown")
             return 0
 
@@ -3528,6 +3536,8 @@ for current, reason in ((export_policy, None), (export_revoked, "launch_policy_c
               patch("all_os_openedr.launch_broker.os.getuid", return_value=requester + 1),
               patch("all_os_openedr.launch_broker.EXPORT_DIRECTORY", temporary),
               patch("all_os_openedr.launch_broker.launch", side_effect=finish_export),
+              patch("all_os_openedr.containment.read_launch_catalog", return_value=(catalog, {})),
+              patch("all_os_openedr.containment.read_local_blocks", side_effect=[blocks]),
               ThreadPoolExecutor(max_workers=1) as executor):
             send_message(peer, {"application": "fixture", "export": True})
             result = executor.submit(service, worker, audit_sink=lambda raw: records.append(json.loads(raw)))
@@ -3541,6 +3551,7 @@ for current, reason in ((export_policy, None), (export_revoked, "launch_policy_c
                 assert peer.recv(16) == b"test export"
             else:
                 assert (reply["decision"], reply["reason"], reply["exit_code"]) == ("blocked", reason, LAUNCH_FAILED)
+                assert "export_size" not in reply
                 denied = records[-1]
                 assert denied["openedr_event"] == "executable.export_denied"
                 assert denied["openedr_event_id"] == reply["event_id"] != records[-2]["openedr_event_id"]

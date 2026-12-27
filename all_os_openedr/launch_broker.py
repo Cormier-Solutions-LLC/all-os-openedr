@@ -38,7 +38,7 @@ from .console_terminal import (
 from .containment import (
     AuditUnavailable, EXPORT_NAME, IMMUTABLE_SEALS, LAUNCH_FAILED, MEMFD_NOEXEC, PYTHON_EXECUTABLE, emit, launch,
     LaunchAuthorizationRejected, launch_download, launch_event,
-    read_launch_catalog, sandbox, script_runtime, valid_runtime_libraries, write_record,
+    read_launch_catalog, sandbox, script_runtime, valid_runtime_libraries, verify_startup_catalog, write_record,
     RUBY_CONSOLE_SOURCE,
 )
 from .download_intake import (
@@ -1838,6 +1838,11 @@ def service(connection, *, intake_only=False, audit_sink=None):
             try:
                 data = read_export(target)
                 check_launch_policy()
+                verify_startup_catalog(
+                    options.catalog, event["openedr_executable_catalog_sha256"],
+                    local_expected=event.get("openedr_executable_local_blocks_sha256"),
+                    target=options.catalog_target,
+                )
             except LaunchAuthorizationRejected as error:
                 denied = {**event, "openedr_event": EXPORT_DENIED_EVENT, "openedr_event_id": uuid.uuid4().hex}
                 reason = str(error)
