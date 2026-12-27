@@ -812,7 +812,7 @@ def check_verdict(event, verdicts, report, *, path=None):
 
 
 def contain_snapshot(snapshot, options, event, report, *, delegated, streams=None, document=None, export=None,
-                     cancelled=None, libraries=(), display=None):
+                     cancelled=None, libraries=(), display=None, member_digests=()):
     x11 = getattr(options, "x11", False)
     if x11 and (display is None or event["openedr_executable_format"] != "elf"):
         report(event, "blocked", "unsupported_x11_application")
@@ -882,7 +882,8 @@ def contain_snapshot(snapshot, options, event, report, *, delegated, streams=Non
                     "sandbox_pid": creation.get("openedr_containment_pid"),
                 }
 
-            control = resources.enter_context(stop_control(launch_id, describe, lambda: live_anchor))
+            digests = sorted({event["openedr_executable_sha256"], *member_digests})
+            control = resources.enter_context(stop_control(launch_id, describe, lambda: live_anchor, digests))
 
         def check_cancelled():
             if control is not None:
@@ -946,6 +947,7 @@ def launch_download(snapshot, options, event, *, reporter, streams=None, documen
         event["openedr_executable_format"] = "script"
     if not check_verdict(event, verdicts, reporter):
         return LAUNCH_FAILED
+    member_digests = set()
     if script_input[:1] == ("module",):
         try:
             members = verify_workspace_module(snapshot, script_input[1])
@@ -953,6 +955,7 @@ def launch_download(snapshot, options, event, *, reporter, streams=None, documen
             reporter(event, "blocked", "invalid_download")
             return LAUNCH_FAILED
         for path, digest in members.items():
+            member_digests.add(digest)
             if verdicts.get(digest) == "untrusted":
                 event["openedr_executable_verdict"] = "untrusted"
                 reporter(event, "blocked", "catalog_denied", openedr_python_module_denied_member=path,
@@ -969,6 +972,7 @@ def launch_download(snapshot, options, event, *, reporter, streams=None, documen
                 return LAUNCH_FAILED
         for path, data in script_input[2].items():
             digest = hashlib.sha256(data).hexdigest()
+            member_digests.add(digest)
             if verdicts.get(digest) == "untrusted":
                 event["openedr_executable_verdict"] = "untrusted"
                 reporter(event, "blocked", "catalog_denied", **{
@@ -977,7 +981,8 @@ def launch_download(snapshot, options, event, *, reporter, streams=None, documen
                 })
                 return LAUNCH_FAILED
     return contain_snapshot(snapshot, options, event, reporter, delegated=True, streams=streams, document=document,
-                            export=export, cancelled=cancelled, libraries=libraries, display=display)
+                            export=export, cancelled=cancelled, libraries=libraries, display=display,
+                            member_digests=member_digests)
 
 
 def launch(options, event, *, delegated=False, reporter=None, streams=None, document=None, export=None, cancelled=None,

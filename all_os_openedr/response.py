@@ -25,7 +25,9 @@ from datetime import datetime, timezone
 from pathlib import Path, PurePosixPath
 
 from .apparmor_policy import trusted_file
-from .containment_control import CONTROL_DIRECTORY, INFO, INFO_LIMIT, STOP, STOPPED, peer_uid, read_control_record
+from .containment_control import (
+    CONTROL_DIRECTORY, DIGESTS, DIGESTS_LIMIT, INFO, INFO_LIMIT, STOP, STOPPED, peer_uid, read_control_record,
+)
 from .executable import SHA256, file_version, inspect_descriptor
 from .file_provenance import actor_snapshot
 from .ima_policy import open_candidate, select_filesystem
@@ -781,8 +783,13 @@ def stop_containment_digest(digest):
     stopped, unconfirmed = [], []
     for launch_id in candidates:
         try:
-            if inspect_containment_launch(launch_id)["sha256"] != digest:
-                continue
+            measured = inspect_containment_launch(launch_id)["sha256"]
+            if measured != digest:
+                digests = read_control_record(launch_id, DIGESTS, DIGESTS_LIMIT)
+                require(isinstance(digests, list) and all(matches(SHA256, item) for item in digests)
+                        and measured in digests, "invalid_launch_digests")
+                if digest not in digests:
+                    continue
             apply_containment_stop({"action": "local-stop", "launch_id": launch_id}, report=False)
         except (OSError, ValueError) as error:
             if not isinstance(error, ValueError) or str(error) != "launch_not_running":
