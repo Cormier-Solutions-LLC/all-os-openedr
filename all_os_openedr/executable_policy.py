@@ -31,6 +31,7 @@ CONFIG = SIGNED_CATALOG_ENROLLMENT
 SIGNERS = CONFIG.with_name("executable-policy-signers")
 CATALOG = SIGNED_CATALOG
 CHECKPOINT = CONFIG.with_name("executable-policy-checkpoint.json")
+PENDING_STOPS = CHECKPOINT.with_name("executable-policy-pending-stops.sha256")
 LOG = Path("/var/log/all-os-openedr-policy/changes.jsonl")
 NAMESPACE = "all-os-openedr-executable-policy-v1"
 MAX_SIGNATURE = 16 * 1024
@@ -130,6 +131,43 @@ def report_signed_stops():
     stopped = stop_signed_denials()
     print(json.dumps(stopped))
     return 1 if stopped["unconfirmed"] else 0
+
+
+def read_pending_stops():
+    try:
+        contents = read_catalog_payload(PENDING_STOPS)
+    except FileNotFoundError:
+        return set()
+    digests = contents.decode("ascii").splitlines()
+    if not 1 <= len(digests) <= 2 or not all(SHA256.fullmatch(digest) for digest in digests):
+        raise Rejected("invalid_pending_signed_stops")
+    return set(digests)
+
+
+def save_pending_stop(digest, checkpoint_payload):
+    pending = read_pending_stops()
+    # Keep the current request if the process exits before replacing its checkpoint.
+    if checkpoint_payload is not None:
+        pending.intersection_update({hashlib.sha256(checkpoint_payload).hexdigest()})
+    else:
+        pending.clear()
+    pending.add(digest)
+    update_catalog("".join(value + "\n" for value in sorted(pending)).encode("ascii"), destination=PENDING_STOPS)
+    sync_directory(PENDING_STOPS.parent)
+
+
+def finish_pending_stops():
+    pending = read_pending_stops()
+    if not pending:
+        return 0
+    digest, _ = active_signed_catalog(local_target())
+    if digest in pending:
+        result = report_signed_stops()
+        if result:
+            return result
+    PENDING_STOPS.unlink()
+    sync_directory(PENDING_STOPS.parent)
+    return 0
 
 
 def update_catalog(payload, *, destination=None):
@@ -342,7 +380,7 @@ def apply(payload_path, signature_path, log, *, stop_running=False):
         digest = hashlib.sha256(payload).hexdigest()
         if catalog["target"] != target:
             raise Rejected("wrong_target")
-        _, checkpoint = read_checkpoint(target)
+        checkpoint_payload, checkpoint = read_checkpoint(target)
         _, active = current_catalog(target, has_checkpoint=checkpoint is not None)
         if catalog["revision"] <= max(active.get("revision", 0), (checkpoint or {}).get("revision", 0)):
             raise Rejected("stale_or_replayed_revision")
@@ -356,6 +394,8 @@ def apply(payload_path, signature_path, log, *, stop_running=False):
     except Rejected as error:
         emit(policy_event("rejected", target, verified, digest, str(error)), log)
         return 1
+    if stop_running:
+        save_pending_stop(digest, checkpoint_payload)
     # Make the verified payload durable before readers are told to require it.
     update_catalog(payload, destination=CHECKPOINT)
     sync_directory(CHECKPOINT.parent)
@@ -364,10 +404,13 @@ def apply(payload_path, signature_path, log, *, stop_running=False):
     if result or not stop_running:
         return result
     try:
-        return report_signed_stops()
+        result = finish_pending_stops()
     except (KeyError, OSError, ValueError) as error:
         print(f"Signed policy is active. Could not inspect or stop running launches: {error}", file=sys.stderr)
-        return 1
+        result = 1
+    if result:
+        queue_policy_recovery()
+    return result
 
 
 def recover(log, *, if_pending=False):
@@ -418,7 +461,9 @@ def recover_pending(log):
             protected_directory(CATALOG.parent)
             with catalog_lock():
                 result = recover(log, if_pending=True)
-        except (OSError, ValueError, RuntimeError, subprocess.SubprocessError) as error:
+                if not result:
+                    result = finish_pending_stops()
+        except (KeyError, OSError, ValueError, RuntimeError, subprocess.SubprocessError) as error:
             print(f"Signed executable policy recovery failed: {error}", file=sys.stderr)
             result = 2
     try:
@@ -502,7 +547,7 @@ def main():
             return result
         if args.action == "recover":
             with open_log() as log, catalog_lock():
-                return recover(log, if_pending=args.if_pending)
+                return recover(log, if_pending=args.if_pending) or finish_pending_stops()
         if args.action == "prepare-sensor":
             with catalog_lock():
                 target = local_target()

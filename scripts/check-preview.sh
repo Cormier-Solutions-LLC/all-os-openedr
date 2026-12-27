@@ -4914,11 +4914,13 @@ with patch.object(policy, "local_enrollment", return_value=(target, None)), \
         patch.object(policy, "update_catalog") as write, patch.object(policy, "sync_directory") as sync, \
         patch.object(policy, "activate_catalog", return_value=0) as activate, \
         patch.object(policy, "require_signed_launch_policy") as launch_policy, \
-        patch.object(policy, "report_signed_stops", return_value=1) as stop, \
+        patch.object(policy, "save_pending_stop") as remember, \
+        patch.object(policy, "finish_pending_stops", return_value=1) as stop, \
+        patch.object(policy, "queue_policy_recovery") as retry, \
         patch.object(policy, "emit") as receipt:
     order = Mock()
     for name, method in (("write", write), ("sync", sync), ("activate", activate),
-                         ("launch_policy", launch_policy), ("stop", stop)):
+                         ("launch_policy", launch_policy), ("remember", remember), ("stop", stop), ("retry", retry)):
         order.attach_mock(method, name)
     assert policy.apply(None, None, None) == 0
     digest = hashlib.sha256(payload).hexdigest()
@@ -4933,18 +4935,42 @@ with patch.object(policy, "local_enrollment", return_value=(target, None)), \
     with patch.object(policy, "read_input", side_effect=[payload, b"signature"] * 3):
         order.reset_mock()
         assert policy.apply(None, None, None, stop_running=True) == 1
-        assert order.method_calls == [call.launch_policy(target), *publication, call.stop()]
+        assert order.method_calls == [
+            call.launch_policy(target), call.remember(digest, None), *publication, call.stop(), call.retry(),
+        ]
 
         order.reset_mock()
         activate.return_value = 2
         assert policy.apply(None, None, None, stop_running=True) == 2
-        assert order.method_calls == [call.launch_policy(target), *publication]
+        assert order.method_calls == [call.launch_policy(target), call.remember(digest, None), *publication]
 
         order.reset_mock()
         launch_policy.side_effect = policy.Rejected("wrong broker catalog")
         assert policy.apply(None, None, None, stop_running=True) == 1
         assert order.method_calls == [call.launch_policy(target)]
         assert receipt.call_args.args[0]["openedr_policy_reason"] == "wrong broker catalog"
+
+old_payload = json.dumps(old).encode()
+old_digest = hashlib.sha256(old_payload).hexdigest()
+with (patch.object(policy, "read_pending_stops", return_value={old_digest, "0" * 64}),
+      patch.object(policy, "update_catalog") as write, patch.object(policy, "sync_directory") as sync):
+    policy.save_pending_stop(digest, old_payload)
+    assert set(write.call_args.args[0].decode().splitlines()) == {old_digest, digest}
+    assert write.call_args.kwargs["destination"] == policy.PENDING_STOPS
+    sync.assert_called_once_with(policy.PENDING_STOPS.parent)
+
+with (patch.object(policy, "read_pending_stops", return_value={old_digest}),
+      patch.object(policy, "local_target", return_value=target),
+      patch.object(policy, "active_signed_catalog", return_value=(old_digest, old)) as latest,
+      patch.object(policy, "report_signed_stops", return_value=1) as stop,
+      patch.object(Path, "unlink") as remove, patch.object(policy, "sync_directory")):
+    assert policy.finish_pending_stops() == 1
+    stop.assert_called_once_with()
+    remove.assert_not_called()
+    latest.return_value = (digest, new)
+    assert policy.finish_pending_stops() == 0
+    stop.assert_called_once_with()
+    remove.assert_called_once_with()
 
 with (patch.object(policy, "local_enrollment", return_value=(target, None)),
       patch.object(policy, "read_checkpoint", return_value=(payload, new)),
