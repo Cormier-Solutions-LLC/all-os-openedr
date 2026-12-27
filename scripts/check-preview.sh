@@ -3262,8 +3262,35 @@ with patch("all_os_openedr.launch_broker.PEER", SimpleNamespace(size=struct.calc
         service(worker, intake_only=True)
         assert receive_message(peer, 1)["exit_code"] == 0
         snapshot.assert_called_once_with(policy["filesystem"], policy["uuid"], "downloads/alex", intake_path, 1000,
-                                         identity=None)
+                                         identity=None, require_executable=False)
         assert run_download.call_args.args[0] == "sealed"
+    shell_request = {**intake_request, "intake_shell": True, "interactive": True, "split_output": True,
+                     "terminal_selection": "a" * 64}
+    for change in ({"terminal_selection": None}, {"split_output": False}, {"bash_operand": True}):
+        peer, worker = socket.socketpair()
+        with peer, worker:
+            send_message(peer, {**shell_request, **change})
+            service(worker, intake_only=True)
+            assert receive_message(peer, 1)["reason"] == "invalid_request"
+    for data, interpreter in ((b"printf hello\n", "bash"), (b"#!/bin/dash\nexit 0\n", None),
+                              (b"\x7fELF example", None), (b"printf binary\0", "blocked")):
+        peer, worker = socket.socketpair()
+        with (peer, worker, sealed_snapshot("intake-shell-test", (data,)) as sealed,
+              patch("all_os_openedr.launch_broker.intake_snapshot", return_value=nullcontext(sealed)) as opened,
+              patch("all_os_openedr.launch_broker.receive_pipes", return_value=nullcontext((3, 4, 5)))):
+            run_download.reset_mock()
+            send_message(peer, shell_request)
+            service(worker, intake_only=True)
+            opened.assert_called_once_with(policy["filesystem"], policy["uuid"], "downloads/alex", intake_path, 1000,
+                                           identity="a" * 64, require_executable=True)
+            if interpreter == "blocked":
+                assert receive_message(peer, 1)["reason"] == "invalid_download_intake"
+                run_download.assert_not_called()
+            else:
+                ready = b'{"ready_for_io":true}\n'
+                assert peer.recv(len(ready)) == ready
+                assert receive_message(peer, 1)["exit_code"] == 0
+                assert run_download.call_args.args[1].script_operand == interpreter
     for grants, graphical, expected in (([1000], True, True), ([1001], True, False), ([1000], False, False)):
         configured = parse_policy({**intake_policy, "download_uids": [1000, 1001],
                                    "download_graphical": True, "download_x11_uids": grants,
