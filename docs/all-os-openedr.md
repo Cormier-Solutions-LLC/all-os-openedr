@@ -1234,6 +1234,15 @@ The Debian 13 lab verified the default with NFSv4.2 and `sec=krb5p`. Its server 
 
 To keep selected NFS clients writable, pass `--write-client ADDRESS_OR_CIDR` for each writer. The writer networks must be entirely covered by the `--allow-client` addresses and ranges. All other approved clients are read-only. Review the generated rules and apply the same export-table procedure above. Verify reads and denied writes from an unselected client on an existing mount, and a successful write from an approved client. The address list identifies clients, and the configured authentication flavor and backing file permissions still apply.
 
+To revoke selected clients' write access on an active export, save its existing fragment. Generate and install a reviewed fragment with the same client selectors, authentication flavor, and export options, using `--write-client` for each retained writer. Apply it on the NFS server even if Wazuh is offline.
+
+```sh
+sudo all-os-openedr-nfs-policy --directory /srv/protected-archive \
+    --revoke-writes /etc/exports.d/protected-archive.exports
+```
+
+The command applies read-only changes and verifies the selected export and the other entries in the live table. It rejects a fragment that adds a writer or places a read-only network entirely within a retained writer network. Where a broader reader overlaps a narrower writer, the writer may briefly see read-only access while the server restores rule precedence. Verify reads and failed writes from a revoked client on both its existing mount and a fresh mount. Also verify an approved client can still write. If needed, reinstall the saved fragment and run `--restore-writes`.
+
 ### Enforce writer authorization on a Samba server
 
 On a standalone Samba server running Debian 13, configure separate Unix reader and writer groups and give authenticated Samba accounts only the membership they need. Samba checks writer-group membership on the server, so onboarding the SMB client to OpenEDR is optional for this control. The backing filesystem must also grant writes to approved identities. Keep the protected data out of any other export that grants broader writes.
