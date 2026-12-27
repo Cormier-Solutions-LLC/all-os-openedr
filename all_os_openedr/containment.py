@@ -937,6 +937,9 @@ def contain_snapshot(snapshot, options, event, report, *, delegated, streams=Non
 
             digests = sorted({event["openedr_executable_sha256"], *member_digests})
             control = resources.enter_context(stop_control(launch_id, describe, lambda: live_anchor, digests))
+            if control is None:
+                report(event, "blocked", "control_unavailable")
+                return LAUNCH_FAILED
 
         def check_cancelled():
             if control is not None:

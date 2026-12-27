@@ -37,6 +37,7 @@ from .launch_broker import (
     DOWNLOAD_FILE_OPTIONS, INTAKE_CATALOG_PATH, MANAGED_BASH, MANAGED_BASH_PATHS, MAX_POLICY, POLICY_PATH,
     TERMINAL_SCOPE_PATH, parse_policy,
 )
+from .response import stop_containment_account
 
 
 NATIVE_WITHDRAWAL_REBOOT = Path("/run/all-os-openedr-native-withdrawal-reboot")
@@ -584,6 +585,10 @@ def withdraw(account):
         policy["download_pending_uids"] = sorted([*pending, uid])
         policy["download_withdrawing_uid"] = uid
         contents = write_launch_policy(policy, broker, group, previous=contents)
+    stops = stop_containment_account(uid)
+    if stops["unconfirmed"]:
+        launches = ", ".join(stops["unconfirmed"])
+        raise ValueError(f"Account launch access stays blocked. Retry withdrawal after checking these launches: {launches}")
     if boot == native and boot != reduced:
         # The running kernel retains these rules until reboot. Publish the barrier before changing disk state.
         published_file(NATIVE_WITHDRAWAL_REBOOT, 0o600, contents=b"native withdrawal requires reboot\n")
@@ -624,6 +629,7 @@ def withdraw(account):
         viewer["uids"] = [allowed for allowed in viewer["uids"] if allowed != uid]
     write_launch_policy(policy, broker, group, previous=contents)
     print(json.dumps({"status": "withdrawn", "user": account.pw_name,
+                      "stopped_launches": stops["stopped"],
                       "retained_intake": str(Path(filesystem) / intake), "boot_policy": str(BOOT_POLICY)}))
 
 

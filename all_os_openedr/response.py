@@ -781,21 +781,34 @@ def stop_containment_digest(digest):
 
 
 def stop_containment_digests(denied):
-    stopped, unconfirmed = [], []
     if not denied:
-        return {"stopped": stopped, "unconfirmed": unconfirmed}
+        return {"stopped": [], "unconfirmed": []}
+
+    def matches_denial(launch_id, details):
+        measured = details["sha256"]
+        if measured in denied:
+            return True
+        digests = read_control_record(launch_id, DIGESTS, DIGESTS_LIMIT)
+        require(isinstance(digests, list) and all(matches(SHA256, item) for item in digests)
+                and measured in digests, "invalid_launch_digests")
+        return not denied.isdisjoint(digests)
+
+    return stop_matching_containment(matches_denial)
+
+
+def stop_containment_account(uid):
+    return stop_matching_containment(lambda _launch_id, details: details["requester_uid"] == uid)
+
+
+def stop_matching_containment(selected):
+    stopped, unconfirmed = [], []
     private_directory(STATE)
     private_directory(LOG.parent)
     _, candidates = containment_socket_ids()
     for launch_id in candidates:
         try:
-            measured = inspect_containment_launch(launch_id)["sha256"]
-            if measured not in denied:
-                digests = read_control_record(launch_id, DIGESTS, DIGESTS_LIMIT)
-                require(isinstance(digests, list) and all(matches(SHA256, item) for item in digests)
-                        and measured in digests, "invalid_launch_digests")
-                if denied.isdisjoint(digests):
-                    continue
+            if not selected(launch_id, inspect_containment_launch(launch_id)):
+                continue
             apply_containment_stop({"action": "local-stop", "launch_id": launch_id}, report=False)
         except (OSError, ValueError) as error:
             if not isinstance(error, ValueError) or str(error) != "launch_not_running":
