@@ -15,7 +15,7 @@ rawtracepoint:sched_process_exec
   $program = str(((struct linux_binprm *)arg2)->filename);
   if ($program == "/run/openedr/program" || $program == "/bin/dash" || $program == "/bin/bash" ||
       $program == "/usr/bin/python3.13" || $program == "/usr/bin/node" || $program == "/usr/bin/perl" ||
-      $program == "/usr/bin/ruby3.3") {
+      $program == "/usr/bin/ruby3.3" || $program == "/usr/bin/zsh") {
     @mount_namespace[curtask->sessionid] = curtask->nsproxy->mnt_ns->ns.inum;
   }
 }
