@@ -66,6 +66,11 @@ PYTHON_LIBRARIES = (
 PERL_EXECUTABLE = Path("/usr/bin/perl")
 PERL_BASE = DEBIAN_AMD64_LIBRARIES / "perl-base"
 PERL_LIBCRYPT = str(DEBIAN_AMD64_LIBRARIES / "libcrypt.so.1")
+RUBY_EXECUTABLE = Path("/usr/bin/ruby3.3")
+RUBY_MODULES = (Path("/usr/lib/ruby/3.3.0"), DEBIAN_AMD64_LIBRARIES / "ruby/3.3.0")
+RUBY_LIBRARIES = tuple(str(DEBIAN_AMD64_LIBRARIES / library) for library in (
+    "libruby-3.3.so.3.3", "libz.so.1", "libgmp.so.10", "libcrypt.so.1",
+))
 NODE_EXECUTABLE = Path("/usr/bin/node")
 NODE_LIBRARIES = tuple(str(DEBIAN_AMD64_LIBRARIES / name) for name in (
     "libnode.so.115", "libz.so.1", "libuv.so.1", "libbrotlidec.so.1", "libbrotlienc.so.1",
@@ -90,6 +95,10 @@ SCRIPT_PATHS = {
     b"/usr/bin/python3.13": "python3.13",
     b"/usr/bin/perl": "perl",
     b"/bin/perl": "perl",
+    b"/bin/ruby": "ruby",
+    b"/usr/bin/ruby": "ruby",
+    b"/bin/ruby3.3": "ruby",
+    b"/usr/bin/ruby3.3": "ruby",
     b"/bin/node": "node",
     b"/usr/bin/node": "node",
     b"/bin/nodejs": "node",
@@ -97,13 +106,14 @@ SCRIPT_PATHS = {
 }
 SCRIPT_NAMES = {
     b"sh": "dash", b"dash": "dash", b"bash": "bash", b"python3": "python3.13", b"python3.13": "python3.13",
-    b"node": "node", b"nodejs": "node", b"perl": "perl",
+    b"node": "node", b"nodejs": "node", b"perl": "perl", b"ruby": "ruby", b"ruby3.3": "ruby",
 }
 SCRIPT_OPTIONS = {
     "dash": (b"-e", b"-u", b"-eu", b"-ue"),
     "bash": (b"-e", b"-u", b"-eu", b"-ue"),
     "python3.13": (b"-u",),
     "perl": (b"-w",),
+    "ruby": (),
     "node": (),
 }
 
@@ -398,6 +408,33 @@ def perl_runtime_bindings():
             "--ro-bind", str(PERL_BASE), str(PERL_BASE), *runtime_library_bindings((PERL_LIBCRYPT,))]
 
 
+def ruby_runtime_bindings():
+    if not RUBY_EXECUTABLE.is_file() or not os.access(RUBY_EXECUTABLE, os.X_OK):
+        raise ValueError("The Debian Ruby interpreter must be executable")
+    bindings = []
+    for path in (RUBY_EXECUTABLE, *RUBY_MODULES):
+        if path.resolve(strict=True) != path:
+            raise ValueError(f"The Debian Ruby runtime requires a canonical path: {path}")
+        trusted_file(path)
+        bindings.extend(("--ro-bind", str(path), str(path)))
+    def walk_error(error):
+        raise error
+
+    for path in RUBY_MODULES:
+        if not path.is_dir():
+            raise ValueError(f"The Debian Ruby standard library is missing: {path}")
+        for folder, directories, files in os.walk(path, onerror=walk_error):
+            for name in (*directories, *files):
+                member = Path(folder) / name
+                metadata = member.lstat()
+                symlink = stat.S_ISLNK(metadata.st_mode)
+                if metadata.st_uid != 0 or (not symlink and metadata.st_mode & 0o022):
+                    raise ValueError(f"Expected a root-controlled Debian Ruby library member: {member}")
+                if not (stat.S_ISDIR(metadata.st_mode) or stat.S_ISREG(metadata.st_mode) or symlink):
+                    raise ValueError(f"Unexpected Ruby library member type: {member}")
+    return [*bindings, *runtime_library_bindings(RUBY_LIBRARIES)]
+
+
 def sealed_inline_entrypoint(entrypoint, fd, switch, name):
     # Pass the sealed source as one native interpreter argument, without changing stdin.
     bootstrap = (f'exec 3<{PROGRAM} || exit {LAUNCH_FAILED}; '
@@ -414,6 +451,7 @@ def sandbox(snapshot, arguments, timeout, script, on_created, *, streams=None, d
     python = script is not None and script[0] == "python3.13"
     perl = script is not None and script[0] == "perl"
     node = script is not None and script[0] == "node"
+    ruby = script is not None and script[0] == "ruby"
     if python:
         try:
             bindings = python_runtime_bindings()
@@ -432,6 +470,12 @@ def sandbox(snapshot, arguments, timeout, script, on_created, *, streams=None, d
         except (OSError, ValueError, RuntimeError):
             return LAUNCH_FAILED, "perl_runtime_unavailable", None
         libraries = tuple(library for library in libraries if library != PERL_LIBCRYPT)
+    if ruby:
+        try:
+            bindings = ruby_runtime_bindings()
+        except (OSError, ValueError, RuntimeError):
+            return LAUNCH_FAILED, "ruby_runtime_unavailable", None
+        libraries = tuple(library for library in libraries if library not in RUBY_LIBRARIES)
     if libraries:
         try:
             bindings.extend(runtime_library_bindings(libraries))
@@ -489,6 +533,9 @@ def sandbox(snapshot, arguments, timeout, script, on_created, *, streams=None, d
                     entrypoint.append(script[1][1])
             else:
                 entrypoint.extend((*script[1], "--", PROGRAM))
+        elif ruby:
+            permissions = "0444"
+            entrypoint = [str(RUBY_EXECUTABLE), "--disable=gems,rubyopt", "--", PROGRAM]
         elif node:
             permissions = "0444"
             entrypoint = [str(NODE_EXECUTABLE), "--jitless", "--no-expose-wasm", "--no-addons",
@@ -753,7 +800,7 @@ def contain_snapshot(snapshot, options, event, report, *, delegated, streams=Non
         if script[0] == "node" and not getattr(options, "allow_node", False):
             report(event, "blocked", "interpreter_not_allowed")
             return LAUNCH_FAILED
-        if script[0] == "perl" and not getattr(options, "allow_perl", False):
+        if script[0] in ("perl", "ruby") and not getattr(options, f"allow_{script[0]}", False):
             report(event, "blocked", "interpreter_not_allowed")
             return LAUNCH_FAILED
     creation = {}
@@ -996,6 +1043,7 @@ def main():
     parser.add_argument("--timeout", type=int, metavar="SECONDS", default=30)
     parser.add_argument("--allow-python", action="store_true", help="allow contained Debian Python 3.13 scripts")
     parser.add_argument("--allow-node", action="store_true", help="allow contained Debian Node.js scripts")
+    parser.add_argument("--allow-ruby", action="store_true", help="allow contained Debian Ruby scripts")
     parser.add_argument("--allow-perl", action="store_true", help="allow contained Debian base Perl scripts")
     parser.add_argument("program", type=Path)
     parser.add_argument("arguments", nargs=argparse.REMAINDER)

@@ -1,6 +1,7 @@
 """Render or verify a Debian AppArmor policy for a managed workload."""
 
 import argparse
+from itertools import product
 import ctypes
 import os
 import platform
@@ -110,13 +111,14 @@ def render_profile(name, executables, libraries, reads, writes, protected_trees=
     return "\n".join(lines)
 
 
-def render_workspace_interpreters(folders, *, include_node=False, include_perl=False, standalone=True):
+def render_workspace_interpreters(folders, *, include_node=False, include_perl=False, include_ruby=False, standalone=True):
     node = ",node,nodejs" if include_node else ""
     perl = ",perl,perl5.40.1,perl5.40-x86_64-linux-gnu" if include_perl else ""
+    ruby = ",ruby,ruby3.3" if include_ruby else ""
     lines = [
         "abi <abi/4.0>,",
         "",
-        f"profile {WORKSPACE_STOCK} /{{usr/,}}bin/{{bash,dash,python3.13{node}{perl}}} flags=(enforce) {{",
+        f"profile {WORKSPACE_STOCK} /{{usr/,}}bin/{{bash,dash,python3.13{node}{perl}{ruby}}} flags=(enforce) {{",
         "  allow all,",
         "  /** pux,",
     ]
@@ -158,13 +160,14 @@ def render_workspace_interpreters(folders, *, include_node=False, include_perl=F
 
 def parse_workspace_interpreters(profile):
     folders = sorted(set(re.findall(r'^  deny "([^"\n]+)/\*\*" r,$', profile, re.MULTILINE)))
-    for node, perl in ((False, False), (True, False), (False, True), (True, True)):
-        current = render_workspace_interpreters(folders, include_node=node, include_perl=perl)
-        prior = render_workspace_interpreters(folders, include_node=node, include_perl=perl, standalone=False)
+    for node, perl, ruby in product((False, True), repeat=3):
+        included = {"include_node": node, "include_perl": perl, "include_ruby": ruby}
+        current = render_workspace_interpreters(folders, **included)
+        prior = render_workspace_interpreters(folders, standalone=False, **included)
         # The oldest generated profile lacked mediation for sealed ELF snapshots.
         legacy = prior.replace(",attach_disconnected,mediate_deleted)", ",attach_disconnected)", 1)
         if folders and profile in (current, prior, legacy):
-            return folders, node, perl
+            return folders, node, perl, ruby
     raise ValueError("Existing workspace AppArmor policy differs from the generated policy")
 
 
@@ -175,7 +178,7 @@ def active_interpreter_folders(downloads):
 
 def workspace_runtime_grants(downloads):
     accounts = active_interpreter_folders(downloads).keys()
-    return {runtime for runtime in ("node", "perl") if not accounts.isdisjoint(downloads.get(f"{runtime}_uids", ()))}
+    return {runtime for runtime in ("node", "perl", "ruby") if not accounts.isdisjoint(downloads.get(f"{runtime}_uids", ()))}
 
 
 def workspace_profile_labels(*, standalone=True):

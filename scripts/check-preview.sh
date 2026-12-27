@@ -2324,6 +2324,10 @@ for header, expected in (
     (b"#!/usr/bin/env perl -w\n", None),
     (b"#!/usr/bin/perl -I.\n", None),
     (b"#!/usr/local/bin/perl\n", None),
+    (b"#!/usr/bin/ruby\n", ("ruby", ())),
+    (b"#!/usr/bin/env ruby3.3\n", ("ruby", ())),
+    (b"#!/usr/bin/ruby -rfixture\n", None),
+    (b"#!/usr/local/bin/ruby\n", None),
     (b"#!/usr/bin/node\n", ("node", ())),
     (b"#!/usr/bin/env nodejs\n", ("node", ())),
     (b"#!/usr/bin/node --require\n", None),
@@ -2349,7 +2353,8 @@ assert parse_policy({**download_policy, "download_node_uids": [1000]})[-1]["node
 assert parse_policy({**policy, "applications": {"fixture": {**policy["applications"]["fixture"], "node": True}}})[3]["fixture"]["node"]
 assert parse_policy({**download_policy, "download_perl_uids": [1000]})[-1]["perl_uids"] == [1000]
 assert parse_policy({**policy, "applications": {"fixture": {**policy["applications"]["fixture"], "perl": True}}})[3]["fixture"]["perl"]
-for key in ("download_node_uids", "download_perl_uids"):
+assert parse_policy({**download_policy, "download_ruby_uids": [1000]})[-1]["ruby_uids"] == [1000]
+for key in ("download_node_uids", "download_perl_uids", "download_ruby_uids"):
     for invalid in (True, [0], [1001], [1000, 1000]):
         try:
             parse_policy({**download_policy, key: invalid})
@@ -4819,9 +4824,9 @@ standalone_rules = profile.split(f"profile {standalone_profile} ", 1)[1]
 assert "  /** ix," in standalone_rules and "  deny change_profile," in standalone_rules
 assert '  deny "/home/alex/Apps/**" r,' in standalone_rules
 prior_profile = enrollment.render_workspace_interpreters(("/home/alex/Project ws", "/home/alex/Apps"), standalone=False)
-assert enrollment.parse_workspace_interpreters(prior_profile) == (["/home/alex/Apps", "/home/alex/Project ws"], False, False)
+assert enrollment.parse_workspace_interpreters(prior_profile) == (["/home/alex/Apps", "/home/alex/Project ws"], False, False, False)
 assert enrollment.parse_workspace_interpreters(prior_profile.replace(",mediate_deleted)", ")", 1)) == (
-    ["/home/alex/Apps", "/home/alex/Project ws"], False, False,
+    ["/home/alex/Apps", "/home/alex/Project ws"], False, False, False,
 )
 node_profile = enrollment.render_workspace_interpreters(("/home/alex/Apps",), include_node=True)
 assert "/{usr/,}bin/{bash,dash,python3.13,node,nodejs} flags=(enforce)" in node_profile
@@ -4830,9 +4835,12 @@ perl_profile = enrollment.render_workspace_interpreters(("/home/alex/Apps",), in
 assert "/{usr/,}bin/{bash,dash,python3.13,node,nodejs,perl,perl5.40.1,perl5.40-x86_64-linux-gnu}" in perl_profile
 assert '  deny "/home/alex/Apps/**" r,' in perl_profile
 assert not any("perl" in line and line.endswith(" ix,") for line in perl_profile.splitlines())
-assert enrollment.parse_workspace_interpreters(profile) == (["/home/alex/Apps", "/home/alex/Project ws"], False, False)
-assert enrollment.parse_workspace_interpreters(node_profile) == (["/home/alex/Apps"], True, False)
-assert enrollment.parse_workspace_interpreters(perl_profile) == (["/home/alex/Apps"], True, True)
+assert enrollment.parse_workspace_interpreters(profile) == (["/home/alex/Apps", "/home/alex/Project ws"], False, False, False)
+assert enrollment.parse_workspace_interpreters(node_profile) == (["/home/alex/Apps"], True, False, False)
+assert enrollment.parse_workspace_interpreters(perl_profile) == (["/home/alex/Apps"], True, True, False)
+ruby_profile = enrollment.render_workspace_interpreters(("/home/alex/Apps",), include_ruby=True)
+assert "/{usr/,}bin/{bash,dash,python3.13,ruby,ruby3.3} flags=(enforce)" in ruby_profile
+assert enrollment.parse_workspace_interpreters(ruby_profile) == (["/home/alex/Apps"], False, False, True)
 
 with tempfile.TemporaryDirectory() as directory:
     launch_policy = Path(directory) / "launch.json"
@@ -4863,7 +4871,7 @@ with tempfile.TemporaryDirectory() as directory:
         health.return_value = "workspace_not_covered"
         enrollment.refresh_workspace_apparmor()
         install.assert_called_once_with(["/home/alex/Downloads"], include_node=False, include_perl=True,
-                                        preserve_folders=True)
+                                        include_ruby=False, preserve_folders=True)
 
 with tempfile.TemporaryDirectory() as directory:
     installed = Path(directory) / "all-os-openedr-workspace"
