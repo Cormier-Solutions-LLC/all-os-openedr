@@ -479,7 +479,7 @@ def parse_policy(value):
     for name, app in applications.items():
         if (not APPLICATION.fullmatch(name) or not isinstance(app, dict)
                 or not required <= app.keys() <= required.union(
-                    boolean_options, {"libraries", "intake_document", "viewer_session_seconds"},
+                    boolean_options, {"libraries", "intake_document", "viewer_session_seconds", "graphical_session_seconds"},
                 )
                 or any(type(app.get(key, False)) is not bool for key in boolean_options)):
             raise ValueError("Invalid application policy")
@@ -501,6 +501,11 @@ def parse_policy(value):
             if ("intake_document" not in app or not app.get("graphical") or type(duration) is not int
                     or not LAUNCH_TIMEOUT <= duration <= MAX_GRAPHICAL_SESSION):
                 raise ValueError("Only a graphical intake viewer can have a 30 to 600 second session")
+        if "graphical_session_seconds" in app:
+            duration = app["graphical_session_seconds"]
+            if ("intake_document" in app or not app.get("graphical") or type(duration) is not int
+                    or not LAUNCH_TIMEOUT <= duration <= MAX_GRAPHICAL_SESSION):
+                raise ValueError("Only a named graphical application can have a 30 to 600 second graphical session")
         if app.get("desktop_default"):
             if "intake_document" not in app or not (app.get("interactive") or app.get("graphical")):
                 raise ValueError("A default desktop viewer needs an intake format and a display mode")
@@ -1609,10 +1614,8 @@ def service(connection, *, intake_only=False, audit_sink=None):
         event["openedr_containment_document_count"] = document_count
     timeout = LAUNCH_TIMEOUT
     if "graphical" in requested:
-        if download:
-            timeout = app.get("graphical_session_seconds", LAUNCH_TIMEOUT)
-        elif intake_viewer:
-            timeout = app.get("viewer_session_seconds", LAUNCH_TIMEOUT)
+        duration_field = "viewer_session_seconds" if intake_viewer else "graphical_session_seconds"
+        timeout = app.get(duration_field, LAUNCH_TIMEOUT)
     options = SimpleNamespace(
         catalog=catalog, arguments=request.get("arguments", app["arguments"]),
         audit_sink=audit_sink,
@@ -2316,7 +2319,7 @@ def client_main(args=None, *, input_enabled=True, expected_document=None, report
                         print("Contained application exceeded the 256 KiB output limit", file=sys.stderr)
                     return LAUNCH_FAILED
                 response_timeout = LAUNCH_TIMEOUT + 10
-                if options.graphical and (options.download is not None or intake_document is not None):
+                if options.graphical:
                     response_timeout = MAX_GRAPHICAL_SESSION + 20
                 prefix = b""
                 if announce_viewer:
