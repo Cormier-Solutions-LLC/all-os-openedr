@@ -16,6 +16,7 @@ WORKSPACE_STOCK = "all-os-openedr-workspace-stock"
 AA_MAY_WRITE = 1 << 1
 AA_MAY_READ = 1 << 2
 AA_MAY_APPEND = 1 << 3
+RECOVERY_TRANSITION_DENIAL = "  deny change_profile -> all-os-openedr-policy-recovery,"
 WORKSPACE_STANDALONE = "all-os-openedr-workspace-standalone"
 WORKSPACE_LAUNCHERS = (
     ("all-os-openedr-workspace-client", "/usr/bin/all-os-openedr-run", "enforce"),
@@ -133,6 +134,7 @@ def render_workspace_interpreters(folders, *, include_node=False, include_perl=F
         restrictions.append(f'  deny "{folder}/**" r,')
     if standalone:
         lines.append(f"  deny change_profile -> {WORKSPACE_STANDALONE},")
+    lines.append(RECOVERY_TRANSITION_DENIAL)
     lines.extend(restrictions)
     lines.append("}")
     for name, path, flags in WORKSPACE_LAUNCHERS:
@@ -166,7 +168,9 @@ def parse_workspace_interpreters(profile):
         prior = render_workspace_interpreters(folders, standalone=False, **included)
         # The oldest generated profile lacked mediation for sealed ELF snapshots.
         legacy = prior.replace(",attach_disconnected,mediate_deleted)", ",attach_disconnected)", 1)
-        if folders and profile in (current, prior, legacy):
+        formats = (current, prior, legacy)
+        if folders and any(profile in (candidate, candidate.replace(RECOVERY_TRANSITION_DENIAL + "\n", "", 1))
+                           for candidate in formats):
             return folders, node, perl, ruby
     raise ValueError("Existing workspace AppArmor policy differs from the generated policy")
 

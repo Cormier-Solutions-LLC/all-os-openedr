@@ -5180,6 +5180,10 @@ assert "/{usr/,}bin/{bash,dash,python3.13,node,nodejs,perl,perl5.40.1,perl5.40-x
 assert '  deny "/home/alex/Apps/**" r,' in perl_profile
 assert not any("perl" in line and line.endswith(" ix,") for line in perl_profile.splitlines())
 assert enrollment.parse_workspace_interpreters(profile) == (["/home/alex/Apps", "/home/alex/Project ws"], False, False, False)
+assert enrollment.RECOVERY_TRANSITION_DENIAL in profile
+assert enrollment.parse_workspace_interpreters(profile.replace(enrollment.RECOVERY_TRANSITION_DENIAL + "\n", "", 1)) == (
+    ["/home/alex/Apps", "/home/alex/Project ws"], False, False, False,
+)
 assert enrollment.parse_workspace_interpreters(node_profile) == (["/home/alex/Apps"], True, False, False)
 assert enrollment.parse_workspace_interpreters(perl_profile) == (["/home/alex/Apps"], True, True, False)
 ruby_profile = enrollment.render_workspace_interpreters(("/home/alex/Apps",), include_ruby=True)
@@ -5258,8 +5262,11 @@ with tempfile.TemporaryDirectory() as directory:
 
 with tempfile.TemporaryDirectory() as directory:
     launch_policy = Path(directory) / "launch.json"
+    workspace_policy = Path(directory) / "all-os-openedr-workspace"
+    workspace_policy.write_text(profile + "\n")
     downloads = {"folders": {"1000": ["/home/alex/Downloads"]}, "pending_uids": [1000]}
     with (patch.object(enrollment, "POLICY_PATH", launch_policy),
+          patch.object(enrollment, "WORKSPACE_POLICY", workspace_policy),
           patch.object(enrollment, "stored_policy", return_value=(b"", {"schema": 1})) as read,
           patch.object(enrollment, "parse_policy", return_value=(None, None, None, {}, downloads)),
           patch.object(enrollment, "workspace_health", return_value="enforcing") as health,
@@ -5499,6 +5506,9 @@ with (patch.object(enrollment, "broker_ids", return_value=(broker, 901)),
 PY
 grep -qx "AppArmorProfile=-all-os-openedr-workspace-standalone" "$work/package/usr/lib/systemd/system/all-os-openedr-health.service"
 cmp packaging/debian/all-os-openedr-workspace-recovery.service \
+    "$work/package/usr/lib/systemd/system/all-os-openedr-workspace-recovery.service"
+cmp packaging/debian/all-os-openedr-policy-recovery "$work/package/etc/apparmor.d/all-os-openedr-policy-recovery"
+grep -Fxq 'AppArmorProfile=all-os-openedr-policy-recovery' \
     "$work/package/usr/lib/systemd/system/all-os-openedr-workspace-recovery.service"
 for unit in all-os-openedr-health.service all-os-openedr-health.timer all-os-openedr-removable-storage.service \
     all-os-openedr-removable-copies.service all-os-openedr-tcp.service all-os-openedr-dns.service \
