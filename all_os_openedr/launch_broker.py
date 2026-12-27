@@ -358,7 +358,7 @@ def parse_policy(value):
     staged = {"filesystem", "uuid", "applications"}
     download_settings = {"download_uids", "download_libraries", "download_python", "download_python_uids", "download_node_uids",
                          "download_node_project_folders", "download_ruby_project_folders", "download_perl_uids", "download_ruby_uids",
-                         "download_shell_tools_uids",
+                         "download_shell_tools_uids", "download_zsh_uids",
                          "download_intakes", "download_pending_uids", "download_withdrawing_uid", "download_native",
                          "download_graphical", "download_graphical_session_seconds", "download_x11_uids",
                          "download_graphical_folders", "download_workspace_folders",
@@ -393,7 +393,7 @@ def parse_policy(value):
                 or len(set(python_uids)) != len(python_uids) or not set(python_uids) <= set(download_uids)):
             raise ValueError("Python requires a list of enrolled download UIDs or the legacy global permission")
         download_app["python_uids"] = python_uids
-    for key, runtime in (("node_uids", "Node.js"), ("perl_uids", "Perl"), ("ruby_uids", "Ruby"),
+    for key, runtime in (("node_uids", "Node.js"), ("perl_uids", "Perl"), ("ruby_uids", "Ruby"), ("zsh_uids", "Zsh"),
                          ("shell_tools_uids", "Shell tools")):
         if f"download_{key}" in value:
             uids = value[f"download_{key}"]
@@ -498,7 +498,8 @@ def parse_policy(value):
     if not isinstance(applications, dict):
         raise ValueError("Invalid launch policy applications")
     required = {"program", "uids", "arguments"}
-    boolean_options = (*IO_OPTIONS, "python", "node", "perl", "ruby", "contain_only", "desktop_default", "x11", "shell_tools")
+    boolean_options = (*IO_OPTIONS, "python", "node", "perl", "ruby", "zsh", "contain_only",
+                       "desktop_default", "x11", "shell_tools")
     desktop_defaults = set()
     for name, app in applications.items():
         if (not APPLICATION.fullmatch(name) or not isinstance(app, dict)
@@ -1657,6 +1658,7 @@ def service(connection, *, intake_only=False, audit_sink=None):
         allow_node=app.get("node", False) or uid in app.get("node_uids", ()),
         allow_perl=app.get("perl", False) or uid in app.get("perl_uids", ()),
         allow_ruby=app.get("ruby", False) or uid in app.get("ruby_uids", ()),
+        allow_zsh=app.get("zsh", False) or uid in app.get("zsh_uids", ()),
         allow_shell_tools=app.get("shell_tools", False) or uid in app.get("shell_tools_uids", ()),
     )
     if python_console or terminal_console:

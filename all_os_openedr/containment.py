@@ -68,6 +68,8 @@ PYTHON_LIBRARIES = (
     str(DEBIAN_AMD64_LIBRARIES / "libexpat.so.1"),
     str(DEBIAN_AMD64_LIBRARIES / "libz.so.1"),
 )
+ZSH_EXECUTABLE = Path("/usr/bin/zsh")
+ZSH_LIBRARIES = tuple(str(DEBIAN_AMD64_LIBRARIES / name) for name in ("libcap.so.2", "libtinfo.so.6"))
 PERL_EXECUTABLE = Path("/usr/bin/perl")
 PERL_BASE = DEBIAN_AMD64_LIBRARIES / "perl-base"
 PERL_LIBCRYPT = str(DEBIAN_AMD64_LIBRARIES / "libcrypt.so.1")
@@ -107,6 +109,8 @@ SCRIPT_PATHS = {
     b"/usr/bin/dash": "dash",
     b"/bin/bash": "bash",
     b"/usr/bin/bash": "bash",
+    b"/bin/zsh": "zsh",
+    b"/usr/bin/zsh": "zsh",
     b"/bin/python3": "python3.13",
     b"/usr/bin/python3": "python3.13",
     b"/bin/python3.13": "python3.13",
@@ -124,11 +128,12 @@ SCRIPT_PATHS = {
 }
 SCRIPT_NAMES = {
     b"sh": "dash", b"dash": "dash", b"bash": "bash", b"python3": "python3.13", b"python3.13": "python3.13",
-    b"node": "node", b"nodejs": "node", b"perl": "perl", b"ruby": "ruby", b"ruby3.3": "ruby",
+    b"node": "node", b"nodejs": "node", b"perl": "perl", b"ruby": "ruby", b"ruby3.3": "ruby", b"zsh": "zsh",
 }
 SCRIPT_OPTIONS = {
     "dash": (b"-e", b"-u", b"-eu", b"-ue"),
     "bash": (b"-e", b"-u", b"-eu", b"-ue"),
+    "zsh": (b"-e", b"-u", b"-eu", b"-ue"),
     "python3.13": (b"-u",),
     "perl": (b"-w",),
     "ruby": (),
@@ -404,6 +409,15 @@ def python_runtime_bindings():
             "--ro-bind", str(PYTHON_STDLIB), str(PYTHON_STDLIB)]
 
 
+def zsh_runtime_bindings():
+    if ZSH_EXECUTABLE.resolve(strict=True) != ZSH_EXECUTABLE or not ZSH_EXECUTABLE.is_file():
+        raise ValueError("The Debian Zsh runtime requires a canonical executable")
+    trusted_file(ZSH_EXECUTABLE)
+    if not os.access(ZSH_EXECUTABLE, os.X_OK):
+        raise ValueError("The Debian Zsh interpreter must be executable")
+    return ["--ro-bind", str(ZSH_EXECUTABLE), str(ZSH_EXECUTABLE), *runtime_library_bindings(ZSH_LIBRARIES)]
+
+
 def node_runtime_bindings():
     if not os.access(NODE_EXECUTABLE, os.X_OK):
         raise ValueError("The Debian Node.js interpreter must be executable")
@@ -485,6 +499,7 @@ def sandbox(snapshot, arguments, timeout, script, on_created, *, streams=None, d
     perl = script is not None and script[0] == "perl"
     node = script is not None and script[0] == "node"
     ruby = script is not None and script[0] == "ruby"
+    zsh = script is not None and script[0] == "zsh"
     if python:
         try:
             bindings = python_runtime_bindings()
@@ -509,6 +524,12 @@ def sandbox(snapshot, arguments, timeout, script, on_created, *, streams=None, d
         except (OSError, ValueError, RuntimeError):
             return LAUNCH_FAILED, "ruby_runtime_unavailable", None
         libraries = tuple(library for library in libraries if library not in RUBY_LIBRARIES)
+    if zsh:
+        try:
+            bindings = zsh_runtime_bindings()
+        except (OSError, ValueError, RuntimeError):
+            return LAUNCH_FAILED, "zsh_runtime_unavailable", None
+        libraries = tuple(library for library in libraries if library not in ZSH_LIBRARIES)
     if libraries:
         try:
             bindings.extend(runtime_library_bindings(libraries))
@@ -607,6 +628,9 @@ def sandbox(snapshot, arguments, timeout, script, on_created, *, streams=None, d
                 if script[1] == ("esm-file",):
                     program = PROGRAM + ".mjs"
                 entrypoint.extend(("--", program))
+        elif zsh:
+            permissions = "0444"
+            entrypoint = [str(ZSH_EXECUTABLE), "-f", *script[1], "--", PROGRAM]
         elif script is not None:
             shell, options = script
             permissions = "0444"
@@ -870,7 +894,7 @@ def contain_snapshot(snapshot, options, event, report, *, delegated, streams=Non
         if script[0] == "node" and not getattr(options, "allow_node", False):
             report(event, "blocked", "interpreter_not_allowed")
             return LAUNCH_FAILED
-        if script[0] in ("perl", "ruby") and not getattr(options, f"allow_{script[0]}", False):
+        if script[0] in ("perl", "ruby", "zsh") and not getattr(options, f"allow_{script[0]}", False):
             report(event, "blocked", "interpreter_not_allowed")
             return LAUNCH_FAILED
     shell_tools = script is not None and script[0] in ("dash", "bash") and getattr(options, "allow_shell_tools", False)
@@ -1135,6 +1159,7 @@ def main():
     parser.add_argument("--allow-python", action="store_true", help="allow contained Debian Python 3.13 scripts")
     parser.add_argument("--allow-node", action="store_true", help="allow contained Debian Node.js scripts")
     parser.add_argument("--allow-ruby", action="store_true", help="allow contained Debian Ruby scripts")
+    parser.add_argument("--allow-zsh", action="store_true", help="allow contained Debian Zsh scripts")
     parser.add_argument("--allow-perl", action="store_true", help="allow contained Debian base Perl scripts")
     parser.add_argument("--allow-shell-tools", action="store_true", help="allow cat, sort, and wc inside contained shell scripts")
     parser.add_argument("program", type=Path)

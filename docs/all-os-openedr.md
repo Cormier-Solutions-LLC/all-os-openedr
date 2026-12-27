@@ -930,6 +930,19 @@ In an enrolled foreground terminal, run `irb` or bare `ruby` without options to 
 
 Use `--deny-ruby` with the same enrollment command to withdraw the account's runtime permission. For a named broker application, set `"ruby": true`. For a standalone administered service, pass `--allow-ruby` to `all-os-openedr-launch`.
 
+#### Contain executable Zsh scripts
+
+Install Debian's `zsh` package on Debian 13 amd64. An administrator can grant an enrolled account permission to launch executable Zsh scripts in containment.
+
+```sh
+sudo all-os-openedr-enroll-intake workspace alex /home/alex/Projects --allow-zsh
+all-os-openedr-run --interactive --download /home/alex/Projects/tool.zsh --argument='literal argument'
+```
+
+The grant also covers executable Zsh scripts in the account's protected intake. Use `--intake-only` to select that route. Supported shebangs include `#!/bin/zsh`, `#!/usr/bin/zsh`, `#!/usr/bin/env zsh`, and `#!/usr/bin/env -S zsh -eu`. The broker verifies the local verdict for the sealed script, starts Debian Zsh with `-f`, and supplies a private scratch directory. The host's startup files, modules, and function directories stay outside the sandbox. Use Zsh builtins for standalone script operations. The enrolled workspace profile denies reads by stock Zsh. [Debian Zsh package](https://packages.debian.org/trixie/amd64/zsh) · [Zsh startup and options](https://manpages.debian.org/trixie/zsh/zsh.1.en.html)
+
+Use `--deny-zsh` with the same enrollment command to withdraw the runtime permission. For an administrator-staged broker application, set `"zsh": true`. For a standalone managed service, pass `--allow-zsh` to `all-os-openedr-launch`. The verdict and isolation checks work with Wazuh offline.
+
 #### Deny stock interpreter reads in enrolled workspaces
 
 On Debian 13 amd64 with AppArmor enabled at boot, workspace enrollment installs a generated profile before the broker registers an added path, including the first. Before enrolling, check for site profiles that already attach to the Debian Bash, Dash, Python 3.13, or optional interpreter binaries. The profile denies these interpreters file reads under enrolled paths, including data or configuration opened by a script running from another directory. Run scripts in those folders through All OS OpenEDR Bash or Nautilus to use the local catalog and containment. AppArmor suppresses routine read denial messages to bound log traffic. Broker verdicts remain in the local event log.
