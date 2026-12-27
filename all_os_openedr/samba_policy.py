@@ -1,4 +1,4 @@
-"""Render Samba writer authorization or activate an installed freeze or restore."""
+"""Render or activate authorization for an OpenEDR-managed Samba share."""
 
 import argparse
 import grp
@@ -121,7 +121,7 @@ def samba_command(tool, *arguments):
                           check=True, timeout=5, env={"PATH": "/usr/bin", "LC_ALL": "C"}).stdout
 
 
-def verify_share_policy(name, *, restore=False):
+def verify_share_policy(name, *, mode="freeze"):
     sections = {}
     settings = {}
     for line in samba_command("testparm", "-s", "-v", str(SMB_CONFIG)).splitlines():
@@ -143,7 +143,7 @@ def verify_share_policy(name, *, restore=False):
             or effective.get("guest ok", "").casefold() != "no" or effective.get("server smb encrypt") != "required"
             or any(effective.get(key) != "" for key in ("admin users", "force user", "force group"))):
         raise ValueError(f"Expected an encrypted, authenticated Samba share with read-only access by default: {name}")
-    if restore:
+    if mode == "restore":
         # The renderer places the writer group second in valid users and emits
         # either that group or an explicit list of its current members.
         groups = re.split(r"[\s,]+", sections[name].get("valid users", "").strip())
@@ -158,20 +158,40 @@ def verify_share_policy(name, *, restore=False):
                 selected_writers(re.split(r"[\s,]+", entries), writers)
         except argparse.ArgumentTypeError as error:
             raise ValueError(str(error)) from error
+    elif mode == "denials":
+        entries = sections[name].get("invalid users", "").strip()
+        if not entries:
+            raise ValueError(f"Expected a share-specific invalid users list: {name}")
+        try:
+            for user in re.split(r"[\s,]+", entries):
+                account_name(user)
+        except argparse.ArgumentTypeError as error:
+            raise ValueError(str(error)) from error
     elif effective.get("write list") != "":
         raise ValueError(f"Expected an empty write list for the Samba freeze: {name}")
     return effective
 
 
-def connected_trees(name):
-    status = json.loads(samba_command("smbstatus", "--json", "--shares"))
+def connected_trees(name, *, denied=()):
+    # The full JSON report includes both connections and their authenticated sessions.
+    arguments = ("--json",) if denied else ("--json", "--shares")
+    status = json.loads(samba_command("smbstatus", *arguments))
     try:
         if status["smb_conf"] != str(SMB_CONFIG):
             raise ValueError("Samba status reported a different configuration")
         trees = set()
+        sessions = status["sessions"] if denied else {}
         for tree in status["tcons"].values():
-            if tree["service"].casefold() == name:
-                trees.add((tree["server_id"]["unique_id"], tree["session_id"], tree["tcon_id"], tree["connected_at"]))
+            if tree["service"].casefold() != name:
+                continue
+            session_id = tree["session_id"]
+            if denied:
+                username = sessions[session_id]["username"]
+                if not isinstance(username, str) or not username:
+                    raise ValueError("Samba did not report an account for the share connection")
+                if username.casefold() not in denied:
+                    continue
+            trees.add((tree["server_id"]["unique_id"], session_id, tree["tcon_id"], tree["connected_at"]))
         return trees
     except (AttributeError, KeyError, TypeError) as error:
         raise ValueError("Samba did not report usable share connection identities") from error
@@ -182,22 +202,28 @@ def verify_smbd_running():
         raise ValueError("The Samba file server did not answer its control socket")
 
 
-def activate_share_policy(name, *, restore=False):
+def activate_share_policy(name, *, mode):
     if os.geteuid() != 0:
         raise PermissionError("Run as root on the standalone Samba server")
-    desired = verify_share_policy(name, restore=restore)
+    desired = verify_share_policy(name, mode=mode)
+    denied = frozenset(re.split(r"[\s,]+", desired["invalid users"].casefold())) if mode == "denials" else ()
     verify_smbd_running()
-    previous = connected_trees(name)
+    previous = connected_trees(name, denied=denied)
     samba_command("smbcontrol", "smbd", "reload-config")
-    previous.update(connected_trees(name))
-    samba_command("smbcontrol", "smbd", "close-share", name)
+    previous.update(connected_trees(name, denied=denied))
+    operation = "close-denied-share" if denied else "close-share"
+    samba_command("smbcontrol", "smbd", operation, name)
     deadline = time.monotonic() + 5
-    while connected_trees(name) & previous:
+    while True:
+        active = connected_trees(name, denied=denied)
+        remaining = active if denied else active & previous
+        if not remaining:
+            break
         if time.monotonic() >= deadline:
             raise ValueError(f"Existing connections remain on {name}; policy activation could not be confirmed")
         time.sleep(0.2)
     verify_smbd_running()
-    if verify_share_policy(name, restore=restore) != desired:
+    if verify_share_policy(name, mode=mode) != desired:
         raise ValueError(f"The installed Samba policy changed during activation: {name}")
     return len(previous)
 
@@ -217,19 +243,24 @@ def main():
                              help="allow this local writer-group member to write; other members keep read access")
     writer_mode.add_argument("--freeze-writes", action="store_true",
                              help="make this share read-only for both authorized groups")
-    writer_mode.add_argument("--activate-freeze", action="store_true",
+    writer_mode.add_argument("--activate-freeze", dest="activation", action="store_const", const="freeze",
                              help="reload an installed freeze and confirm that the named share's prior connections close")
-    writer_mode.add_argument("--restore-writes", action="store_true",
+    writer_mode.add_argument("--restore-writes", dest="activation", action="store_const", const="restore",
                              help="activate the installed writer policy and confirm that the named share's prior connections close")
+    writer_mode.add_argument("--activate-denials", dest="activation", action="store_const", const="denials",
+                             help="activate the installed account denials and confirm that denied connections close")
     options = parser.parse_args()
     try:
         render_fields = (options.directory, options.readers_group, options.writers_group)
-        if options.activate_freeze or options.restore_writes:
-            action = "restore-writes" if options.restore_writes else "activate-freeze"
+        if options.activation:
+            action, policy = {
+                "freeze": ("activate-freeze", "write freeze"),
+                "restore": ("restore-writes", "writer policy"),
+                "denials": ("activate-denials", "account denials"),
+            }[options.activation]
             if any(render_fields) or options.deny_user or options.allow_client:
                 raise ValueError(f"--{action} requires only --share and reads the installed Samba configuration")
-            closed = activate_share_policy(options.share, restore=options.restore_writes)
-            policy = "writer policy" if options.restore_writes else "write freeze"
+            closed = activate_share_policy(options.share, mode=options.activation)
             print(f"{options.share}: installed {policy} activated; {closed} prior connections closed.")
         else:
             if not all(render_fields):
