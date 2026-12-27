@@ -1,0 +1,19 @@
+replicaCount: 3
+image: ""
+# Names of registry pull Secrets in the release namespace.
+imagePullSecrets: []
+# Example format https://opensearch.example.internal:9200
+# Leave empty to read the URL from the opensearchSecret's url key instead.
+opensearchUrl: ""
+opensearchIndexPrefix: openedr-alerts-v1
+# Required Secret keys are username, password and ca.crt.
+opensearchSecret: ""
+# Required Secret key is token. Use at least 32 random ASCII characters.
+managementSecret: ""
+resources:
+  requests:
+    cpu: 50m
+    memory: 64Mi
+  limits:
+    cpu: 250m
+    memory: 128Mi
