@@ -4757,6 +4757,17 @@ with patch.object(policy, "local_enrollment", return_value=(target, None)), \
     write.assert_not_called()
     assert receipt.call_args.args[0]["openedr_policy_reason"] == "stale_or_replayed_revision"
 
+with (patch.object(policy, "local_enrollment", return_value=(target, None)),
+      patch.object(policy, "read_input", side_effect=[payload, b"signature"]),
+      patch.object(policy, "restricted_file"),
+      patch.object(policy, "verify_ssh_signature", return_value=True),
+      patch.object(policy, "read_checkpoint", return_value=(b"", {"revision": new["revision"] - 1})),
+      patch.object(policy, "current_catalog", return_value=(None, {"revision": 0})),
+      patch.object(policy, "update_catalog") as write, patch.object(policy, "emit") as receipt):
+    assert policy.apply(None, None, None) == 1
+    write.assert_not_called()
+    assert receipt.call_args.args[0]["openedr_policy_reason"] == "recover_pending_checkpoint_first"
+
 with patch.object(policy, "local_enrollment", return_value=(target, None)), \
         patch.object(policy, "read_input", side_effect=[payload, b"signature"]), \
         patch.object(policy, "restricted_file"), patch.object(policy, "verify_ssh_signature", return_value=True), \
@@ -4770,10 +4781,10 @@ with patch.object(policy, "local_enrollment", return_value=(target, None)), \
     assert policy.apply(None, None, None) == 0
     digest = hashlib.sha256(payload).hexdigest()
     assert order.method_calls == [
-        call.write((digest + "\n").encode("ascii"), destination=policy.SIGNED_CATALOG_EXPECTED),
-        call.sync(policy.SIGNED_CATALOG_EXPECTED.parent),
         call.write(payload, destination=policy.CHECKPOINT),
         call.sync(policy.CHECKPOINT.parent),
+        call.write((digest + "\n").encode("ascii"), destination=policy.SIGNED_CATALOG_EXPECTED),
+        call.sync(policy.SIGNED_CATALOG_EXPECTED.parent),
         call.activate(payload, target, new, digest, None, ima_scope=None),
     ]
 
@@ -4798,6 +4809,15 @@ with (patch.object(policy, "local_enrollment", return_value=(target, None)),
     activate.assert_not_called()
     expected.return_value = (digest + "\n").encode("ascii")
     active.return_value = ("old-digest", old)
+    assert policy.recover(None, if_pending=True) == 0
+    publish.assert_called_once_with(digest)
+    activate.assert_called_once_with(payload, target, new, digest, None,
+                                     reason="recovered_from_checkpoint", ima_scope=None)
+    publish.reset_mock()
+    activate.reset_mock()
+    prior_digest = "a" * 64
+    active.return_value = (prior_digest, {**new, "revision": new["revision"] - 1})
+    expected.return_value = (prior_digest + "\n").encode("ascii")
     assert policy.recover(None, if_pending=True) == 0
     publish.assert_called_once_with(digest)
     activate.assert_called_once_with(payload, target, new, digest, None,
