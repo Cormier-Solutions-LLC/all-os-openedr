@@ -2,7 +2,7 @@
 
 description="All OS OpenEDR Linux telemetry preview"
 command="/usr/bin/python3"
-command_args="-B -m all_os_openedr"
+command_args="-B -m all_os_openedr --sink rotating-json-lines"
 command_user="all-os-openedr:all-os-openedr"
 directory="/usr/lib/all-os-openedr"
 supervisor="supervise-daemon"
