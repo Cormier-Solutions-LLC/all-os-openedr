@@ -1,7 +1,7 @@
 {
   "index_patterns": ["openedr-alerts-v1-*"],
   "priority": 200,
-  "version": 29,
+  "version": 30,
   "template": {
     "mappings": {
       "dynamic": false,
@@ -128,11 +128,13 @@
             "openedr_file_name": {"type": "keyword", "ignore_above": 1024},
             "openedr_file_name_bytes": {"type": "keyword", "ignore_above": 1024},
             "openedr_file_path": {"type": "keyword", "ignore_above": 4096},
+            "openedr_file_path_bytes": {"type": "keyword", "ignore_above": 8192},
             "openedr_file_path_source": {"type": "keyword"},
             "openedr_file_old_parent_id": {"type": "keyword"},
             "openedr_file_old_name": {"type": "keyword", "ignore_above": 1024},
             "openedr_file_old_name_bytes": {"type": "keyword", "ignore_above": 1024},
             "openedr_file_old_path": {"type": "keyword", "ignore_above": 4096},
+            "openedr_file_old_path_bytes": {"type": "keyword", "ignore_above": 8192},
             "openedr_file_old_path_source": {"type": "keyword"},
             "openedr_executable_path": {"type": "keyword", "ignore_above": 4096},
             "openedr_executable_measurement": {"type": "keyword"},

@@ -197,6 +197,14 @@ def visible_text(raw):
     return raw.decode("utf-8", errors="backslashreplace")
 
 
+def filename_fields(field, raw):
+    display = visible_text(raw)
+    fields = {field: display}
+    if display.encode("utf-8") != raw:
+        fields[f"{field}_bytes"] = raw.hex()
+    return fields
+
+
 def mounted_filesystem_uuid(fd):
     import fcntl
 
@@ -363,13 +371,11 @@ class FileProvenance(FanotifyFilesystem):
             details[f"{prefix}_parent_id"] = handle.identity(self.boot_id, self.device)
         if handle.name is None:
             return details
-        details[f"{prefix}_name"] = visible_text(handle.name)
-        if details[f"{prefix}_name"].encode() != handle.name:
-            details[f"{prefix}_name_bytes"] = handle.name.hex()
+        details.update(filename_fields(f"{prefix}_name", handle.name))
         parent = self.resolve_path(handle)
         if parent is not None:
             path = parent if handle.name == b"." else os.path.join(parent, handle.name)
-            details[f"{prefix}_path"] = visible_text(path)
+            details.update(filename_fields(f"{prefix}_path", path))
             details[f"{prefix}_path_source"] = (
                 "observed_directory_handle" if handle.name == b"." else "reported_name_resolved_parent"
             )
@@ -402,7 +408,7 @@ class FileProvenance(FanotifyFilesystem):
         if target is not None and not mask & RENAME and "openedr_file_path" not in details:
             path = self.resolve_path(target)
             if path is not None:
-                details["openedr_file_path"] = visible_text(path)
+                details.update(filename_fields("openedr_file_path", path))
                 details["openedr_file_path_source"] = "observed_target_handle"
         # A single notification can contain several operation bits with no ordering between them.
         common = self.base_event("file.notification")
