@@ -32,6 +32,7 @@ profile all-os-openedr-policy-recovery flags=(enforce,attach_disconnected,mediat
   owner @{PROC}/@{pid}/mounts r,
   /etc/apparmor.d/** r,
   owner /etc/apparmor.d/{all-os-openedr-workspace,tmp????????} rw,
+  owner link subset /etc/apparmor.d/all-os-openedr-workspace -> /etc/apparmor.d/tmp????????,
   /sys/kernel/security/apparmor/** r,
   /sys/kernel/security/apparmor/{.access,.load,policy/.load} rw,
 
@@ -40,6 +41,7 @@ profile all-os-openedr-policy-recovery flags=(enforce,attach_disconnected,mediat
   owner /run/all-os-openedr-intake-enrollment.lock rwk,
   /var/lib/all-os-openedr-workspace/policy r,
   owner /var/lib/all-os-openedr-workspace/{,policy,tmp????????} rw,
+  owner link subset /var/lib/all-os-openedr-workspace/policy -> /var/lib/all-os-openedr-workspace/tmp????????,
   owner /var/lib/tmp????????/{,directory/} rw,
   owner /var/lib/openedr-native-????????/ rw,
   /var/lib/openedr-native-????????/{system-owned,unsigned} rwmix,
