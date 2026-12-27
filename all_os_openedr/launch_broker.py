@@ -74,8 +74,8 @@ MAX_ARGUMENT_BYTES = 256
 MAX_WORKSPACES = 16
 LAUNCH_TIMEOUT = 30
 COMMAND_SOURCE_LIMIT = 128 * 1024 - 1  # One Linux argument also includes its terminating NUL.
-SHELL_COMMANDS = {"--run-bash-command": "bash", "--run-dash-command": "dash"}
-SHELL_STDIN = {"--run-bash-stdin": "bash", "--run-dash-stdin": "dash"}
+SHELL_COMMANDS = {"--run-bash-command": "bash", "--run-dash-command": "dash", "--run-zsh-command": "zsh"}
+SHELL_STDIN = {"--run-bash-stdin": "bash", "--run-dash-stdin": "dash", "--run-zsh-stdin": "zsh"}
 STDIN_SOURCE_LIMIT = 1024 * 1024
 STDIN_SOURCE_TIMEOUT = 10
 CONSOLE_TIMEOUT = 120
@@ -1073,7 +1073,7 @@ def valid_shell_name(name):
 def run_interpreter_source(command, arguments, *, stdin_operand=None, console=False, module_archive=None, shell=None,
                            node_mode=None, node_module=False, project=None, perl_mode=None, ruby=False):
     interpreter = ("Ruby" if ruby else "Perl" if perl_mode is not None else "Node.js" if node_mode is not None
-                   else "Shell" if shell is not None else "Python")
+                   else "Zsh" if shell == "zsh" else "Shell" if shell is not None else "Python")
     shell_stdin = shell is not None and stdin_operand is not None
     if console and (sys.stdin is None or not sys.stdin.isatty()):
         print("Contained Python console requires a terminal", file=sys.stderr)
@@ -1484,7 +1484,7 @@ def service(connection, *, intake_only=False, audit_sink=None):
         required = ("download", "interactive", "split_output")
         fields = {"shell_stdin", "shell_name"} if shell_stdin else {"shell_command"}
         valid = (not intake_only and request.keys() <= {*required, "arguments", *fields}
-                 and all(request.get(field) is True for field in required) and shell in ("bash", "dash")
+                 and all(request.get(field) is True for field in required) and shell in ("bash", "dash", "zsh")
                  and (valid_shell_name(request.get("shell_name")) if shell_stdin else bool(request.get("arguments"))))
     elif terminal_console:
         console_field = "ruby_repl" if ruby_console else "node_repl"
@@ -1668,7 +1668,8 @@ def service(connection, *, intake_only=False, audit_sink=None):
     if python_console or terminal_console:
         options.timeout = CONSOLE_TIMEOUT
     if ((python_source and not options.allow_python) or (node_source and not options.allow_node)
-            or (perl_source and not options.allow_perl) or (ruby_source and not options.allow_ruby)):
+            or (perl_source and not options.allow_perl) or (ruby_source and not options.allow_ruby)
+            or (shell_source and shell == "zsh" and not options.allow_zsh)):
         block("interpreter_not_allowed")
         return
     try:

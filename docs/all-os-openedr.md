@@ -949,7 +949,13 @@ Use `--deny-zsh` with the same enrollment command to withdraw the runtime permis
 
 Install the matching Debian core and Bash packages. From enrolled OpenEDR Bash, run `zsh FILE ARG` or `zsh -- FILE ARG` with the Zsh grant enabled. Select a file in an enrolled workspace, managed Downloads, or the protected intake. The file can be ordinary source without a shebang or execute bit. The broker checks the sealed bytes against the local catalog, passes arguments literally, and delivers standard input to the script.
 
-An explicit file launch treats a supported Zsh shebang as a comment. The enrolled Bash route refuses other shebang interpreters, files outside managed locations, and Zsh command, stdin-source, and interactive execution modes. `zsh --version` remains available from enrolled Bash. Unenrolled accounts retain their normal Zsh invocation.
+An explicit file launch treats a supported Zsh shebang as a comment. The enrolled Bash route refuses other shebang interpreters and files outside managed locations. `zsh --version` remains available from enrolled Bash. Unenrolled accounts retain their normal Zsh invocation.
+
+#### Contain inline and piped Zsh source
+
+With the matching core and Bash packages and the Zsh grant, run `zsh -c 'COMMAND' NAME ARG` or pipe source into `zsh -s -- ARG` from enrolled OpenEDR Bash. Bare `zsh` also accepts piped source outside a terminal. Inline commands preserve the requested `$0`, arguments, and standard input. Piped source uses stdin for the program and must reach EOF within ten seconds.
+
+The broker measures the exact UTF-8 source bytes before execution and applies the local catalog and emergency block list even with Wazuh offline. Inline source is limited to 131,071 bytes and piped source to 1 MiB. Interactive Zsh sessions and other invocation options require separate coverage. [Zsh invocation reference](https://zsh.sourceforge.io/Doc/Release/Invocation.html)
 
 #### Deny stock interpreter reads in enrolled workspaces
 
