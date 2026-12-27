@@ -4881,6 +4881,27 @@ with (patch.object(policy, "local_enrollment", return_value=(target, None)),
 
 scope = {"filesystem": "/srv/ima", "uuid": "4252d14c-4487-4872-a607-18fc50d19498", "paths": ["bin/tool"]}
 assert ima.approval_scope(scope) == scope
+denied_catalog = {**new, "verdicts": {"b" * 64: "untrusted"}}
+with (patch.object(policy, "local_enrollment", return_value=(target, scope)),
+      patch.object(policy, "read_checkpoint", return_value=(payload, denied_catalog)),
+      patch.object(policy, "current_catalog", return_value=(digest, denied_catalog)),
+      patch.object(policy, "check_sensor_target", return_value=target),
+      patch.object(policy, "read_catalog_payload", return_value=(digest + "\n").encode("ascii")),
+      patch.object(policy, "publish_expected_catalog") as publish,
+      patch.object(policy, "activate_catalog") as activate,
+      patch.object(policy, "revoke_denied_approvals", side_effect=(1, 0, OSError("volume unavailable"))) as revoke,
+      patch.object(policy, "emit") as receipt):
+    assert policy.recover(None, if_pending=True) == 0
+    revoke.assert_called_once_with(scope, denied_catalog["verdicts"])
+    assert receipt.call_args.args[0]["openedr_policy_reason"] == "active_ima_reconciled"
+    assert receipt.call_args.args[0]["openedr_policy_ima_revoked"] == 1
+    receipt.reset_mock()
+    assert policy.recover(None, if_pending=True) == 0
+    receipt.assert_not_called()
+    assert policy.recover(None, if_pending=True) == 2
+    assert receipt.call_args.args[0]["openedr_policy_reason"] == "ima_reconciliation_failed"
+    publish.assert_not_called()
+    activate.assert_not_called()
 for invalid in ("/", "bin//tool", "..", "bin/.openedr-health/test", "bin/../tool", "/absolute"):
     try:
         ima.approval_scope({**scope, "paths": [invalid]})
