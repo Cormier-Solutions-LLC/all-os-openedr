@@ -32,7 +32,7 @@ from .executable import (
 )
 from .file_provenance import visible_text
 from .ima_policy import IMA_ATTRIBUTE, IMA_SHA256_PREFIX, select_filesystem
-from .nested_display import connect_display, connect_x11
+from .nested_display import DisplayDisconnected, connect_display, connect_x11
 from .python_module import verify_workspace_module
 
 
@@ -712,6 +712,8 @@ def sandbox(snapshot, arguments, timeout, script, on_created, *, streams=None, d
                                streams=streams, cancelled=cancelled, startup_gate=release, check_startup=check_startup)
         except ClientDisconnected:
             return LAUNCH_FAILED, "client_disconnected", None
+        except DisplayDisconnected:
+            return LAUNCH_FAILED, "graphical_display_disconnected", None
         except subprocess.TimeoutExpired:
             return LAUNCH_FAILED, "sandbox_timeout", None
         except AuditUnavailable:

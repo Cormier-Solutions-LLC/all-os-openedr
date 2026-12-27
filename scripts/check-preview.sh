@@ -66,7 +66,7 @@ from all_os_openedr.ima_policy import IMA_ATTRIBUTE, IMA_SHA256_PREFIX, approve 
 from all_os_openedr.launch_broker import DOCUMENT_LENGTH, DOCUMENT_LIMIT, INTAKE_SOCKET_PATH, MAX_MESSAGE, PEER, parse_policy, print_output, probe_broker, read_local_file, read_export, receive_snapshot, receive_message, receive_pipes, save_export, sealed_snapshot, send_descriptors, send_message, service, validate_reply, verify_project_members
 from all_os_openedr.launch_broker import capture_ruby_selection
 from all_os_openedr.launch_records import append_record as append_launch_record
-from all_os_openedr.nested_display import validate_host_display, wait_for_display
+from all_os_openedr.nested_display import DisplayDisconnected, display_cancelled, validate_host_display, wait_for_display
 from all_os_openedr.manager import ACTIVITY_ROUTE, CONTAINMENT_ROUTE, PROCESSES_ROUTE, Index, Manager
 from all_os_openedr.network_trace import MAX_ACCOUNT_EVENTS_PER_SECOND, MAX_ACTOR_EVENTS_PER_SECOND, ObservationBudget
 from all_os_openedr.plugins import API_VERSION, Plugin, Registry
@@ -3319,6 +3319,16 @@ with ExitStack() as stack:
             assert fds != (input_read, output_write)
         assert len(os.listdir("/proc/self/fd")) == fd_count
 client, display = socket.socketpair()
+assert not display_cancelled(lambda: False, lambda: False)
+backend_closed = Mock(return_value=True)
+assert display_cancelled(lambda: True, backend_closed)
+backend_closed.assert_not_called()
+try:
+    display_cancelled(lambda: False, backend_closed)
+except DisplayDisconnected:
+    pass
+else:
+    raise AssertionError("A closed graphics backend must signal a display disconnect")
 with client, display:
     try:
         validate_host_display(client.fileno(), os.getuid())
