@@ -4160,6 +4160,38 @@ with patch("all_os_openedr.launch_broker.read_policy", return_value=(
     catalog_check.return_value = ("digest", {})
     assert probe_broker(intake_only=True)["broker"] == "ready"
     canary.assert_called_once()
+    assert canary.call_args.args[3] == ("python3.13", ())
+    for code, state in ((38, "network_isolation_failed"), (39, "process_isolation_failed"),
+                        (1, "canary_failed")):
+        canary.return_value = (code, "isolated", 99)
+        assert probe_broker(intake_only=True)["broker"] == state
+from all_os_openedr.launch_broker import HEALTH_CANARY
+
+isolation_denied = PermissionError(errno.EPERM, "sandbox denied")
+for socket_result, pidfd_result, code in (
+    (isolation_denied, isolation_denied, 37),
+    (OSError(errno.EAFNOSUPPORT, "family unavailable"), isolation_denied, 38),
+    (Mock(), isolation_denied, 38),
+    (isolation_denied, 17, 39),
+):
+    with patch("os.path.lexists", return_value=False), patch("builtins.open", return_value=StringIO()), \
+            patch("socket.socket", side_effect=[isolation_denied, socket_result]) as open_socket, \
+            patch.object(os, "pidfd_open", side_effect=[pidfd_result]) as open_pidfd, patch("os.close") as close_fd:
+        try:
+            exec(HEALTH_CANARY, {})
+        except SystemExit as result:
+            assert result.code == code
+        else:
+            raise AssertionError("The broker health canary did not produce a result")
+        assert open_socket.call_args_list == [call(socket.AF_INET), call(socket.AF_INET6)]
+        if code == 38:
+            open_pidfd.assert_not_called()
+        else:
+            open_pidfd.assert_called_once_with(os.getpid())
+        if isinstance(socket_result, Mock):
+            socket_result.close.assert_called_once_with()
+        if code == 39:
+            close_fd.assert_called_once_with(17)
 record = b'{"openedr_source":"all-os-openedr","openedr_event":"executable.launch_requested"}\n'
 launch_record_stat = SimpleNamespace(st_mode=0o100640, st_uid=0, st_nlink=1, st_size=0)
 with patch("all_os_openedr.launch_records.exclusive_log"), \
@@ -4189,6 +4221,9 @@ with patch("all_os_openedr.endpoint_health.socket.socket") as client, \
     assert broker_health() == ("broker_protocol_error", "unknown")
     receive.return_value = {"broker": "ready", "ima": "unknown"}
     assert broker_health(intake=True) == ("ready", "unknown")
+    for state in ("network_isolation_failed", "process_isolation_failed"):
+        receive.return_value = {"broker": state, "ima": "unknown"}
+        assert broker_health(intake=True) == (state, "unknown")
     connection.connect.assert_called_with(INTAKE_SOCKET_PATH)
     send.assert_called_with(connection, {"intake_health": True})
 with patch("all_os_openedr.endpoint_health.read_policy", return_value=(None, "None", None, {}, {})), \
