@@ -75,7 +75,7 @@ from all_os_openedr.removable_copies import PATH_BYTES, TransferLog, TransferTra
 from all_os_openedr.removable_storage import Mount, RemovableStorage
 from all_os_openedr.response import (
     apply, apply_containment_stop, apply_process_response, decode_token, isolation_rules, local_isolation_status, manager_peers,
-    move_without_replacing, serve,
+    move_without_replacing, quarantine_inventory, serve,
 )
 from all_os_openedr import containment_lookup, sandbox_audit
 from all_os_openedr.sandbox_audit import ActivityBudget, parse_event as parse_sandbox_activity
@@ -1576,6 +1576,38 @@ with TemporaryDirectory() as directory, patch("all_os_openedr.response.trusted_f
     destination.unlink()
     move_without_replacing(source, destination, initial)
     assert destination.stat().st_ino == initial.st_ino and not source.exists()
+with TemporaryDirectory() as directory:
+    root = Path(directory)
+    volume = "917ca2b1-4d97-4427-a62a-9cc8fa922405"
+    vault = root / ".openedr-quarantine"
+    config = {"filesystem": directory, "uuid": volume}
+    first, second, third, fourth, fifth = (digit * 32 for digit in "12345")
+    fixture = b"#!/bin/sh\nexit 0\n"
+    receipt = {"path": "bin/fixture", "sha256": hashlib.sha256(fixture).hexdigest()}
+    device = root.stat().st_dev
+    with patch("all_os_openedr.response.select_filesystem", return_value=(root, device, volume)), \
+            patch("all_os_openedr.response.restricted_file", side_effect=Path.read_bytes), \
+            patch("all_os_openedr.response.private_directory", side_effect=lambda path, **_: path.stat()):
+        assert quarantine_inventory(config, after="", limit=16) == {"volume": volume, "items": [], "next_after": None}
+        vault.mkdir()
+        for lease in (first, fourth, fifth):
+            (vault / f"{lease}.json").write_text(json.dumps(receipt), encoding="utf-8")
+        for lease in (first, second, third, fifth):
+            (vault / lease).write_bytes(fixture)
+        (vault / f"{third}.json").write_text('{"path":"../fixture"}', encoding="utf-8")
+        (vault / "unrelated").write_bytes(fixture)
+        with patch("all_os_openedr.response.verified_quarantine_file",
+                   side_effect=[nullcontext(), ValueError("quarantine_digest_mismatch")]) as verify:
+            page = quarantine_inventory(config, after="", limit=2)
+            assert page == {"volume": volume, "next_after": second, "items": [
+                {"id": first, "status": "held", **receipt}, {"id": second, "status": "receipt_missing"},
+            ]}
+            rest = quarantine_inventory(config, after=page["next_after"], limit=16)
+            assert rest["next_after"] is None and rest["items"] == [
+                {"id": third, "status": "receipt_unverified"}, {"id": fourth, "status": "receipt_only", **receipt},
+                {"id": fifth, "status": "payload_unverified", **receipt},
+            ]
+            assert [args[2] for args, _ in verify.call_args_list] == [vault / first, vault / fifth]
 with patch("all_os_openedr.response.owned_table", return_value=("c" * 32, True)), \
      patch("all_os_openedr.response.time.time_ns", return_value=approval["issued_ms"] * 1_000_000), \
      patch("all_os_openedr.response.nft") as firewall:

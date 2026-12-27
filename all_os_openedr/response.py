@@ -5,6 +5,7 @@ import base64
 import ctypes
 import errno
 import fcntl
+import heapq
 import ipaddress
 import json
 import os
@@ -49,6 +50,7 @@ ALERT_ID = re.compile(r"[0-9]{1,20}\.[0-9]{1,20}")
 VOLUME_ID = re.compile(r"[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}")
 UNIT_NAME = re.compile(r"[A-Za-z0-9][A-Za-z0-9_.@-]{0,119}\.service")
 QUARANTINE = ".openedr-quarantine"
+QUARANTINE_PAGE_LIMIT = 16
 FILE_ACTIONS = ("quarantine", "restore")
 PROCESS_FIELDS = ("pid", "uid", "boot_id", "actor_id", "unit")
 LAUNCH_FIELDS = ("launch_id", "boot_id")
@@ -469,45 +471,131 @@ def move_without_replacing(source, destination, metadata):
         os.fsync(source_dir)
 
 
-def apply_file_response(request, config, *, local=False):
+def quarantine_config(config):
     require(config is not None, "quarantine_disabled")
     fields(config, ("filesystem", "uuid"), "invalid_quarantine_config")
     require(matches(VOLUME_ID, config["uuid"]) and isinstance(config["filesystem"], str)
             and Path(config["filesystem"]).is_absolute(), "invalid_quarantine_config")
-    restore = request["action"] == "restore"
-    if local and restore:
-        request["volume"] = config["uuid"]
-    if not local:
-        approval_age(request)
-    require(request["volume"] == config["uuid"], "quarantine_volume_mismatch")
-    if not restore:
-        require(valid_quarantine_path(request["path"]) and matches(SHA256, request["sha256"]),
-                "invalid_quarantine_target")
-    root, device, identity = select_filesystem(config["filesystem"])
-    require(root == Path(config["filesystem"]) and str(identity) == request["volume"], "quarantine_volume_mismatch")
-    vault = root / QUARANTINE
-    stored = vault / request["lease"]
-    receipt = stored.with_suffix(".json")
-    if restore:
-        private_directory(vault, create=False)
-        require(vault.stat().st_dev == device, "quarantine_volume_mismatch")
-        original = json.loads(restricted_file(receipt))
-        fields(original, ("path", "sha256"), "invalid_quarantine_receipt")
-        require(valid_quarantine_path(original["path"]) and matches(SHA256, original["sha256"]),
-                "invalid_quarantine_receipt")
-        if local:
-            request.update(original)
-        require(original == {key: request[key] for key in ("path", "sha256")}, "quarantine_receipt_mismatch")
-    target = root / request["path"]
-    source, destination = (stored, target) if restore else (target, stored)
+    return Path(config["filesystem"]), config["uuid"]
+
+
+def quarantine_volume(filesystem, volume):
+    root, device, identity = select_filesystem(filesystem)
+    require(root == filesystem and str(identity) == volume, "quarantine_volume_mismatch")
+    return root, device
+
+
+def quarantine_receipt(path):
+    try:
+        original = json.loads(restricted_file(path))
+    except RecursionError:
+        raise ValueError("invalid_quarantine_receipt") from None
+    fields(original, ("path", "sha256"), "invalid_quarantine_receipt")
+    require(valid_quarantine_path(original["path"]) and matches(SHA256, original["sha256"]),
+            "invalid_quarantine_receipt")
+    return original
+
+
+@contextmanager
+def verified_quarantine_file(root, device, source, digest):
     require(source.resolve(strict=True) == source, "unsafe_quarantine_path")
     with open_candidate(root, device, source) as (descriptor, metadata):
         require(metadata.st_nlink == 1 and metadata.st_mode & 0o111
                 and not metadata.st_mode & (stat.S_ISUID | stat.S_ISGID), "unsafe_quarantine_executable")
         measurement = inspect_descriptor(descriptor)
         require(measurement.get("openedr_executable_format") in ("elf", "script")
-                and measurement.get("openedr_executable_sha256") == request["sha256"],
+                and measurement.get("openedr_executable_sha256") == digest,
                 "quarantine_digest_mismatch")
+        yield metadata
+
+
+def quarantine_ids(vault, after):
+    with os.scandir(vault) as entries:
+        for entry in entries:
+            name = entry.name.removesuffix(".json")
+            if name <= after or not matches(ENDPOINT, name):
+                continue
+            if name != entry.name:
+                try:
+                    (vault / name).lstat()
+                except FileNotFoundError:
+                    pass
+                else:
+                    continue
+            yield name
+
+
+def quarantine_item(root, device, stored):
+    row = {"id": stored.name}
+    try:
+        row.update(quarantine_receipt(stored.with_suffix(".json")))
+    except FileNotFoundError:
+        return {**row, "status": "receipt_missing"}
+    except (OSError, ValueError):
+        return {**row, "status": "receipt_unverified"}
+    try:
+        stored.lstat()
+    except FileNotFoundError:
+        return {**row, "status": "receipt_only"}
+    except OSError:
+        return {**row, "status": "payload_unverified"}
+    try:
+        with verified_quarantine_file(root, device, stored, row["sha256"]):
+            return {**row, "status": "held"}
+    except (OSError, ValueError):
+        return {**row, "status": "payload_unverified"}
+
+
+def quarantine_inventory(config, *, after, limit):
+    filesystem, volume = quarantine_config(config)
+    root, device = quarantine_volume(filesystem, volume)
+    vault = root / QUARANTINE
+    try:
+        private_directory(vault, create=False)
+    except FileNotFoundError:
+        return {"volume": volume, "items": [], "next_after": None}
+    require(vault.stat().st_dev == device, "quarantine_volume_mismatch")
+    identifiers = heapq.nsmallest(limit + 1, quarantine_ids(vault, after))
+    page = identifiers[:limit]
+    return {
+        "volume": volume,
+        "items": [quarantine_item(root, device, vault / name) for name in page],
+        "next_after": page[-1] if len(identifiers) > limit else None,
+    }
+
+
+@contextmanager
+def response_lock(*, shared=False):
+    with (STATE / "lock").open("a") as lock:
+        fcntl.flock(lock, fcntl.LOCK_SH if shared else fcntl.LOCK_EX)
+        yield
+
+
+def apply_file_response(request, config, *, local=False):
+    filesystem, volume = quarantine_config(config)
+    restore = request["action"] == "restore"
+    if local and restore:
+        request["volume"] = volume
+    if not local:
+        approval_age(request)
+    require(request["volume"] == volume, "quarantine_volume_mismatch")
+    if not restore:
+        require(valid_quarantine_path(request["path"]) and matches(SHA256, request["sha256"]),
+                "invalid_quarantine_target")
+    root, device = quarantine_volume(filesystem, volume)
+    vault = root / QUARANTINE
+    stored = vault / request["lease"]
+    receipt = stored.with_suffix(".json")
+    if restore:
+        private_directory(vault, create=False)
+        require(vault.stat().st_dev == device, "quarantine_volume_mismatch")
+        original = quarantine_receipt(receipt)
+        if local:
+            request.update(original)
+        require(original == {key: request[key] for key in ("path", "sha256")}, "quarantine_receipt_mismatch")
+    target = root / request["path"]
+    source, destination = (stored, target) if restore else (target, stored)
+    with verified_quarantine_file(root, device, source, request["sha256"]) as metadata:
         if not local:
             approval_age(request)
             consume_approval(request)
@@ -709,8 +797,7 @@ def serve(local_release, local_restore=None, *, expected_lease=None, local_stop=
         ))
         if not local_operation:
             candidate, payload, signature = approval_from_wazuh()
-        with (STATE / "lock").open("a") as lock:
-            fcntl.flock(lock, fcntl.LOCK_EX)
+        with response_lock():
             if local_release:
                 request = {"action": "release"}
                 if expected_lease is not None:
@@ -834,6 +921,10 @@ def main():
     local_quarantine.add_argument("--volume", required=True, help="managed ext4 volume UUID")
     local_quarantine.add_argument("--path", required=True, help="executable path relative to the managed volume")
     local_quarantine.add_argument("--sha256", required=True, help="expected executable digest")
+    quarantine_list = options.add_parser("local-quarantine-list", help="verify quarantine receipts and held files")
+    quarantine_list.add_argument("--after", default="", help="resume after this quarantine ID")
+    quarantine_list.add_argument("--limit", type=int, default=QUARANTINE_PAGE_LIMIT,
+                                 help=f"entries to inspect, up to {QUARANTINE_PAGE_LIMIT}")
     local_restore = options.add_parser("local-restore")
     local_restore.add_argument("--lease", required=True, help="ID printed when the file was quarantined")
     local_target = options.add_parser("local-process-target", help="inspect a process in an enrolled service")
@@ -927,6 +1018,21 @@ def main():
         return 0
     if parsed.operation == "local-quarantine":
         return serve(False, local_quarantine=(parsed.volume, parsed.path, parsed.sha256))
+    if parsed.operation == "local-quarantine-list":
+        if parsed.after and not matches(ENDPOINT, parsed.after):
+            parser.error("invalid quarantine cursor")
+        if not 1 <= parsed.limit <= QUARANTINE_PAGE_LIMIT:
+            parser.error(f"quarantine page size must be between 1 and {QUARANTINE_PAGE_LIMIT}")
+        os.umask(0o077)
+        try:
+            private_directory(STATE)
+            with response_lock(shared=True):
+                _, _, _, config = load_config(check_enrollment=False)
+                page = quarantine_inventory(config.get("quarantine"), after=parsed.after, limit=parsed.limit)
+        except (KeyError, OSError, ValueError, RecursionError, subprocess.SubprocessError) as error:
+            parser.error(f"cannot inspect quarantine: {error}")
+        print(json.dumps(page))
+        return 0
     if parsed.operation == "local-restore" and not matches(ENDPOINT, parsed.lease):
         parser.error("invalid quarantine ID")
     return serve(False, parsed.lease if parsed.operation == "local-restore" else None)
