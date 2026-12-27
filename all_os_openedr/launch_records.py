@@ -54,6 +54,7 @@ def append_record(path, record):
                     or metadata.st_nlink != 1 or metadata.st_mode & 0o022):
                 raise OSError("The containment launch log requires a root-owned regular file")
             if metadata.st_size + len(record) > LOG_BYTES:
+                os.fsync(fd)
                 rotate_evidence(path, len(record), LOG_BYTES, LOG_BACKUPS)
                 replacement = os.open(path, flags | os.O_EXCL, 0o640)
                 os.close(fd)
@@ -62,6 +63,13 @@ def append_record(path, record):
             if os.write(fd, record) != len(record):
                 os.ftruncate(fd, metadata.st_size)
                 raise OSError("Short write to the containment launch log")
+            os.fsync(fd)
+            # Persist the file name and any rotation before acknowledging admission.
+            directory = os.open(path.parent, os.O_RDONLY | os.O_DIRECTORY | os.O_NOFOLLOW | os.O_CLOEXEC)
+            try:
+                os.fsync(directory)
+            finally:
+                os.close(directory)
         finally:
             os.close(fd)
 
