@@ -262,7 +262,26 @@ def forwarder_health():
         return "service_unavailable"
     if active in {"inactive", "failed", "deactivating"}:
         return "service_inactive"
-    return "connected" if active in {"active", "reloading"} else "service_unavailable"
+    if active not in {"active", "reloading"}:
+        return "service_unavailable"
+    try:
+        result = subprocess.run(
+            [
+                "/usr/bin/busctl", "--system", "get-property", "org.freedesktop.systemd1",
+                "/org/freedesktop/systemd1/unit/wazuh_2dagent_2eservice", "org.freedesktop.systemd1.Unit",
+                "InactiveExitTimestamp",
+            ],
+            capture_output=True, text=True, timeout=3, check=True,
+        )
+        signature, timestamp = result.stdout.split()
+        activated_us = int(timestamp)
+    except (OSError, subprocess.SubprocessError, ValueError):
+        return "service_unavailable"
+    if signature != "t" or activated_us <= 0:
+        return "service_unavailable"
+    if metadata.st_mtime_ns // 1000 < activated_us:
+        return "state_stale"
+    return "connected"
 
 
 def sensor_status(properties):

@@ -3654,11 +3654,14 @@ with TemporaryDirectory() as temporary:
 with TemporaryDirectory() as temporary:
     state_file = Path(temporary) / "wazuh-agentd.state"
     state_file.write_bytes(b"status='connected'\n")
+    state_mtime = 1_767_225_600_500_000_000  # 2026-01-01 00:00:00.500000 UTC
+    os.utime(state_file, ns=(state_mtime, state_mtime))
     with patch("all_os_openedr.endpoint_health.WAZUH_STATE", state_file), \
             patch("all_os_openedr.endpoint_health.pwd.getpwnam", return_value=SimpleNamespace(pw_uid=os.getuid())), \
             patch("all_os_openedr.endpoint_health.time.time", return_value=state_file.stat().st_mtime + 31):
         assert forwarder_health() == "state_stale"
-        os.utime(state_file, (state_file.stat().st_mtime + 20,) * 2)
+        state_mtime += 20_000_000_000
+        os.utime(state_file, ns=(state_mtime, state_mtime))
         systemd_runtime = Path(temporary) / "systemd"
         with patch("all_os_openedr.endpoint_health.SYSTEMD_RUNTIME", systemd_runtime):
             assert forwarder_health() == "connected"
@@ -3670,9 +3673,24 @@ with TemporaryDirectory() as temporary:
                     "failed": "service_inactive",
                     "activating": "service_unavailable",
                 }.items():
-                    unit.return_value.stdout = f"LoadState=loaded\nActiveState={state}\n"
+                    unit.side_effect = [
+                        SimpleNamespace(stdout=f"LoadState=loaded\nActiveState={state}\n"),
+                        SimpleNamespace(stdout=f"t {state_mtime // 1000 - 1}\n"),
+                    ]
                     assert forwarder_health() == expected
-                unit.return_value.stdout = "LoadState=not-found\nActiveState=inactive\n"
+                active_unit = SimpleNamespace(stdout="LoadState=loaded\nActiveState=active\n")
+                for timestamp, expected in (
+                    (f"t {state_mtime // 1000 + 1}", "state_stale"),
+                    (f"t {state_mtime // 1000}", "connected"),
+                    ("t 0", "service_unavailable"),
+                    ("", "service_unavailable"),
+                    ("s unknown", "service_unavailable"),
+                ):
+                    unit.side_effect = [active_unit, SimpleNamespace(stdout=timestamp)]
+                    assert forwarder_health() == expected
+                unit.side_effect = [active_unit, subprocess.TimeoutExpired("busctl", 3)]
+                assert forwarder_health() == "service_unavailable"
+                unit.side_effect = [SimpleNamespace(stdout="LoadState=not-found\nActiveState=inactive\n")]
                 assert forwarder_health() == "service_unavailable"
                 unit.side_effect = subprocess.TimeoutExpired("systemctl", 3)
                 assert forwarder_health() == "service_unavailable"
