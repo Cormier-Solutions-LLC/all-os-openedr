@@ -110,15 +110,39 @@ IO_OPTIONS = ("interactive", "document", "export", "graphical")
 DOWNLOAD_FILE_OPTIONS = ("document", "export")
 INTAKE_DOCUMENT_FORMATS = {".txt": "text", ".pdf": "pdf"}
 ORDINARY_ROUTES = {"elf": ORDINARY_GRAPHICAL_DOWNLOAD, "script": ORDINARY_DESKTOP_SCRIPT}
-HEALTH_CANARY = br"""#!/bin/sh
-[ ! -e /etc/passwd ] || exit 2
-printf 'probe\n' > /tmp/openedr-health || exit 3
-read marker < /tmp/openedr-health || exit 4
-[ "$marker" = probe ] || exit 5
-exit 37
+HEALTH_CANARY = b"""import errno
+import os
+import socket
+
+
+def require_denied(operation, close, failure):
+    try:
+        resource = operation()
+    except OSError as error:
+        if error.errno == errno.EPERM:
+            return
+    else:
+        close(resource)
+    raise SystemExit(failure)
+
+
+if os.path.lexists("/etc/passwd"):
+    raise SystemExit(2)
+with open("/tmp/openedr-health", "x+", encoding="ascii") as scratch:
+    scratch.write("probe")
+    scratch.seek(0)
+    if scratch.read() != "probe":
+        raise SystemExit(3)
+
+for family in (socket.AF_INET, socket.AF_INET6):
+    require_denied(lambda: socket.socket(family), lambda handle: handle.close(), 38)
+require_denied(lambda: os.pidfd_open(os.getpid()), os.close, 39)
+raise SystemExit(37)
 """
+HEALTH_CANARY_OUTCOMES = {37: "ready", 38: "network_isolation_failed", 39: "process_isolation_failed"}
 HEALTH_RESULTS = frozenset({
-    "ready", "policy_invalid", "catalog_invalid", "execution_volume_unavailable", "execution_volume_mismatch",
+    *HEALTH_CANARY_OUTCOMES.values(), "policy_invalid", "catalog_invalid", "execution_volume_unavailable",
+    "execution_volume_mismatch",
     "sandbox_backend_unavailable", "sandbox_filter_unavailable", "sandbox_timeout", "sandbox_failed",
     "runtime_unavailable", "canary_failed", "audit_unavailable",
     "not_configured", "intake_unavailable", "intake_executable",
@@ -565,13 +589,13 @@ def probe_broker(*, intake_only=False):
         descriptor = os.memfd_create("openedr-health", os.MFD_CLOEXEC | os.MFD_ALLOW_SEALING | MEMFD_NOEXEC)
         with os.fdopen(descriptor, "w+b") as snapshot:
             snapshot.write(HEALTH_CANARY)
-            code, reason, pid = sandbox(snapshot, (), 6, ("dash", ()), lambda _: None)
+            code, reason, pid = sandbox(snapshot, (), 6, ("python3.13", ()), lambda _: None)
     except (OSError, ValueError, RuntimeError):
         return {"broker": "runtime_unavailable", "ima": ima}
     if pid is None:
         broker = reason if reason in HEALTH_RESULTS else "runtime_unavailable"
     else:
-        broker = "ready" if reason == "isolated" and code == 37 else "canary_failed"
+        broker = HEALTH_CANARY_OUTCOMES.get(code, "canary_failed") if reason == "isolated" else "canary_failed"
     return {"broker": broker, "ima": ima}
 
 
