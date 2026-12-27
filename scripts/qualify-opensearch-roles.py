@@ -67,12 +67,12 @@ def require(condition, description):
         raise RuntimeError(description)
 
 
-def keep_only_test_index(role, index):
+def keep_only_test_index(role, index, pattern="openedr-alerts-v1-*"):
     permissions = role["index_permissions"]
     require(len(permissions) == 1, "Expected one index permission block in the shipped role")
     patterns = permissions[0]["index_patterns"]
-    require(patterns == ["openedr-alerts-v1-*"] and fnmatchcase(index, patterns[0]),
-            "Shipped role does not target the dedicated OpenEDR alert namespace")
+    require(patterns == [pattern] and fnmatchcase(index, pattern),
+            "Shipped role does not target the expected alert namespace")
     permissions[0]["index_patterns"] = [index]
 
 
@@ -85,6 +85,14 @@ def create_temporary(stack, admin, path, body):
     admin.request("GET", path, statuses=(404,))
     stack.callback(remove_temporary, admin, path)
     admin.request("PUT", path, body, statuses=(200, 201))
+
+
+def temporary_client(stack, admin, client_tls, origin, name, role):
+    create_temporary(stack, admin, f"{SECURITY}/roles/{name}", role)
+    credentials = (name, "K2!" + secrets.token_urlsafe(32) + "a#")
+    create_temporary(stack, admin, f"{SECURITY}/internalusers/{name}",
+                     {"password": credentials[1], "opendistro_security_roles": [name]})
+    return OpenSearch(origin, client_tls, credentials)
 
 
 def same_mappings(actual, expected):
@@ -125,11 +133,7 @@ def qualify(admin, reader_tls, origin, directory):
             name = f"openedr_qual_{kind}_{nonce}"
             role = load(directory, f"openedr-{kind}-role.json")
             keep_only_test_index(role, index)
-            create_temporary(cleanup, admin, f"{SECURITY}/roles/{name}", role)
-            credentials = (name, "K2!" + secrets.token_urlsafe(32) + "a#")
-            create_temporary(cleanup, admin, f"{SECURITY}/internalusers/{name}",
-                             {"password": credentials[1], "opendistro_security_roles": [name]})
-            clients[kind] = OpenSearch(origin, reader_tls, credentials)
+            clients[kind] = temporary_client(cleanup, admin, reader_tls, origin, name, role)
         writer, reader = clients["writer"], clients["reader"]
         writer.request("GET", "/")
         payload = (
@@ -158,6 +162,41 @@ def qualify(admin, reader_tls, origin, directory):
     print("TLS, writer index creation and replay, inherited mappings, scoped access, and cleanup passed.")
 
 
+def qualify_wazuh_reader(admin, reader_tls, origin, directory):
+    nonce = secrets.token_hex(8)
+    index = "wazuh-alerts-4.x-openedr-qualification-" + nonce
+    archive = "wazuh-archives-4.x-openedr-qualification-" + nonce
+    event = load(directory, "process-observed.json")
+    event.update(openedr_event_id=nonce, openedr_observed_at=datetime.now(timezone.utc).isoformat())
+    document = {"data": event, "rule": {"id": "110101", "level": 3}, "agent": {"id": "001"}}
+    candidates = {
+        "openedr": document,
+        "other": {"data": {"openedr_source": "other-source"}},
+        "similar": {"data": {"openedr_source": "all-os-openedr-other"}},
+        "unmarked": {"data": {"message": "unrelated qualification fixture"}},
+    }
+    role = load(directory, "openedr-wazuh-reader-role.json")
+    keep_only_test_index(role, index, "wazuh-alerts-4.x-*")
+    with ExitStack() as cleanup:
+        create_temporary(cleanup, admin, "/" + index, {})
+        create_temporary(cleanup, admin, "/" + archive, {})
+        for key, alert in candidates.items():
+            admin.request("PUT", f"/{index}/_doc/{key}?refresh=true", alert, statuses=(201,))
+        admin.request("PUT", f"/{archive}/_doc/openedr?refresh=true", document, statuses=(201,))
+        mapped = admin.request("GET", f"/{index}/_mapping/field/data.openedr_source")
+        source_mapping = mapped[index]["mappings"]["data.openedr_source"]["mapping"]["openedr_source"]
+        require(source_mapping.get("type") == "keyword" and "normalizer" not in source_mapping,
+                "The shared Wazuh source field must be an exact keyword")
+        reader = temporary_client(cleanup, admin, reader_tls, origin, "openedr_qual_shared_" + nonce, role)
+        search = {"query": {"match_all": {}}, "track_total_hits": True}
+        result = reader.request("POST", f"/{index}/_search", search)
+        require(result["hits"]["total"]["value"] == 1 and result["hits"]["hits"][0]["_source"] == document,
+                "An unfiltered search did not return exactly the OpenEDR alert")
+        reader.request("POST", f"/{archive}/_search", search, statuses=(403,))
+        reader.request("PUT", f"/{index}/_doc/denied-write", document, statuses=(403,))
+    print("Shared Wazuh reader verified exact document filtering, archive and write denial, and cleanup over TLS.")
+
+
 def main():
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument("--url", required=True, help="HTTPS origin of the approved OpenSearch indexer")
@@ -165,6 +204,8 @@ def main():
     parser.add_argument("--admin-cert", required=True, type=Path)
     parser.add_argument("--admin-key", required=True, type=Path)
     parser.add_argument("--integration-dir", required=True, type=Path)
+    parser.add_argument("--shared-wazuh", action="store_true",
+                        help="qualify the read-only document filter on native Wazuh alert indices")
     options = parser.parse_args()
     url = urlsplit(options.url)
     if (url.scheme != "https" or not url.hostname or url.username is not None
@@ -174,7 +215,8 @@ def main():
     admin_tls = ssl.create_default_context(cafile=str(options.ca))
     admin_tls.load_cert_chain(options.admin_cert, options.admin_key)
     origin = options.url.rstrip("/")
-    qualify(OpenSearch(origin, admin_tls), client_tls, origin, options.integration_dir)
+    operation = qualify_wazuh_reader if options.shared_wazuh else qualify
+    operation(OpenSearch(origin, admin_tls), client_tls, origin, options.integration_dir)
 
 
 if __name__ == "__main__":

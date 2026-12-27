@@ -1608,6 +1608,12 @@ Alpine 3.23.8 and 3.24.4 passed signed APK install, upgrade, OpenRC start and re
 
 References for supported topology and syntax are the [Wazuh OpenSearch integration](https://documentation.wazuh.com/current/integrations-guide/opensearch/index.html) and [Wazuh rule testing](https://documentation.wazuh.com/current/user-manual/ruleset/testing.html). The sample uses the Linux preview's normalized schema. The [upstream Windows guide](../getting-started/SettingFileBeat.md) describes log collection from `C:\ProgramData\edrsvc\log\*`. Capture representative logs on a licensed Windows test endpoint before implementing its normalization adapter.
 
+### Read from the shared Wazuh alert indices
+
+Install [the shared Wazuh reader role](../integrations/wazuh/openedr-wazuh-reader-role.json) with `PUT /_plugins/_security/api/roles/openedr_wazuh_reader`. Assign it to a dedicated manager API identity with no other role that grants alert access. Set `OPENSEARCH_INDEX_PREFIX=wazuh-alerts-4.x` and use the indexer's trusted CA. The role grants search on the shared alert pattern and uses an exact document-level filter on `data.openedr_source`. Verify that field is mapped as a keyword in the Wazuh indices. The role grants neither archive access nor write permission. Filebeat continues to use its separate existing writer. [Wazuh 4.14.11 alert index template](https://github.com/wazuh/wazuh/blob/v4.14.11/extensions/elasticsearch/7.x/wazuh-template.json) · [OpenSearch document-level security](https://docs.opensearch.org/2.19/security/access-control/document-level-security/)
+
+With the native Wazuh template installed, run the role qualification command below with `--shared-wazuh`. It uses temporary alert and archive indices and a disposable reader credential. It verifies an unfiltered search excludes unrelated alerts in the same index, and confirms the reader cannot search archives or write alerts. It removes the test resources afterward. Verify the deployed identity and the endpoint-to-index delivery separately before enabling the manager against a live indexer.
+
 ### Dedicated OpenSearch indices
 
 Apply the following request bodies with a cluster operator identity. Map the roles to separate operator-managed identities. Use the writer only for Logstash and the reader only for alert search.
