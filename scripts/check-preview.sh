@@ -2390,6 +2390,17 @@ for invalid in ({"1000": []}, {"1000": "/home/alex/Project"}, {"1001": ["/home/a
         pass
     else:
         raise AssertionError("Accepted an invalid workspace grant")
+headless_workspace = {"1000": ["/home/alex/Project"]}
+assert parse_policy({**intake_policy, "download_native": True,
+                     "download_workspace_folders": headless_workspace})[-1]["workspaces"] == headless_workspace
+for unsupported in ({"download_workspace_folders": headless_workspace},
+                    {"download_native": True, "download_graphical_folders": {"1000": "/home/alex/Downloads"}}):
+    try:
+        parse_policy({**intake_policy, **unsupported})
+    except ValueError:
+        pass
+    else:
+        raise AssertionError("Accepted a folder without its required intake protection")
 
 def read_graphical_download(path, *, route=ORDINARY_GRAPHICAL_DOWNLOAD, identity=None):
     with open_account_download(path, route=route, identity=identity) as (_, selected, observed):
@@ -2481,6 +2492,17 @@ with TemporaryDirectory() as temporary:
         assert match_graphical_intake("/srv/execution/downloads/alex/launcher.desktop",
                                       ordinary=True, descriptor=True) == DESKTOP_DESCRIPTOR_REFUSED
         assert match_graphical_intake("/srv/execution/downloads/alex/Protected app", ordinary=True) == 0
+        protected = "/srv/execution/downloads/alex/Protected app"
+        with patch.dict(selected_policy[-1], {"graphical": False}):
+            assert match_graphical_intake(protected, ordinary=True, terminal=True, shell_fallback=True) == INTAKE_NOT_ENROLLED
+            with patch.dict(selected_policy[-1], {"native": True}):
+                assert match_graphical_intake(protected, ordinary=True, terminal=True, shell_fallback=True) == 0
+                assert match_graphical_intake(protected, ordinary=True, scripts=True) == INTAKE_NOT_ENROLLED
+                assert graphical_intake_directory(uid, selected_policy) is None
+                assert match_graphical_intake(str(managed_script), ordinary=True, scripts=True) == INTAKE_NOT_ENROLLED
+                assert match_graphical_intake(str(managed_script), ordinary=True, scripts=True, terminal=True) == ORDINARY_DESKTOP_SCRIPT
+                with patch.dict(selected_policy[-1], {"pending_uids": [uid]}):
+                    assert match_graphical_intake(protected, ordinary=True, terminal=True, shell_fallback=True) == LAUNCH_FAILED
         assert read_graphical_download(str(executable)) == executable.read_bytes()
         assert match_graphical_intake(str(script), ordinary=True) == INTAKE_NOT_ENROLLED
         assert match_graphical_intake(str(script), ordinary=True, scripts=True) == ORDINARY_DESKTOP_SCRIPT

@@ -1,5 +1,5 @@
 #!/usr/bin/env python3
-"""Qualify both Debian Bash text launch routes on a disposable, enrolled endpoint."""
+"""Qualify direct Bash text and shebang launches on a disposable Debian endpoint."""
 
 import argparse
 from contextlib import ExitStack, contextmanager, suppress
@@ -42,6 +42,7 @@ check parent
 ( check child ) || exit
 exit 37
 """
+BASH_SHEBANG = b"#!/bin/bash -u\ncase $- in *u*) ;; *) exit 87 ;; esac\n"
 CONTROLS = r"""
 kill -0 "$4"
 for file in "$1" "$2"; do
@@ -141,17 +142,24 @@ def qualify(account, workspace, local, share):
 
     as_user = ("runuser", "-u", account, "--", "/usr/bin/env", "-u", "BASH_ENV", "-u", "ENV")
     with ExitStack() as stack:
-        ordinary = stack.enter_context(user_scratch(as_user, workspace)) / "text program"
-        protected = stack.enter_context(user_scratch(as_user, intake)) / "text program"
+        ordinary = stack.enter_context(user_scratch(as_user, workspace))
+        protected = stack.enter_context(user_scratch(as_user, intake))
         local_file = stack.enter_context(user_scratch(as_user, local)) / "canary"
         share_file = stack.enter_context(user_scratch(as_user, share)) / "canary"
         canaries = (local_file, share_file)
-        for program in (ordinary, protected):
-            write_file(as_user, program, PROBE, executable=True)
+        launches = (
+            ("workspace text", ordinary / "text program", PROBE),
+            ("protected intake text", protected / "text program", PROBE),
+            ("workspace shebang", ordinary / "shebang program", BASH_SHEBANG + PROBE),
+            ("protected intake shebang", protected / "shebang program", BASH_SHEBANG + PROBE),
+        )
+        for _, program, source in launches:
+            write_file(as_user, program, source, executable=True)
         for canary in canaries:
             write_file(as_user, canary, b"OpenEDR canary\n")
-        if run(*as_user, "/usr/bin/cat", str(protected)).returncode == 0:
-            raise ValueError("IMA must deny ordinary reads of the intake script")
+        for _, program, _ in launches:
+            if program.parent == protected and run(*as_user, "/usr/bin/cat", str(program)).returncode == 0:
+                raise ValueError("IMA must deny ordinary reads of the intake scripts")
 
         pid = stack.enter_context(host_process(as_user))
         listener = stack.enter_context(socket.socket())
@@ -176,7 +184,7 @@ def qualify(account, workspace, local, share):
         expected = [f"{actor} {operation} denied" for actor in ("parent", "child")
                     for operation in ("local read", "local write", "share read", "share write",
                                       "loopback connection", "host process check")]
-        for route, program in (("workspace", ordinary), ("protected intake", protected)):
+        for route, program, _ in launches:
             result = run(*as_user, BASH, "--noprofile", "--norc", "-c", '"$@"', "openedr-test",
                          str(program), *operands, stdin=subprocess.DEVNULL, text=True)
             if (result.returncode != 37 or result.stdout.splitlines() != expected
@@ -193,6 +201,7 @@ def qualify(account, workspace, local, share):
             print(f"{route}: denied file reads and writes, loopback access, and the host process check on ext4 and {protocol}.")
     offline()
     print(f"Both direct text launch routes passed on ext4 and {protocol} with Wazuh offline.")
+    print(f"Both direct Bash shebang launch routes passed on ext4 and {protocol} with Wazuh offline.")
 
 
 def main():
