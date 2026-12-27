@@ -941,6 +941,12 @@ def launch(options, event, *, delegated=False, reporter=None, streams=None, docu
                     return LAUNCH_FAILED
                 report(event, "approved", "catalog_trusted")
                 try:
+                    verify_startup_catalog(options.catalog, event["openedr_executable_catalog_sha256"],
+                                           target=getattr(options, "catalog_target", None), standalone=True)
+                except LaunchCatalogRejected as error:
+                    report({**event, "openedr_event_id": uuid.uuid4().hex}, "blocked", str(error))
+                    return LAUNCH_FAILED
+                try:
                     os.execve(fd, [str(path), *options.arguments], os.environ)
                 except OSError:
                     report({**event, "openedr_event_id": uuid.uuid4().hex}, "blocked", "native_exec_failed")
