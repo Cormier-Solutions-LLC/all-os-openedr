@@ -4203,6 +4203,7 @@ with patch("all_os_openedr.launch_broker.read_policy", return_value=(
         patch("all_os_openedr.launch_broker.intake_mount_flags", side_effect=(os.ST_NOEXEC, 0)) as flags, \
         patch("all_os_openedr.launch_broker.read_launch_catalog", return_value=("digest", {})) as catalog_check, \
         patch("all_os_openedr.launch_broker.read_local_blocks", return_value=(None, set())) as block_check, \
+        patch("all_os_openedr.launch_broker.stop_control") as control_check, \
         patch("all_os_openedr.launch_broker.sandbox", return_value=(37, "isolated", 99)) as canary:
     assert probe_broker(intake_only=True)["broker"] == "intake_executable"
     canary.assert_not_called()
@@ -4218,6 +4219,10 @@ with patch("all_os_openedr.launch_broker.read_policy", return_value=(
     assert probe_broker(intake_only=True)["broker"] == "local_blocks_unavailable"
     canary.assert_not_called()
     block_check.side_effect = None
+    control_check.return_value.__enter__.return_value = None
+    assert probe_broker(intake_only=True)["broker"] == "control_unavailable"
+    canary.assert_not_called()
+    control_check.return_value.__enter__.return_value = object()
     assert probe_broker(intake_only=True)["broker"] == "ready"
     canary.assert_called_once()
     assert canary.call_args.args[3] == ("python3.13", ())

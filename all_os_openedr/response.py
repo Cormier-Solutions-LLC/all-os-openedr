@@ -26,7 +26,8 @@ from pathlib import Path, PurePosixPath
 
 from .apparmor_policy import trusted_file
 from .containment_control import (
-    CONTROL_DIRECTORY, DIGESTS, DIGESTS_LIMIT, INFO, INFO_LIMIT, STOP, STOPPED, peer_uid, read_control_record,
+    CONTROL_DIRECTORY, DIGESTS, DIGESTS_LIMIT, INFO, INFO_LIMIT, STOP, STOPPED,
+    peer_uid, private_control_directory, private_control_socket, read_control_record,
 )
 from .executable import SHA256, file_version, inspect_descriptor
 from .file_provenance import actor_snapshot
@@ -700,9 +701,7 @@ def containment_socket_ids():
         directory = CONTROL_DIRECTORY.lstat()
     except FileNotFoundError:
         return broker_uid, []
-    require(broker_uid != 0 and directory.st_uid == broker_uid
-            and stat.S_ISDIR(directory.st_mode) and not directory.st_mode & 0o077,
-            "unsafe_containment_control_directory")
+    require(private_control_directory(directory, broker_uid), "unsafe_containment_control_directory")
     launches = []
     for path in CONTROL_DIRECTORY.iterdir():
         if not matches(ENDPOINT, path.name):
@@ -711,7 +710,7 @@ def containment_socket_ids():
             info = path.lstat()
         except FileNotFoundError:
             continue
-        if info.st_uid == broker_uid and stat.S_ISSOCK(info.st_mode) and not info.st_mode & 0o077:
+        if private_control_socket(info, broker_uid):
             launches.append(path.name)
     return broker_uid, sorted(launches)
 

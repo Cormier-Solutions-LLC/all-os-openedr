@@ -30,6 +30,7 @@ from pathlib import Path
 from types import SimpleNamespace
 
 from .apparmor_policy import trusted_file
+from .containment_control import stop_control
 from .containment_records import EXPORT_DENIED_EVENT
 from .console_terminal import (
     TERMINAL_READY, TerminalInterrupted, open_caller_terminal, private_terminal, relay_terminal, terminal_dimensions,
@@ -144,7 +145,7 @@ HEALTH_RESULTS = frozenset({
     *HEALTH_CANARY_OUTCOMES.values(), "policy_invalid", "catalog_invalid", "execution_volume_unavailable",
     "execution_volume_mismatch",
     "sandbox_backend_unavailable", "sandbox_filter_unavailable", "sandbox_timeout", "sandbox_failed",
-    "runtime_unavailable", "canary_failed", "audit_unavailable", "local_blocks_unavailable",
+    "runtime_unavailable", "canary_failed", "audit_unavailable", "local_blocks_unavailable", "control_unavailable",
     "not_configured", "intake_unavailable", "intake_executable",
 })
 
@@ -590,6 +591,9 @@ def probe_broker(*, intake_only=False):
         read_local_blocks()
     except (OSError, ValueError):
         return {"broker": "local_blocks_unavailable", "ima": ima}
+    with stop_control(uuid.uuid4().hex, lambda: None, lambda: None, ()) as control:
+        if control is None:
+            return {"broker": "control_unavailable", "ima": ima}
     try:
         descriptor = os.memfd_create("openedr-health", os.MFD_CLOEXEC | os.MFD_ALLOW_SEALING | MEMFD_NOEXEC)
         with os.fdopen(descriptor, "w+b") as snapshot:
