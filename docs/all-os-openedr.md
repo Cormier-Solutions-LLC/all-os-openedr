@@ -538,7 +538,9 @@ With both lifecycle and containment audit collection enabled, use `--timeline` t
 sudo all-os-openedr-containment-evidence LAUNCH_ID --timeline
 ```
 
-For a still-running brokered launch, add `--live` to authenticate the local containment broker and recover its acknowledged sandbox creation record. This allows the timeline to use retained lifecycle and Audit events after the creation record rotates out of the local launch log. The response reports `anchor_source: live_broker` and marks the result partial when it recovers a missing anchor. The command refuses conflicting creation records and keeps the normal evidence limits and redaction. It requires root and works while Wazuh is offline. For ended launches, the ordinary timeline uses the remaining retained records.
+For a still-running brokered launch, add `--live` to authenticate the local containment broker and recover its acknowledged sandbox creation record. This allows the timeline to use retained lifecycle and Audit events after the creation record rotates out of the local launch log. The response reports `anchor_source: live_broker` and marks the result partial when it recovers a missing anchor. The command refuses conflicting creation records and keeps the normal evidence limits and redaction. It requires root and works while Wazuh is offline.
+
+For an ended launch, use the ordinary timeline without `--live`. If the creation record aged out and the final isolated decision still contains the sandbox identity, fork window, and Audit session, the lookup uses that decision to find retained process and Audit evidence. The result reports `anchor_source: retained_decision` and `partial: true`. The same decision can support selective replay of retained activity by event ID. The lookup cannot return records that have aged out.
 
 #### Use the launcher with a kernel-protected execution volume
 

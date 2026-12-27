@@ -25,6 +25,10 @@ LAUNCH_ID = re.compile(r"[0-9a-f]{32}")
 EVENT_ID = re.compile(r"(?:[0-9a-f]{32}|[0-9a-f]{64})")
 SESSION = "openedr_containment_audit_session"
 CORRELATION = ("openedr_host", "openedr_boot_id", "openedr_uid", SESSION)
+PROCESS_BINDING = (
+    "openedr_containment_pid", "openedr_containment_monitor_pid",
+    "openedr_containment_fork_after_ns", "openedr_containment_fork_before_ns",
+)
 
 
 def trusted(metadata, owner=0):
@@ -123,6 +127,28 @@ def audit_session(event):
     return host, boot, uid, session
 
 
+def retained_anchor(by_type):
+    creation = by_type.get(CREATE_EVENT)
+    if creation is not None:
+        return creation
+    decision = by_type.get(DECISION_EVENT, {})
+    if decision.get("openedr_containment_decision") != "isolated" or audit_session(decision) is None:
+        return None
+    pid, monitor, after, before = (positive_integer(decision.get(field)) for field in PROCESS_BINDING)
+    if None in (pid, monitor, after, before) or before < after:
+        return None
+    return decision
+
+
+def conflicting_decision(anchor, decision):
+    if not decision or anchor is decision:
+        return False
+    if audit_session(anchor) != audit_session(decision):
+        return True
+    return any(field in decision and positive_integer(anchor.get(field)) != positive_integer(decision[field])
+               for field in PROCESS_BINDING if field in anchor)
+
+
 def replay_records(launch_id, event_ids, launch_log=LAUNCH_LOG, activity_log=ACTIVITY_LOG):
     wanted = set(event_ids)
     if (not 0 < len(event_ids) <= MAX_ACTIVITY + len(CONTAINMENT_EVENTS) or len(event_ids) != len(wanted)
@@ -139,8 +165,9 @@ def replay_records(launch_id, event_ids, launch_log=LAUNCH_LOG, activity_log=ACT
     candidates = launches
     activity_ids = {event_id for event_id in wanted if len(event_id) == 64}
     if activity_ids:
-        session = audit_session(by_type.get(CREATE_EVENT, {}))
-        if session is None or (DECISION_EVENT in by_type and audit_session(by_type[DECISION_EVENT]) != session):
+        anchor = retained_anchor(by_type)
+        session = audit_session(anchor or {})
+        if session is None or conflicting_decision(anchor, by_type.get(DECISION_EVENT)):
             raise ValueError("A verified kernel Audit session is required to recover activity")
         activity, partial = retained_records(activity_log, lambda event:
             event.get("openedr_event") == "executable.sandbox_activity"
@@ -177,17 +204,19 @@ def launch_activity(launch_id, launches, partial, activity_log):
     if len(by_type) != len(launches):
         return {**result, "status": "ambiguous_launch"}
     result["launch"] = [public_fields(event, CONTAINMENT_FIELDS) for event in launches]
-    creation = by_type.get(CREATE_EVENT)
+    anchor = retained_anchor(by_type)
     decision = by_type.get(DECISION_EVENT, {})
-    if creation is None:
+    if anchor is None:
         status = "creation_unavailable" if decision.get("openedr_containment_decision") == "isolated" else "no_sandbox_observed"
         return {**result, "status": status}
-    session = audit_session(creation)
+    session = audit_session(anchor)
     if session is None:
         return {**result, "status": "audit_session_unavailable"}
 
-    if decision and audit_session(decision) != session:
+    if conflicting_decision(anchor, decision):
         return {**result, "status": "ambiguous_launch", "launch": []}
+    if anchor is decision:
+        result.update(anchor_source="retained_decision", partial=True)
 
     def matches_activity(event):
         return event.get("openedr_event") == "executable.sandbox_activity" and audit_session(event) == session
@@ -196,21 +225,26 @@ def launch_activity(launch_id, launches, partial, activity_log):
     visible = [event for event in activity if event.get("openedr_containment_activity_result") != "limit_reached"]
     return {
         **result, "status": "observed" if activity else "activity_unavailable",
-        "partial": partial or partial_activity, "truncated": len(visible) != len(activity) or len(visible) > MAX_ACTIVITY,
+        "partial": result["partial"] or partial_activity, "truncated": len(visible) != len(activity) or len(visible) > MAX_ACTIVITY,
         "activity": [public_fields(event, ACTIVITY_FIELDS) for event in visible[:MAX_ACTIVITY]],
     }
 
 
 def lookup_processes(launch_id, launch_log=LAUNCH_LOG, lifecycle_log=LIFECYCLE_LOG):
-    creations, partial = retained_records(launch_log, lambda event:
-        event.get("openedr_event") == CREATE_EVENT and event.get("openedr_containment_launch_id") == launch_id, 2)
-    return launch_processes(launch_id, creations, partial, lifecycle_log)
+    launches, partial = read_launches(launch_id, launch_log)
+    return launch_processes(launch_id, launches, partial, lifecycle_log)
 
 
-def launch_processes(launch_id, creations, partial, lifecycle_log):
-    if len(creations) != 1:
-        return {**empty_tree(launch_id, "ambiguous_launch" if creations else "creation_unavailable"), "partial": partial}
-    anchor = creations[0]
+def launch_processes(launch_id, launches, partial, lifecycle_log):
+    by_type = {event["openedr_event"]: event for event in launches}
+    anchor = retained_anchor(by_type)
+    decision = by_type.get(DECISION_EVENT)
+    if len(by_type) != len(launches) or (anchor is not None and audit_session(decision or {}) is not None
+                                        and conflicting_decision(anchor, decision)):
+        return {**empty_tree(launch_id, "ambiguous_launch"), "partial": partial}
+    if anchor is None:
+        return {**empty_tree(launch_id, "creation_unavailable"), "partial": partial}
+    recovered = anchor is decision
     host, boot = anchor.get("openedr_host"), anchor.get("openedr_boot_id")
     lifecycle, lifecycle_partial = retained_records(lifecycle_log, lambda event:
         event.get("openedr_host") == host and event.get("openedr_boot_id") == boot
@@ -226,14 +260,15 @@ def launch_processes(launch_id, creations, partial, lifecycle_log):
             matched.sort(key=lambda event: (positive_integer(event.get(MONOTONIC)) or 0, str(event.get("openedr_event_id", ""))))
         return matched[:limit]
 
-    tree = trace_process_tree(launch_id, anchor, find)
+    tree = trace_process_tree(launch_id, anchor, find, anchor_event=DECISION_EVENT if recovered else CREATE_EVENT)
     if tree["processes"]:
         stream = tree["processes"][0]["openedr_stream_id"]
         lifecycle_partial |= any(event.get("openedr_stream_id") == stream
                                  and event.get("openedr_event") == "process.stream_gap" for event in lifecycle)
     for key in ("processes", "events"):
         tree[key] = [public_fields(event, PROCESS_FIELDS) for event in tree[key]]
-    return {**tree, "partial": partial or lifecycle_partial}
+    return {**tree, **({"anchor_source": "retained_decision"} if recovered else {}),
+            "partial": partial or lifecycle_partial or recovered}
 
 
 def timeline_events(tree, activity):
@@ -306,12 +341,12 @@ def lookup_timeline(launch_id, launch_log=LAUNCH_LOG, activity_log=ACTIVITY_LOG,
     if audit["status"] == "ambiguous_launch":
         tree = {**empty_tree(launch_id, "ambiguous_launch"), "partial": partial}
     else:
-        creations = [event for event in launches if event["openedr_event"] == CREATE_EVENT]
-        tree = launch_processes(launch_id, creations, partial, lifecycle_log)
+        tree = launch_processes(launch_id, launches, partial, lifecycle_log)
     timeline, unattributed = timeline_events(tree, audit["activity"])
+    anchor_source = anchor_source or audit.get("anchor_source")
     return {
         "launch_id": launch_id, "status": "observed" if timeline else audit["status"], "launch": audit["launch"],
-        **({"anchor_source": anchor_source} if live_anchor is not None else {}),
+        **({"anchor_source": anchor_source} if anchor_source is not None or live_anchor is not None else {}),
         "root_process_id": tree["root_process_id"], "process_tree_status": tree["status"], "audit_status": audit["status"],
         "partial": audit["partial"] or tree["partial"], "truncated": audit["truncated"] or tree["truncated"],
         "unattributed_activity": unattributed, "timeline": timeline,

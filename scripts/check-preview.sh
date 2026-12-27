@@ -2303,6 +2303,28 @@ with patch.object(containment_lookup, "retained_records", side_effect=live_recor
     refused = containment_lookup.lookup_timeline(launch_id, live_anchor=live_anchor)
     assert refused["status"] == "ambiguous_launch" and not refused["timeline"]
 
+final_decision = {**live_anchor, "openedr_event": "executable.launch_decision", "openedr_event_id": launch_id,
+                  "openedr_uid": 999, "openedr_containment_decision": "isolated"}
+with patch.object(containment_lookup, "retained_records", side_effect=live_records), \
+        patch.object(containment_lookup, "read_launches", return_value=([final_decision], False)) as launches:
+    ended = containment_lookup.lookup_timeline(launch_id)
+    assert ended["anchor_source"] == "retained_decision" and ended["partial"] and ended["audit_status"] == "observed"
+    assert ended["process_tree_status"] == "observed" and ended["root_process_id"] == root_id
+    assert [row["openedr_event"] for row in ended["launch"]] == ["executable.launch_decision"]
+    assert containment_lookup.lookup_processes(launch_id)["anchor_source"] == "retained_decision"
+    assert sum(row["openedr_event"] == "executable.sandbox_activity" for row in ended["timeline"]) == 1
+    launches.return_value = ([{**final_decision, "openedr_containment_decision": "blocked"}], False)
+    assert containment_lookup.lookup_timeline(launch_id)["status"] == "no_sandbox_observed"
+    launches.return_value = ([final_decision, final_decision], False)
+    assert containment_lookup.lookup_timeline(launch_id)["status"] == "ambiguous_launch"
+
+activity_id = "e" * 64
+replayed_activity = {**live_activity, "openedr_event_id": activity_id}
+activity_line = (json.dumps(replayed_activity) + "\n").encode()
+with patch.object(containment_lookup, "read_launches", return_value=([(final_decision, b"decision\n")], False)), \
+        patch.object(containment_lookup, "retained_records", return_value=([(replayed_activity, activity_line)], False)):
+    assert containment_lookup.replay_records(launch_id, [activity_id]) == activity_line
+
 old_lifetime, new_lifetime = "a" * 64, "b" * 64
 birth = {"openedr_event": "process.fork", "openedr_pid": 71}
 tree = {"processes": [
