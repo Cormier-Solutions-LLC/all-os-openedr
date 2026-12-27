@@ -1207,7 +1207,7 @@ def main():
                               help="allow sandboxed base Perl for this enrolled account")
     scope_action.add_argument("--deny-perl", dest="allow_perl", action="store_false",
                               help="withdraw this account's sandboxed Perl permission")
-    for action in (scope_action, desktop):
+    for action in (scope_action, desktop.add_mutually_exclusive_group()):
         action.add_argument("--allow-ruby", action="store_true", default=None,
                             help="allow sandboxed Ruby for this enrolled account")
         action.add_argument("--deny-ruby", dest="allow_ruby", action="store_false",
