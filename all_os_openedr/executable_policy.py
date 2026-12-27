@@ -315,16 +315,18 @@ def apply(payload_path, signature_path, log):
         _, active = current_catalog(target, has_checkpoint=checkpoint is not None)
         if catalog["revision"] <= max(active.get("revision", 0), (checkpoint or {}).get("revision", 0)):
             raise Rejected("stale_or_replayed_revision")
+        if checkpoint is not None and checkpoint["revision"] > active.get("revision", 0):
+            raise Rejected("recover_pending_checkpoint_first")
         if active.get("schema") == 1 and read_catalog_target(SIGNED_CATALOG_TARGET) is not None:
             raise Rejected("active_catalog_invalid")
         check_sensor_target(target)
     except Rejected as error:
         emit(policy_event("rejected", target, verified, digest, str(error)), log)
         return 1
-    # Stop accepting the old catalog before saving the new checkpoint or changing kernel approvals.
-    publish_expected_catalog(digest)
+    # Make the verified payload durable before readers are told to require it.
     update_catalog(payload, destination=CHECKPOINT)
     sync_directory(CHECKPOINT.parent)
+    publish_expected_catalog(digest)
     return activate_catalog(payload, target, catalog, digest, log, ima_scope=ima_scope)
 
 
@@ -345,7 +347,12 @@ def recover(log, *, if_pending=False):
             expected = None
         checkpoint_digest = (digest + "\n").encode("ascii")
         if expected is not None and expected != checkpoint_digest:
-            raise Rejected("checkpoint_does_not_match_expected_digest")
+            # A crash before switching the expected digest leaves the old
+            # catalog and its marker intact alongside a newer checkpoint.
+            if (active.get("schema") != 2 or active_digest is None
+                    or expected != (active_digest + "\n").encode("ascii")
+                    or active["revision"] >= catalog["revision"]):
+                raise Rejected("checkpoint_does_not_match_expected_digest")
         if active_digest == digest and expected == checkpoint_digest and published_target == target:
             return 0
     publish_expected_catalog(digest)
@@ -430,10 +437,14 @@ def main():
                 return recover_pending(log)
         protected_directory(CONFIG.parent)
         protected_directory(CATALOG.parent)
-        if args.action in ("apply", "recover"):
+        if args.action == "apply":
             with open_log() as log, catalog_lock():
-                if args.action == "apply":
-                    return apply(args.catalog, args.signature, log)
+                result = apply(args.catalog, args.signature, log)
+            if result == 2:
+                queue_policy_recovery()
+            return result
+        if args.action == "recover":
+            with open_log() as log, catalog_lock():
                 return recover(log, if_pending=args.if_pending)
         if args.action == "prepare-sensor":
             with catalog_lock():
