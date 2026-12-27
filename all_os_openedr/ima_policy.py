@@ -14,7 +14,7 @@ from contextlib import ExitStack, contextmanager
 from pathlib import Path
 
 from .apparmor_policy import trusted_file
-from .executable import file_version, read_catalog
+from .executable import file_version, read_catalog, read_local_blocks
 
 
 IMA_ATTRIBUTE = "security.ima"
@@ -253,9 +253,12 @@ def main():
             return 0
         root, device, identity = select_filesystem(options.filesystem)
         if options.command == "approve":
-            with approval_verdicts(options.catalog, root, identity) as verdicts, \
+            from .executable_policy import local_blocks_lock
+
+            with local_blocks_lock(), approval_verdicts(options.catalog, root, identity) as verdicts, \
                     open_candidate(root, device, options.file) as (fd, metadata):
-                print(approve(fd, metadata, verdicts))
+                _, blocked = read_local_blocks()
+                print(approve(fd, metadata, verdicts | dict.fromkeys(blocked, "untrusted")))
         else:
             with open_candidate(root, device, options.file) as (fd, _):
                 revoke(fd)

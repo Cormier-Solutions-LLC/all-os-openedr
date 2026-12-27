@@ -202,6 +202,22 @@ def catalog_lock(lock_path=None):
         yield
 
 
+def local_blocks_lock():
+    protected_directory(LOCAL_BLOCKS.parent)
+    return catalog_lock(LOCAL_BLOCKS.with_suffix(".lock"))
+
+
+def reconcile_local_block(digest):
+    if not os.path.lexists(CONFIG):
+        return None
+    protected_directory(CONFIG.parent)
+    with catalog_lock():
+        _, scope = local_enrollment()
+        if scope is None:
+            return None
+        return revoke_denied_approvals(scope, {digest: "untrusted"})
+
+
 def update_local_blocks(action, digest, log):
     if not SHA256.fullmatch(digest):
         raise Rejected("Expected a lowercase SHA-256 digest")
@@ -217,9 +233,22 @@ def update_local_blocks(action, digest, log):
             raise Rejected("Local executable block list is full")
         update_catalog(payload, destination=LOCAL_BLOCKS)
         sync_directory(LOCAL_BLOCKS.parent)
-    event = policy_event("applied" if changed else "unchanged", reason=action.replace("-", "_"))
+    revoked = None
+    try:
+        if action == "local-block":
+            revoked = reconcile_local_block(digest)
+    except (OSError, ValueError, RuntimeError, subprocess.SubprocessError) as error:
+        print(f"Managed launch block remains active. Repeat local-block after restoring IMA access: {error}",
+              file=sys.stderr)
+        event = policy_event("incomplete", reason="ima_reconciliation_failed")
+        event["openedr_executable_sha256"] = digest
+        emit(event, log)
+        return 2
+    event = policy_event("applied" if changed or revoked else "unchanged",
+                         reason=action.replace("-", "_"), ima_revoked=revoked)
     event["openedr_executable_sha256"] = digest
     emit(event, log)
+    return 0
 
 
 def activate_catalog(payload, target, catalog, digest, log, *, reason=None, ima_scope=None):
@@ -333,13 +362,13 @@ def main():
         parser.error("Executable policy administration requires root")
     try:
         if args.action in ("local-block", "local-unblock", "local-blocks"):
-            protected_directory(LOCAL_BLOCKS.parent)
             if args.action == "local-blocks":
+                protected_directory(LOCAL_BLOCKS.parent)
                 _, blocked = read_local_blocks()
                 print(json.dumps(sorted(blocked)))
             else:
-                with open_log() as log, catalog_lock(LOCAL_BLOCKS.with_suffix(".lock")):
-                    update_local_blocks(args.action, args.sha256, log)
+                with open_log() as log, local_blocks_lock():
+                    return update_local_blocks(args.action, args.sha256, log)
             return 0
         protected_directory(CONFIG.parent)
         protected_directory(CATALOG.parent)
