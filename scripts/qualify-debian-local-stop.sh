@@ -130,6 +130,7 @@ cc -Wall -Wextra -Werror -static -o "$work/probe" "$work/probe.c"
 chmod 0755 "$work/probe"
 cp "$work/probe" "$work/probe-other"
 printf x >> "$work/probe-other"
+chmod 0755 "$work/probe-other"
 runuser -u "$account" -- sh -c 'cat > "$1"; chmod 0700 "$1"' sh "$protected" < "$work/probe"
 
 python3 - "$account" "$work/probe" "$protected" "$local_file" "$share_file" "$live" "$blocks" <<'PY'
@@ -386,7 +387,8 @@ if blocks == "1":
         finally:
             catalog.unlink(missing_ok=True)
     finally:
-        assert json.loads(subprocess.check_output(unblock, timeout=8))["openedr_policy_result"] == "applied"
+        if digest in json.loads(subprocess.check_output([policy, "local-blocks"], timeout=8)):
+            assert json.loads(subprocess.check_output(unblock, timeout=8))["openedr_policy_result"] == "applied"
     for route in routes:
         with ExitStack() as stack:
             client, _, _, _ = start(stack, route)
