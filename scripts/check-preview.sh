@@ -2492,6 +2492,16 @@ for probe, operation in (
         assert mutation["openedr_containment_activity_result"] == ("failed" if outcome else "succeeded")
         assert mutation.get("openedr_containment_activity_errno") == (2 if outcome else None)
 assert parse_sandbox_activity(b"17 302 1068000 999 0 0\n", "endpoint", boot, 999) is None
+for outcome in (0, -13):
+    mapped = parse_sandbox_activity(b"17 302 1068000 9 %d 0\n" % outcome, "endpoint", boot, 999)
+    assert mapped["openedr_containment_activity_operation"] == "mmap"
+    assert mapped["openedr_containment_activity_class"] == "file"
+    assert mapped[access_field] == "write"
+    assert mapped["openedr_containment_activity_result"] == ("failed" if outcome else "succeeded")
+    assert mapped.get("openedr_containment_activity_errno") == (13 if outcome else None)
+    assert family_field not in mapped
+assert parse_sandbox_activity(b"17 302 1068000 9 65536 0\n", "endpoint", boot, 999) is None
+assert parse_sandbox_activity(b"17 302 1068000 9 0 1\n", "endpoint", boot, 999) is None
 with TemporaryDirectory() as directory, socket.socket(socket.AF_UNIX, socket.SOCK_DGRAM) as receiver:
     notify_path = str(Path(directory) / "notify")
     receiver.bind(notify_path)

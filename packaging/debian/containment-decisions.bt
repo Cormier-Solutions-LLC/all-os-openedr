@@ -37,11 +37,25 @@ rawtracepoint:sys_exit
   // Linux amd64 syscall numbers. Keep the whitelist aligned with sandbox_audit.py.
   $regs = (struct pt_regs *)arg0;
   $operation = (int32)$regs->orig_ax;
-  if ($operation != 2 && $operation != 41 && $operation != 53 && $operation != 76 && $operation != 77 &&
+  if ($operation != 2 && $operation != 9 && $operation != 41 && $operation != 53 &&
+      $operation != 76 && $operation != 77 &&
       $operation != 82 && $operation != 83 && $operation != 84 && $operation != 85 &&
       $operation != 87 && $operation != 257 && $operation != 258 && $operation != 263 &&
       $operation != 264 && $operation != 316 && $operation != 437) {
     return;
+  }
+  $outcome = (int64)arg1;
+  if ($operation == 9) {
+    $map_flags = (uint32)$regs->r10;
+    $map_type = $map_flags & 0x0f; // MAP_TYPE
+    if (!($regs->dx & 2) || ($map_flags & 0x20) || ($map_type != 1 && $map_type != 3) ||
+        (int32)$regs->r8 < 0) { // PROT_WRITE, MAP_ANONYMOUS, MAP_SHARED, MAP_SHARED_VALIDATE
+      return;
+    }
+    // Retain failure errno and never emit a successful mapping's address.
+    if ($outcome >= 0) {
+      $outcome = 0;
+    }
   }
   $session = curtask->sessionid;
   $count = @samples[$session];
@@ -90,7 +104,7 @@ rawtracepoint:sys_exit
     $read = ($operation == 2 || $operation == 257 || $operation == 437) && ($category == 1 || $category == 3);
     $reads = @read_samples[$session];
     if (!$read || $reads < 192) {
-      printf("%u %u %llu %u %ld %u\n", $session, pid, nsecs(monotonic), $operation, (int64)arg1, $category);
+      printf("%u %u %llu %u %ld %u\n", $session, pid, nsecs(monotonic), $operation, $outcome, $category);
       @samples[$session] = $count + 1;
       if ($read) {
         @read_samples[$session] = $reads + 1;

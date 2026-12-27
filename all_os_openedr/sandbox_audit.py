@@ -32,7 +32,11 @@ FILE_MUTATIONS = {
 }
 SOCKET_OPERATIONS = {b"41": "socket", b"53": "socketpair"}
 SOCKET_FAMILIES = {b"1": "unix", b"2": "ipv4", b"3": "ipv6"}
-OPERATIONS = {b"2": "open", b"85": "creat", b"257": "openat", b"437": "openat2", **SOCKET_OPERATIONS, **FILE_MUTATIONS}
+SHARED_MMAP = b"9"
+OPERATIONS = {
+    b"2": "open", SHARED_MMAP: "mmap", b"85": "creat", b"257": "openat", b"437": "openat2",
+    **SOCKET_OPERATIONS, **FILE_MUTATIONS,
+}
 FILE_ACCESS = {
     b"2": {b"1": "read_only", b"2": "write", b"3": "path_only"},
     b"85": {b"2": "write"},
@@ -76,6 +80,8 @@ def parse_event(line, host, boot_id, uid):
     session, pid, stamp, outcome = map(int, (session, pid, stamp, outcome))
     if session >= UNSET or not 0 < pid < 2**31 or not 0 < stamp < 2**63 or not -4095 <= outcome < 2**31:
         return None
+    if probe == SHARED_MMAP and (outcome > 0 or category not in (None, b"0")):
+        return None
     record = {
         "openedr_source": "all-os-openedr",
         "openedr_schema": 1,
@@ -101,7 +107,7 @@ def parse_event(line, host, boot_id, uid):
         if family is not None:
             record["openedr_containment_activity_socket_family"] = family
     else:
-        mode = "write" if probe in FILE_MUTATIONS else FILE_ACCESS.get(probe, {}).get(category)
+        mode = "write" if probe == SHARED_MMAP or probe in FILE_MUTATIONS else FILE_ACCESS.get(probe, {}).get(category)
         if mode:
             record["openedr_containment_activity_file_access"] = mode
     if outcome < 0:

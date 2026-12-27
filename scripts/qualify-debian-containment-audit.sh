@@ -165,6 +165,26 @@ static int denied(const char *path)
            syscall(SYS_unlinkat, AT_FDCWD, path, 0) == -1 && denied_directory_changes(path);
 }
 
+static int mapping_succeeds(int fd, int protection, int flags)
+{
+    void *mapping = mmap(NULL, 2, protection, flags, fd, 0);
+    return mapping != MAP_FAILED && munmap(mapping, 2) == 0;
+}
+
+static int scratch_mapping_controls(int writable, int read_only)
+{
+    void *mapping = mmap(NULL, 2, PROT_READ | PROT_WRITE, MAP_SHARED, read_only, 0);
+    if (mapping != MAP_FAILED) {
+        munmap(mapping, 2);
+        return 0;
+    }
+    return errno == EACCES &&
+           mapping_succeeds(writable, PROT_READ | PROT_WRITE, MAP_SHARED_VALIDATE) &&
+           mapping_succeeds(read_only, PROT_READ, MAP_SHARED) &&
+           mapping_succeeds(read_only, PROT_READ | PROT_WRITE, MAP_PRIVATE) &&
+           mapping_succeeds(-1, PROT_READ | PROT_WRITE, MAP_SHARED | MAP_ANONYMOUS);
+}
+
 static int scratch(void)
 {
     const char *first = "/tmp/mutation-scratch";
@@ -185,15 +205,15 @@ static int scratch(void)
     int flushed = msync(mapping, 2, MS_SYNC) == 0;
     int unmapped = munmap(mapping, 2) == 0;
     char saved;
+    int read_only = open_checked(first, O_RDONLY, 0);
     int ok = flushed && unmapped && pread(fd, &saved, 1, 0) == 1 && saved == 'O' &&
+             read_only >= 0 && scratch_mapping_controls(fd, read_only) &&
              syscall(SYS_truncate, first, 1) == 0 && syscall(SYS_ftruncate, fd, 0) == 0;
+    if (read_only >= 0)
+        close(read_only);
     close(fd);
     if (!ok)
         return 0;
-    fd = open_checked(first, O_RDONLY, 0);
-    if (fd < 0)
-        return 0;
-    close(fd);
     fd = open_checked(first, O_PATH, 0);
     if (fd < 0)
         return 0;
@@ -304,7 +324,9 @@ for route, path, options in (("launch", ordinary, []), ("intake", protected, ["-
         mutations = [item for item in activity if item.get("openedr_containment_activity_operation") in operations]
         openat2 = [item for item in activity if item.get("openedr_containment_activity_operation") == "openat2"]
         sockets = [item for item in activity if item.get("openedr_containment_activity_operation") in {"socket", "socketpair"}]
-        if (len(mutations) >= 58 and len(openat2) >= 14 and len(sockets) >= 8) or time.monotonic() >= deadline:
+        mappings = [item for item in activity if item.get("openedr_containment_activity_operation") == "mmap"]
+        if (len(mutations) >= 58 and len(openat2) >= 14 and len(sockets) >= 8 and len(mappings) >= 6
+                or time.monotonic() >= deadline):
             break
         time.sleep(0.1)
     counts = Counter((item["openedr_pid"], item["openedr_containment_activity_operation"],
@@ -330,7 +352,33 @@ for route, path, options in (("launch", ordinary, []), ("intake", protected, ["-
     })
     if opens != expected_opens:
         raise SystemExit(f"{route} unexpected openat2 results for Audit session {session}: {opens}")
-    for item in (*mutations, *openat2):
+    expected_mappings = Counter({(pid, "succeeded", None): 2 for pid in pids})
+    expected_mappings.update((pid, "failed", 13) for pid in pids)
+
+    def mapping_counts(events):
+        return Counter(
+            (item["openedr_pid"], item["openedr_containment_activity_result"],
+             item.get("openedr_containment_activity_errno"))
+            for item in events if item.get("openedr_containment_activity_operation") == "mmap"
+        )
+
+    if mapping_counts(mappings) != expected_mappings:
+        raise SystemExit(f"{route} unexpected mmap results for Audit session {session}: {mapping_counts(mappings)}")
+    if any(item.get(access_field) != "write" for item in mappings):
+        raise SystemExit(f"{route} shared mmap lost the write-access classification")
+    mapping_fields = {
+        "openedr_source", "openedr_schema", "openedr_event", "openedr_event_id", "openedr_host",
+        "openedr_boot_id", "openedr_observed_at", "openedr_pid", "openedr_uid", "openedr_kernel_monotonic_ns",
+        "openedr_containment_audit_session", "openedr_containment_activity_operation",
+        "openedr_containment_activity_class", "openedr_containment_activity_result", access_field,
+    }
+    for item in mappings:
+        expected_fields = mapping_fields
+        if item["openedr_containment_activity_result"] == "failed":
+            expected_fields = mapping_fields | {"openedr_containment_activity_errno"}
+        if item.keys() != expected_fields:
+            raise SystemExit(f"{route} mmap evidence included unexpected fields")
+    for item in (*mutations, *openat2, *mappings):
         if item["openedr_containment_activity_class"] != "file":
             raise SystemExit(f"{route} event has the wrong activity class")
         if item["openedr_containment_activity_operation"] in operations and item[access_field] != "write":
@@ -373,11 +421,14 @@ for route, path, options in (("launch", ordinary, []), ("intake", protected, ["-
     )
     if local_mutations != expected:
         raise SystemExit(f"{route} local lookup did not preserve the file and directory mutations")
+    if mapping_counts(evidence["activity"]) != expected_mappings:
+        raise SystemExit(f"{route} local lookup did not preserve the redacted shared mapping evidence")
     if any(path.encode() in local_output for path in (local, share, "directory-scratch")):
         raise SystemExit(f"{route} local lookup exposed a protected path")
     print(f"{route}: {len(mutations)} mutations, {len(openat2)} openat2 results and "
           f"{len(sockets)} local socket results from the app and child, Audit session {session}. "
           "Shared mapped writes succeeded in scratch space and were blocked for both canaries.")
+    print(f"{route}: six redacted shared mmap results matched the app and child.")
 PY
 for path in "$local_file" "$share_file"; do
     printf 'baseline\n' | runuser -u "$account" -- cmp - "$path"
