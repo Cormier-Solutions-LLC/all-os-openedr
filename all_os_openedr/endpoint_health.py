@@ -1,6 +1,7 @@
 """Check enrolled execution protection, kernel sensors, and Wazuh connectivity."""
 
 import argparse
+import hashlib
 import json
 import os
 import pwd
@@ -14,6 +15,7 @@ from contextlib import suppress
 from datetime import datetime, timezone
 from pathlib import Path
 
+from . import executable_policy
 from .download_intake import intake_mount_flags
 from .evidence_log import exclusive_log, rotate_evidence
 from .apparmor_policy import (
@@ -21,7 +23,7 @@ from .apparmor_policy import (
     kernel_restricts_folder_reads, parse_workspace_interpreters,
     trusted_file, workspace_profile_labels, workspace_runtime_grants,
 )
-from .ima_policy import BOOT_POLICY, boot_policy_bytes, select_filesystem
+from .ima_policy import BOOT_POLICY, boot_policy_bytes, has_denied_approval, select_filesystem
 from .ima_probe import (
     IMA_RESULTS, NATIVE_ALLOWED, NATIVE_DENIED, check_native, native_canaries, observe_native, observe_read,
     prepare_probes, verify_probes,
@@ -171,6 +173,40 @@ def intake_read_health():
     except (KeyError, OSError, ValueError, RuntimeError, subprocess.SubprocessError):
         return "intake_read_unverified"
     return "intake_read_enforcing"
+
+
+def signed_approval_policy():
+    try:
+        executable_policy.CONFIG.lstat()
+    except FileNotFoundError:
+        return None
+    target, scope = executable_policy.local_enrollment()
+    if scope is None:
+        return None
+    active_digest, active = executable_policy.current_catalog(target)
+    checkpoint, _ = executable_policy.read_checkpoint(target)
+    expected = executable_policy.read_catalog_payload(executable_policy.SIGNED_CATALOG_EXPECTED)
+    if (active.get("schema") != 2 or checkpoint is None or active_digest != hashlib.sha256(checkpoint).hexdigest()
+            or expected != (active_digest + "\n").encode("ascii")
+            or executable_policy.check_sensor_target(target) != target):
+        raise ValueError("The signed policy is not fully active")
+    local_digest, local_blocks = executable_policy.read_local_blocks()
+    denied = {digest for digest, verdict in active["verdicts"].items() if verdict == "untrusted"}
+    return scope, active_digest, local_digest, denied | local_blocks
+
+
+def approval_health():
+    try:
+        state = signed_approval_policy()
+        if state is None:
+            return "not_configured"
+        scope, _, _, denied = state
+        drift = bool(denied) and has_denied_approval(scope, denied)
+        if signed_approval_policy() != state:
+            return "policy_unverified"
+    except (OSError, ValueError, RuntimeError, subprocess.SubprocessError):
+        return "policy_unverified"
+    return "denied_approval_present" if drift else "consistent"
 
 
 def workspace_health():
@@ -345,6 +381,7 @@ def sample():
     if ima == "intake_read_required" and intake == "ready":
         ima = intake_read_health()
     native = native_health()
+    approvals = approval_health()
     workspace = workspace_health()
     forwarder = forwarder_health()
     sensors = sensor_health()
@@ -353,6 +390,7 @@ def sample():
         broker == "ready" and intake in {"ready", "not_configured"}
         and ima in {"enforcing", "intake_read_enforcing"}
         and native in {"enforcing", "not_configured"}
+        and approvals in {"consistent", "not_configured"}
         and workspace in {"enforcing", "not_configured"} and sensors_ready
     )
     ready = local_ready and forwarder == "connected"
@@ -369,6 +407,7 @@ def sample():
         "openedr_health_intake": intake,
         "openedr_health_ima": ima,
         "openedr_health_native": native,
+        "openedr_health_ima_approvals": approvals,
         "openedr_health_workspace": workspace,
         "openedr_health_forwarder": forwarder,
         "openedr_health_sensors": "ready" if sensors_ready else "degraded",

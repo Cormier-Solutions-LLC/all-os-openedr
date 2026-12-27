@@ -4299,6 +4299,11 @@ with patch("all_os_openedr.endpoint_health.broker_health", return_value=("ready"
         workspace_failure = sample()
     assert workspace_failure["openedr_health_workspace"] == "workspace_not_covered"
     assert workspace_failure["openedr_health_local"] == "degraded"
+    with (patch("all_os_openedr.endpoint_health.sensor_health", return_value={"process": "active"}),
+          patch("all_os_openedr.endpoint_health.approval_health", return_value="denied_approval_present")):
+        approval_failure = sample()
+    assert approval_failure["openedr_health_ima_approvals"] == "denied_approval_present"
+    assert approval_failure["openedr_health_local"] == "degraded"
 with patch("all_os_openedr.endpoint_health.broker_health", return_value=("ready", "enforcing")), \
         patch("all_os_openedr.endpoint_health.intake_broker_health", side_effect=("broker_unavailable", "ready")), \
         patch("all_os_openedr.endpoint_health.native_health", return_value="enforcing"), \
@@ -4925,6 +4930,16 @@ with (patch.object(policy, "local_enrollment", return_value=(target, None)),
 
 scope = {"filesystem": "/srv/ima", "uuid": "4252d14c-4487-4872-a607-18fc50d19498", "paths": ["bin/tool"]}
 assert ima.approval_scope(scope) == scope
+from all_os_openedr.endpoint_health import approval_health
+denied = {"b" * 64}
+state = (scope, "a" * 64, None, denied)
+with (patch("all_os_openedr.endpoint_health.signed_approval_policy", return_value=state) as policy_state,
+      patch("all_os_openedr.endpoint_health.has_denied_approval", side_effect=[True, False, True]) as scan):
+    assert approval_health() == "denied_approval_present"
+    scan.assert_called_once_with(scope, denied)
+    assert approval_health() == "consistent"
+    policy_state.side_effect = [state, (scope, "c" * 64, None, denied)]
+    assert approval_health() == "policy_unverified"
 denied_catalog = {**new, "verdicts": {"b" * 64: "untrusted"}}
 with (patch.object(policy, "local_enrollment", return_value=(target, scope)),
       patch.object(policy, "read_checkpoint", return_value=(payload, denied_catalog)),

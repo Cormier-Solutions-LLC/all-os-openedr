@@ -166,22 +166,46 @@ def approval_scope(value):
     return value
 
 
-def revoke_denied_approvals(scope, verdicts):
+def enrolled_approval_volume(scope):
     root, device, identity = select_filesystem(scope["filesystem"], require_filesystem_root=True)
     if str(root) != scope["filesystem"] or str(identity) != scope["uuid"]:
         raise ValueError("The IMA approval filesystem does not match its enrollment")
+    return root, device
+
+
+@contextmanager
+def registered_approval(root, device, relative):
+    path = root / relative
+    if path.resolve(strict=True) != path:
+        raise ValueError(f"IMA approval path must not traverse symbolic links: {relative}")
+    with open_candidate(root, device, path) as (fd, metadata):
+        if metadata.st_nlink != 1:
+            raise ValueError(f"IMA approval file must have one hard link: {relative}")
+        yield path, fd, metadata, read_approval(fd)
+
+
+def denied_approval(approval, denied):
+    return hash_approval(approval) and approval[len(IMA_SHA256_PREFIX):].hex() in denied
+
+
+def has_denied_approval(scope, denied):
+    root, device = enrolled_approval_volume(scope)
+    for relative in scope["paths"]:
+        with registered_approval(root, device, relative) as (_, _, _, approval):
+            if denied_approval(approval, denied):
+                return True
+    return False
+
+
+def revoke_denied_approvals(scope, verdicts):
+    root, device = enrolled_approval_volume(scope)
+    denied = {digest for digest, verdict in verdicts.items() if verdict == "untrusted"}
     pending = []
     revoked = 0
     with ExitStack() as selected:
         for relative in scope["paths"]:
-            path = root / relative
-            if path.resolve(strict=True) != path:
-                raise ValueError(f"IMA approval path must not traverse symbolic links: {relative}")
-            fd, metadata = selected.enter_context(open_candidate(root, device, path))
-            if metadata.st_nlink != 1:
-                raise ValueError(f"IMA approval file must have one hard link: {relative}")
-            approval = read_approval(fd)
-            if approval is None or (hash_approval(approval) and verdicts.get(approval[len(IMA_SHA256_PREFIX):].hex()) == "untrusted"):
+            path, fd, metadata, approval = selected.enter_context(registered_approval(root, device, relative))
+            if approval is None or denied_approval(approval, denied):
                 pending.append((path, fd, metadata, approval))
         for path, fd, metadata, expected in pending:
             current = path.lstat()
