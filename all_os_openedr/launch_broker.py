@@ -30,6 +30,7 @@ from pathlib import Path
 from types import SimpleNamespace
 
 from .apparmor_policy import trusted_file
+from .containment_records import EXPORT_DENIED_EVENT
 from .console_terminal import (
     TERMINAL_READY, TerminalInterrupted, open_caller_terminal, private_terminal, relay_terminal, terminal_dimensions,
     valid_dimensions,
@@ -1658,11 +1659,24 @@ def service(connection, *, intake_only=False, audit_sink=None):
             return
         if target is not None and code == 0 and reply.get("decision") == "isolated":
             try:
-                exported = read_export(target)
+                data = read_export(target)
+                check_launch_policy()
+            except LaunchAuthorizationRejected as error:
+                denied = {**event, "openedr_event": EXPORT_DENIED_EVENT, "openedr_event_id": uuid.uuid4().hex}
+                reason = str(error)
+                try:
+                    emit(denied, "blocked", reason, sink=audit_sink)
+                except OSError:
+                    reason = "audit_unavailable"
+                else:
+                    reply["event_id"] = denied["openedr_event_id"]
+                reply.update(decision="blocked", reason=reason)
+                code = LAUNCH_FAILED
             except (ValueError, OSError):
                 reply["reason"] = "export_unavailable"
                 code = LAUNCH_FAILED
             else:
+                exported = data
                 reply["export_size"] = len(exported)
     try:
         send_message(connection, {**reply, "exit_code": code})

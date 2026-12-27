@@ -10,6 +10,7 @@ import stat
 import struct
 import sys
 
+from .containment_records import CONTAINMENT_EVENTS
 from .evidence_log import exclusive_log, rotate_evidence
 
 
@@ -21,7 +22,7 @@ RECORD_BYTES = 8192
 PEER = struct.Struct("=iII")
 EVENTS = (
     "executable.broker_audit_probe", "executable.launch_requested",
-    "executable.sandbox_created", "executable.launch_decision",
+    *CONTAINMENT_EVENTS,
 )
 
 

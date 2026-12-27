@@ -17,5 +17,8 @@ ACTIVITY_FIELDS = EVENT_FIELDS + (
     "openedr_containment_activity_errno", "openedr_containment_activity_file_access",
     "openedr_containment_activity_socket_family",
 )
-CONTAINMENT_EVENTS = ("executable.sandbox_created", "executable.launch_decision")
+CREATE_EVENT = "executable.sandbox_created"
+DECISION_EVENT = "executable.launch_decision"
+EXPORT_DENIED_EVENT = "executable.export_denied"
+CONTAINMENT_EVENTS = (CREATE_EVENT, DECISION_EVENT, EXPORT_DENIED_EVENT)
 MAX_ACTIVITY = 128

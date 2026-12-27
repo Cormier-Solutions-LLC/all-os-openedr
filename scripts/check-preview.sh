@@ -1880,6 +1880,12 @@ with TemporaryDirectory() as directory:
         report = containment_lookup.lookup(launch_id, launches, activity)
         assert report["status"] == "observed" and report["partial"] and report["truncated"]
         assert report["launch"][1]["openedr_requester_uid"] == 1000
+        export_denial = {**decision, "openedr_event": "executable.export_denied",
+                         "openedr_containment_decision": "blocked", "openedr_containment_reason": "launch_policy_changed"}
+        launches.write_text(json.dumps(decision) + "\n" + json.dumps(export_denial) + "\n")
+        report = containment_lookup.lookup(launch_id, launches, activity)
+        assert report["status"] == "observed" and report["launch"][-1] == export_denial
+        assert report["launch"][1]["openedr_containment_decision"] == "isolated"
         assert len(report["activity"]) == 1 and "private_path" not in report["activity"][0]
         activity.write_text("malformed record\n[]\n")
         report = containment_lookup.lookup(launch_id, launches, activity)
@@ -2981,6 +2987,46 @@ for outcome in ("isolated", "client_disconnected", "launch_policy_changed", "lau
             else:
                 reply = receive_message(peer, 1)
                 assert (reply["decision"], reply["reason"], reply["exit_code"]) == ("blocked", outcome, LAUNCH_FAILED)
+export_policy = (*staged_policy[:3], {"fixture": {**staged_policy[3]["fixture"], "export": True}}, {})
+export_revoked = (*staged_policy[:3], {"fixture": {**staged_policy[3]["fixture"], "export": False}}, {})
+for current, reason in ((export_policy, None), (export_revoked, "launch_policy_changed"),
+                        (ValueError("invalid policy"), "launch_policy_unavailable")):
+    peer, worker = socket.socketpair()
+    with TemporaryDirectory() as temporary, peer, worker:
+        records = []
+
+        def finish_export(options, event, *, reporter, export, **kwargs):
+            options.check_launch_policy()
+            (Path(export) / "export").write_bytes(b"test export")
+            reporter(event, "isolated", "catalog_unknown")
+            return 0
+
+        with (patch("all_os_openedr.launch_broker.read_policy",
+                    side_effect=[export_policy, export_policy, current]) as read_policy,
+              patch("all_os_openedr.launch_broker.os.getuid", return_value=requester + 1),
+              patch("all_os_openedr.launch_broker.EXPORT_DIRECTORY", temporary),
+              patch("all_os_openedr.launch_broker.launch", side_effect=finish_export),
+              ThreadPoolExecutor(max_workers=1) as executor):
+            send_message(peer, {"application": "fixture", "export": True})
+            result = executor.submit(service, worker, audit_sink=lambda raw: records.append(json.loads(raw)))
+            assert receive_message(peer, 1) == {"ready_for_io": True}
+            reply = receive_message(peer, 2)
+            validate_reply(reply, True)
+            if reason is None:
+                assert reply["decision"] == "isolated" and reply["export_size"] == len(b"test export")
+                peer.sendall(b"E")
+                peer.settimeout(2)
+                assert peer.recv(16) == b"test export"
+            else:
+                assert (reply["decision"], reply["reason"], reply["exit_code"]) == ("blocked", reason, LAUNCH_FAILED)
+                denied = records[-1]
+                assert denied["openedr_event"] == "executable.export_denied"
+                assert denied["openedr_event_id"] == reply["event_id"] != records[-2]["openedr_event_id"]
+                assert denied["openedr_containment_launch_id"] == records[-2]["openedr_containment_launch_id"]
+                assert records[-2]["openedr_containment_decision"] == "isolated"
+            result.result(3)
+            assert read_policy.call_count == 3 and not list(Path(temporary).iterdir())
+
 terminal_output = TerminalOutput()
 assert terminal_output.feed(b"\x1b[2") == b""
 assert terminal_output.feed(b"Kline\r\n\x1b]52;ignored") == b"\x1b[2Kline\r\n"
@@ -3832,6 +3878,7 @@ assert launch_rules.find("rule[@id='110120']/field").attrib["name"] == "openedr_
 assert launch_rules.findtext("rule[@id='110121']/if_sid") == "110120"
 assert launch_rules.findtext("rule[@id='110122']/if_sid") == "110120"
 assert re.fullmatch(launch_rules.findtext("rule[@id='110123']/field"), creation["openedr_event"])
+assert re.fullmatch(launch_rules.findtext("rule[@id='110145']/field"), "executable.export_denied")
 assert re.fullmatch(launch_rules.findtext("rule[@id='110124']/field"), network["openedr_event"])
 samba_feed = ElementTree.parse(integration / "samba-localfile.xml")
 assert samba_feed.findtext("location") == "/var/log/samba/openedr-share-audit.log"
