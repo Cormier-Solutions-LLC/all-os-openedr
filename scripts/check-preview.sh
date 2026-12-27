@@ -61,6 +61,7 @@ from all_os_openedr.file_provenance import DFID_NAME, FID, INFO_HEADER, METADATA
 from all_os_openedr.ima_audit import parse_failure as parse_ima_failure
 from all_os_openedr.ima_policy import IMA_ATTRIBUTE, IMA_SHA256_PREFIX, approve as ima_approve, policy_rules, revoke as ima_revoke, select_filesystem
 from all_os_openedr.launch_broker import DOCUMENT_LENGTH, DOCUMENT_LIMIT, INTAKE_SOCKET_PATH, MAX_MESSAGE, PEER, parse_policy, print_output, probe_broker, read_local_file, read_export, receive_snapshot, receive_message, receive_pipes, save_export, sealed_snapshot, send_descriptors, send_message, service, validate_reply, verify_project_members
+from all_os_openedr.launch_broker import capture_ruby_selection
 from all_os_openedr.nested_display import validate_host_display, wait_for_display
 from all_os_openedr.manager import ACTIVITY_ROUTE, CONTAINMENT_ROUTE, PROCESSES_ROUTE, Index
 from all_os_openedr.network_trace import MAX_ACCOUNT_EVENTS_PER_SECOND, MAX_ACTOR_EVENTS_PER_SECOND, ObservationBudget
@@ -3445,7 +3446,7 @@ with TemporaryDirectory() as directory:
 with TemporaryDirectory() as directory:
     root = Path(directory)
     entry = root / "main.rb"
-    entry.write_bytes(b"require_relative 'lib/helper'\n")
+    entry.write_bytes(b"#!/usr/bin/env ruby\nrequire_relative 'lib/helper'\n")
     (root / "lib").mkdir()
     helper = root / "lib/helper.rb"
     helper.write_bytes(b"VALUE = 42\n")
@@ -3456,6 +3457,15 @@ with TemporaryDirectory() as directory:
         identity = file_identity(entry.stat())
         with ExitStack() as sources:
             archive, members = capture_project(root, descriptor, entry.name, identity, sources, runtime="ruby")
+            grants = {"uids": [os.getuid()], "ruby_projects": {str(os.getuid()): [str(root)]}}
+            with entry.open("rb") as stream, patch("all_os_openedr.launch_broker.read_policy", return_value=(grants,)):
+                assert capture_ruby_selection(entry, descriptor, stream, identity, sources, direct=True)[0] == archive
+                grants["ruby_projects"].clear()
+                assert capture_ruby_selection(entry, descriptor, stream, identity, sources, direct=True) is None
+                grants["ruby_projects"][str(os.getuid())] = [str(root)]
+            with helper.open("rb") as stream, patch("all_os_openedr.launch_broker.read_policy", return_value=(grants,)):
+                assert capture_ruby_selection(helper, descriptor, stream, file_identity(helper.stat()),
+                                              sources, direct=True) is None
             with sealed_snapshot("ruby-project", (archive,)) as snapshot:
                 name, files = read_project(snapshot, runtime="ruby")
                 assert name == "main.rb" and set(files) == {"main.rb", "lib/helper.rb"}
