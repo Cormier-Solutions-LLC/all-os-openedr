@@ -208,7 +208,8 @@ def timeline(launch, *, live=False):
     args = [evidence, launch, "--timeline"]
     if live:
         args.append("--live")
-    result = subprocess.run(args, capture_output=True, timeout=8, check=True)
+    result = subprocess.run(args, capture_output=True, timeout=8)
+    assert result.returncode == 0, result
     return json.loads(result.stdout)
 
 
