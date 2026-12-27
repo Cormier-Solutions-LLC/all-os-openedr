@@ -44,7 +44,9 @@ sudo systemctl status all-os-openedr.service
 sudo head -n 1 /var/log/all-os-openedr/events.jsonl
 ```
 
-The service runs as a dynamic, unprivileged user without network access. It emits process observations visible through procfs. Short-lived processes can be missed between polls. A restart may emit observations again, with the same event ID for processes that are still running. The preview collects names and PIDs. Command lines, environment values and file content are outside this event contract. Before leaving the preview active, configure and test rotation and retention with the Wazuh log collector in your environment. The collector reopens the output on each nonempty poll, so it follows a new file after rotation.
+The service runs as a dynamic, unprivileged user without network access. It emits process observations visible through procfs. Short-lived processes can be missed between polls. A restart may emit observations again with the same event ID for processes that are still running. The preview collects names and PIDs. Command lines, environment values and file content are outside this event contract.
+
+The packaged core collector keeps a 16 MiB active log and three numbered backups. On its first rotation, it preserves an oversized log from an existing installation in `events.jsonl.1`. Later rotations move it through the normal backup sequence. Remove any separate rotation rule for the same log when upgrading. Verify that Wazuh follows the active file after it rotates. For an outage that spans a rotation, export the required original JSON lines from the retained backups and stage them for a separate recovery input. Verify the original event IDs and timestamps before retiring the staged copy. [Wazuh localfile restart behavior](https://documentation.wazuh.com/current/user-manual/reference/ossec-conf/localfile.html#only-future-events)
 
 ### Upgrade or remove the Debian packages
 

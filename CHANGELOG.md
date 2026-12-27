@@ -2,6 +2,7 @@
 
 ## 0.6.0 preview
 
+- Rotate packaged core process logs locally and retain three backups during Wazuh forwarding outages.
 - Verify both Debian 13 containment brokers before activation or managed login assignment and restore socket states if a readiness check fails.
 - Include the core Wazuh process input in Debian and Ubuntu packages with bounded catch-up after the Wazuh agent restarts.
 - Recover Debian signed executable policy updates interrupted between saving the checkpoint and switching the expected catalog digest.
