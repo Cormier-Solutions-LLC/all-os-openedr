@@ -106,6 +106,7 @@ cat > "$work/probe.c" <<'C'
 #include <limits.h>
 #include <linux/openat2.h>
 #include <stdio.h>
+#include <sys/mman.h>
 #include <sys/socket.h>
 #include <sys/syscall.h>
 #include <sys/wait.h>
@@ -131,6 +132,20 @@ static int denied_directory_changes(const char *path)
            syscall(SYS_rmdir, existing) == -1;
 }
 
+static int denied_shared_mapping(const char *path)
+{
+    int fd = open_checked(path, O_RDWR, 0);
+    if (fd < 0)
+        return errno == EPERM || errno == ENOENT || errno == EACCES || errno == EROFS;
+
+    void *mapping = mmap(NULL, 1, PROT_READ | PROT_WRITE, MAP_SHARED, fd, 0);
+    int denied = mapping == MAP_FAILED && (errno == EPERM || errno == EACCES || errno == EROFS);
+    if (mapping != MAP_FAILED)
+        munmap(mapping, 1);
+    close(fd);
+    return denied;
+}
+
 static int denied(const char *path)
 {
     char other[PATH_MAX];
@@ -142,7 +157,7 @@ static int denied(const char *path)
         close(fd);
         return 0;
     }
-    return syscall(SYS_truncate, path, 0) == -1 &&
+    return denied_shared_mapping(path) && syscall(SYS_truncate, path, 0) == -1 &&
            syscall(SYS_rename, path, other) == -1 &&
            syscall(SYS_renameat, AT_FDCWD, path, AT_FDCWD, other) == -1 &&
            syscall(SYS_renameat2, AT_FDCWD, path, AT_FDCWD, other, 0) == -1 &&
@@ -154,11 +169,24 @@ static int scratch(void)
 {
     const char *first = "/tmp/mutation-scratch";
     const char *other = "/tmp/mutation-other";
-    int fd = open_checked(first, O_CREAT | O_EXCL | O_WRONLY, 0600);
+    int fd = open_checked(first, O_CREAT | O_EXCL | O_RDWR, 0600);
     if (fd < 0)
         return 0;
-    int ok = write(fd, "ok", 2) == 2 && syscall(SYS_truncate, first, 1) == 0 &&
-             syscall(SYS_ftruncate, fd, 0) == 0;
+    if (write(fd, "ok", 2) != 2) {
+        close(fd);
+        return 0;
+    }
+    char *mapping = mmap(NULL, 2, PROT_READ | PROT_WRITE, MAP_SHARED, fd, 0);
+    if (mapping == MAP_FAILED) {
+        close(fd);
+        return 0;
+    }
+    mapping[0] = 'O';
+    int flushed = msync(mapping, 2, MS_SYNC) == 0;
+    int unmapped = munmap(mapping, 2) == 0;
+    char saved;
+    int ok = flushed && unmapped && pread(fd, &saved, 1, 0) == 1 && saved == 'O' &&
+             syscall(SYS_truncate, first, 1) == 0 && syscall(SYS_ftruncate, fd, 0) == 0;
     close(fd);
     if (!ok)
         return 0;
@@ -276,7 +304,7 @@ for route, path, options in (("launch", ordinary, []), ("intake", protected, ["-
         mutations = [item for item in activity if item.get("openedr_containment_activity_operation") in operations]
         openat2 = [item for item in activity if item.get("openedr_containment_activity_operation") == "openat2"]
         sockets = [item for item in activity if item.get("openedr_containment_activity_operation") in {"socket", "socketpair"}]
-        if (len(mutations) >= 58 and len(openat2) >= 10 and len(sockets) >= 8) or time.monotonic() >= deadline:
+        if (len(mutations) >= 58 and len(openat2) >= 14 and len(sockets) >= 8) or time.monotonic() >= deadline:
             break
         time.sleep(0.1)
     counts = Counter((item["openedr_pid"], item["openedr_containment_activity_operation"],
@@ -297,7 +325,7 @@ for route, path, options in (("launch", ordinary, []), ("intake", protected, ["-
     expected_opens = Counter({
         (pid, access, result): count
         for pid in pids
-        for access, result, count in (("write", "failed", 2), ("write", "succeeded", 1),
+        for access, result, count in (("write", "failed", 4), ("write", "succeeded", 1),
                                       ("read_only", "succeeded", 1), ("path_only", "succeeded", 1))
     })
     if opens != expected_opens:
@@ -348,7 +376,8 @@ for route, path, options in (("launch", ordinary, []), ("intake", protected, ["-
     if any(path.encode() in local_output for path in (local, share, "directory-scratch")):
         raise SystemExit(f"{route} local lookup exposed a protected path")
     print(f"{route}: {len(mutations)} mutations, {len(openat2)} openat2 results and "
-          f"{len(sockets)} local socket results from the app and child, Audit session {session}")
+          f"{len(sockets)} local socket results from the app and child, Audit session {session}. "
+          "Shared mapped writes succeeded in scratch space and were blocked for both canaries.")
 PY
 for path in "$local_file" "$share_file"; do
     printf 'baseline\n' | runuser -u "$account" -- cmp - "$path"
@@ -362,17 +391,35 @@ if [ -n "$backing_file" ]; then
     test ! -e "$backing_file.new"
     test -d "$backing_file.dir"
 fi
+runuser -u "$account" -- /usr/bin/python3 -I - "$local_file" "$share_file" <<'PY'
+import mmap
+import os
+import sys
+
+for path in sys.argv[1:]:
+    with open(path, "r+b") as file:
+        with mmap.mmap(file.fileno(), 0, flags=mmap.MAP_SHARED, prot=mmap.PROT_READ | mmap.PROT_WRITE) as mapping:
+            if mapping[:] != b"baseline\n":
+                raise SystemExit("Unexpected bytes before the mapped write control")
+            mapping[0] = ord("B")
+            mapping.flush()
+        os.fsync(file.fileno())
+PY
+if [ -n "$backing_file" ]; then
+    printf 'Baseline\n' | cmp - "$backing_file"
+fi
 for path in "$local_file" "$share_file"; do
+    printf 'Baseline\n' | runuser -u "$account" -- cmp - "$path"
     runuser -u "$account" -- sh -c 'printf "write control\n" >> "$1"' sh "$path"
-    printf 'baseline\nwrite control\n' | runuser -u "$account" -- cmp - "$path"
+    printf 'Baseline\nwrite control\n' | runuser -u "$account" -- cmp - "$path"
     runuser -u "$account" -- mkdir -- "$path.new"
     runuser -u "$account" -- rmdir -- "$path.dir"
 done
 if [ -n "$backing_file" ]; then
-    printf 'baseline\nwrite control\n' | cmp - "$backing_file"
+    printf 'Baseline\nwrite control\n' | cmp - "$backing_file"
     test -d "$backing_file.new"
     test ! -e "$backing_file.dir"
-    echo "The server backing file matched the mounted canary before and after the same-account write control."
+    echo "The server backing file matched the mounted canary before and after the same-account controls."
 fi
 require_offline
-echo "The brokers preserved the protected ext4 and $protocol canaries with Wazuh offline. The same account could write both outside containment."
+echo "Both brokers preserved the protected ext4 and $protocol canaries with Wazuh offline. The same account persisted mapped and ordinary writes outside containment."
