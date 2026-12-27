@@ -4168,6 +4168,7 @@ with patch("all_os_openedr.launch_broker.read_policy", return_value=(
         patch("all_os_openedr.launch_broker.select_filesystem", return_value=(Path("/srv/execution"), 2, "uuid")), \
         patch("all_os_openedr.launch_broker.intake_mount_flags", side_effect=(os.ST_NOEXEC, 0)) as flags, \
         patch("all_os_openedr.launch_broker.read_launch_catalog", return_value=("digest", {})) as catalog_check, \
+        patch("all_os_openedr.launch_broker.read_local_blocks", return_value=(None, set())) as block_check, \
         patch("all_os_openedr.launch_broker.sandbox", return_value=(37, "isolated", 99)) as canary:
     assert probe_broker(intake_only=True)["broker"] == "intake_executable"
     canary.assert_not_called()
@@ -4179,6 +4180,10 @@ with patch("all_os_openedr.launch_broker.read_policy", return_value=(
     assert probe_broker(intake_only=True)["broker"] == "catalog_invalid"
     canary.assert_not_called()
     catalog_check.return_value = ("digest", {})
+    block_check.side_effect = ValueError("required_local_executable_blocks_missing")
+    assert probe_broker(intake_only=True)["broker"] == "local_blocks_unavailable"
+    canary.assert_not_called()
+    block_check.side_effect = None
     assert probe_broker(intake_only=True)["broker"] == "ready"
     canary.assert_called_once()
     assert canary.call_args.args[3] == ("python3.13", ())
@@ -5215,14 +5220,40 @@ with TemporaryDirectory() as temporary:
         for name in ("keep", "signed", "unlisted"):
             assert approvals[(root / name).stat().st_ino]
 
+from all_os_openedr import executable
+
+with TemporaryDirectory() as directory, \
+        patch.object(executable, "LOCAL_BLOCKS_REQUIRED", Path(directory) / "required") as required, \
+        patch.object(executable, "read_catalog_payload", side_effect=FileNotFoundError) as block_payload:
+    assert executable.read_local_blocks() == (None, set())
+    required.touch()
+    try:
+        executable.read_local_blocks()
+    except ValueError as error:
+        assert str(error) == "required_local_executable_blocks_missing"
+    else:
+        raise AssertionError("Accepted a missing required local list")
+    block_payload.side_effect = None
+    block_payload.return_value = b""
+    assert executable.read_local_blocks() == (hashlib.sha256(b"").hexdigest(), set())
+
 with (patch.object(policy, "read_local_blocks", return_value=(None, set())) as local_blocks,
+      patch.object(policy.os.path, "lexists", side_effect=[False, True, True, True]),
       patch.object(policy, "update_catalog") as publish_local,
-      patch.object(policy, "sync_directory"),
+      patch.object(policy, "sync_directory") as sync_local,
       patch.object(policy, "reconcile_local_blocks", side_effect=[OSError("volume unavailable"), 1, 0]) as reconcile,
       patch.object(policy, "emit") as receipt):
     digest = "d" * 64
+    publication = Mock()
+    publication.attach_mock(publish_local, "write")
+    publication.attach_mock(sync_local, "sync")
     assert policy.update_local_blocks("local-block", digest, None) == 2
-    publish_local.assert_called_once_with((digest + "\n").encode(), destination=policy.LOCAL_BLOCKS)
+    assert publication.mock_calls == [
+        call.write(b"required\n", destination=policy.LOCAL_BLOCKS_REQUIRED),
+        call.sync(policy.LOCAL_BLOCKS_REQUIRED.parent),
+        call.write((digest + "\n").encode(), destination=policy.LOCAL_BLOCKS),
+        call.sync(policy.LOCAL_BLOCKS.parent),
+    ]
     assert receipt.call_args.args[0]["openedr_policy_result"] == "incomplete"
     local_blocks.return_value = ("published", {digest})
     assert policy.update_local_blocks("local-block", digest, None) == 0
@@ -5232,6 +5263,15 @@ with (patch.object(policy, "read_local_blocks", return_value=(None, set())) as l
     assert policy.update_local_blocks("local-unblock", digest, None) == 0
     assert reconcile.call_count == 3
     assert publish_local.call_args.args == (b"",)
+
+with (patch.object(policy, "read_local_blocks", return_value=("previous", {digest})),
+      patch.object(policy.os.path, "lexists", return_value=False),
+      patch.object(policy, "update_catalog") as publish_local,
+      patch.object(policy, "sync_directory"),
+      patch.object(policy, "reconcile_local_blocks", return_value=0),
+      patch.object(policy, "emit")):
+    assert policy.update_local_blocks("local-block", digest, None) == 0
+    publish_local.assert_called_once_with(b"required\n", destination=policy.LOCAL_BLOCKS_REQUIRED)
 
 with (patch.object(policy.os.path, "lexists", return_value=True) as checkpoint_exists,
       patch.object(policy, "protected_directory"),

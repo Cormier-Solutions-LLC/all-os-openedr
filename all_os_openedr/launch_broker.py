@@ -45,7 +45,7 @@ from .download_intake import (
     check_call, clear_ambient, file_identity, intake_mount_flags, intake_snapshot, open_beneath, open_terminal_selection,
     relative_intake_path,
 )
-from .executable import MAX_EXECUTABLE_SIZE, POLICY_TARGET, file_version
+from .executable import MAX_EXECUTABLE_SIZE, POLICY_TARGET, file_version, read_local_blocks
 from .file_provenance import fd_field, visible_text
 from .ima_policy import select_filesystem
 from .ima_probe import check_ima
@@ -144,7 +144,7 @@ HEALTH_RESULTS = frozenset({
     *HEALTH_CANARY_OUTCOMES.values(), "policy_invalid", "catalog_invalid", "execution_volume_unavailable",
     "execution_volume_mismatch",
     "sandbox_backend_unavailable", "sandbox_filter_unavailable", "sandbox_timeout", "sandbox_failed",
-    "runtime_unavailable", "canary_failed", "audit_unavailable",
+    "runtime_unavailable", "canary_failed", "audit_unavailable", "local_blocks_unavailable",
     "not_configured", "intake_unavailable", "intake_executable",
 })
 
@@ -585,6 +585,10 @@ def probe_broker(*, intake_only=False):
                 return {"broker": "intake_unavailable", "ima": ima}
     if read_launch_catalog(catalog, target=downloads.get("catalog_target"))[0] is None:
         return {"broker": "catalog_invalid", "ima": ima}
+    try:
+        read_local_blocks()
+    except (OSError, ValueError):
+        return {"broker": "local_blocks_unavailable", "ima": ima}
     try:
         descriptor = os.memfd_create("openedr-health", os.MFD_CLOEXEC | os.MFD_ALLOW_SEALING | MEMFD_NOEXEC)
         with os.fdopen(descriptor, "w+b") as snapshot:
