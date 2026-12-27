@@ -80,7 +80,7 @@ from all_os_openedr import containment_lookup, sandbox_audit
 from all_os_openedr.sandbox_audit import ActivityBudget, parse_event as parse_sandbox_activity
 from all_os_openedr.removal_guard import changed_since_boot, removal_blockers, workspace_profile_loaded
 from all_os_openedr.samba_policy import account_name, export_directory, render_share, share_name, verify_frozen_share
-from all_os_openedr.nfs_policy import activate_freeze, client_network, export_path, render_export
+from all_os_openedr.nfs_policy import apply_export_policy, client_network, export_path, readers_shadow_writers, render_export
 from all_os_openedr.tcp_observations import TCPTrace
 
 with TemporaryDirectory() as work:
@@ -557,10 +557,12 @@ with TemporaryDirectory() as temporary:
                         f"{nfs_path} 2001:db8::/64({table_options})", other_export))
     after = before.replace(f"({table_options})", f"({table_options.replace(',rw,', ',ro,')})")
     fragment = Path("/etc/exports.d/archive.exports")
+    frozen_options = {"sec=krb5p", "ro", "sync", "root_squash", "mountpoint", "no_subtree_check"}
+    installed_freeze = dict.fromkeys(("192.0.2.7", "2001:db8::/64"), frozen_options)
     with (patch("all_os_openedr.nfs_policy.os.geteuid", return_value=0),
-          patch("all_os_openedr.nfs_policy.frozen_fragment", return_value=(("192.0.2.7", "2001:db8::/64"), "krb5p")),
+          patch("all_os_openedr.nfs_policy.installed_fragment", return_value=(installed_freeze, "krb5p", ())),
           patch("all_os_openedr.nfs_policy.nfs_command", side_effect=["", before, "", after]) as nfs):
-        assert activate_freeze(nfs_path, fragment) == 2
+        assert apply_export_policy(nfs_path, fragment) == 2
         assert nfs.call_args_list[2].args == (
             "/usr/sbin/exportfs", "-i", "-o", "sec=krb5p,ro,sync,root_squash,mountpoint,no_subtree_check",
             f"192.0.2.7:{nfs_path}", f"[2001:db8::]/64:{nfs_path}",
@@ -568,7 +570,7 @@ with TemporaryDirectory() as temporary:
         nfs.reset_mock(side_effect=True)
         nfs.side_effect = ["", before + f"\n{nfs_path} 192.0.2.42({table_options})"]
         try:
-            activate_freeze(nfs_path, fragment)
+            apply_export_policy(nfs_path, fragment)
         except ValueError:
             assert nfs.call_count == 2
         else:
@@ -576,11 +578,31 @@ with TemporaryDirectory() as temporary:
         nfs.reset_mock(side_effect=True)
         nfs.side_effect = ["", before.replace("sec=krb5p", "sec=sys")]
         try:
-            activate_freeze(nfs_path, fragment)
+            apply_export_policy(nfs_path, fragment)
         except ValueError:
             assert nfs.call_count == 2
         else:
             raise AssertionError("Activated an NFS freeze over a different live security flavor")
+    writer, reader = "2001:db8::4/126", "2001:db8::/124"
+    writer_options = frozen_options - {"ro"} | {"rw"}
+    installed_restore = {writer: writer_options, reader: frozen_options}
+    assert not readers_shadow_writers(installed_restore)
+    assert readers_shadow_writers({reader: frozen_options, writer: writer_options})
+    assert not readers_shadow_writers({"2001:db8::5": frozen_options, writer: writer_options})
+    frozen_table_options = table_options.replace(",rw,", ",ro,")
+    before_restore = "\n".join((
+        f"{nfs_path} {writer}({frozen_table_options})",
+        f"{nfs_path} {reader}({frozen_table_options})", other_export,
+    ))
+    after_restore = before_restore.replace(f"{writer}({frozen_table_options})", f"{writer}({table_options})")
+    with (patch("all_os_openedr.nfs_policy.os.geteuid", return_value=0),
+          patch("all_os_openedr.nfs_policy.installed_fragment", return_value=(installed_restore, "krb5p", (writer,))),
+          patch("all_os_openedr.nfs_policy.nfs_command", side_effect=["", before_restore, "", after_restore]) as nfs):
+        assert apply_export_policy(nfs_path, fragment, restore=True) == 1
+        assert nfs.call_args_list[2].args == (
+            "/usr/sbin/exportfs", "-i", "-o", "sec=krb5p,rw,sync,root_squash,mountpoint,no_subtree_check",
+            f"[2001:db8::4]/126:{nfs_path}",
+        )
     limited = render_export(nfs_path, ["192.0.2.0/28", "192.0.2.5", "2001:db8::/126"], security="krb5p",
                             write_clients=["192.0.2.4/30", "2001:db8::1", "2001:db8::1/128"])
     assert limited.split()[1:] == [
