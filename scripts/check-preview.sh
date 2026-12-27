@@ -5372,6 +5372,19 @@ with (patch.object(enrollment.subprocess, "run", side_effect=states),
     assert run.call_args_list == [call(enrollment.SYSTEMCTL, action, intake)
                                   for action in ("start", "enable", "stop", "disable")]
 
+with (patch.object(enrollment.subprocess, "run", side_effect=states),
+      patch.object(enrollment, "broker_health", side_effect=[("ready", "unknown"),
+                                                            ("broker_unavailable", "unknown")]) as health,
+      patch.object(enrollment, "run") as run):
+    try:
+        enrollment.activate_sockets()
+    except ValueError as error:
+        assert "protected intake broker returned broker_unavailable" in str(error)
+    else:
+        raise AssertionError("activation accepted an unavailable protected intake broker")
+    assert health.call_args_list == [call(intake=False), call(intake=True)]
+    assert run.call_args_list == [call(enrollment.SYSTEMCTL, action, intake) for action in ("start", "stop")]
+
 account = SimpleNamespace(pw_name="alex", pw_uid=1000, pw_gid=1000)
 second = SimpleNamespace(pw_name="sam", pw_uid=1001, pw_gid=1001)
 broker = SimpleNamespace(pw_uid=900, pw_gid=900)
