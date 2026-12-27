@@ -83,7 +83,7 @@ def containment_process_tree(index, launch_id):
     return trace_process_tree(launch_id, event, find)
 
 
-def trace_process_tree(launch_id, event, find):
+def trace_process_tree(launch_id, event, find, *, anchor_event="executable.sandbox_created"):
     result = empty_tree(launch_id, "anchor_unavailable")
     host, boot = event.get("openedr_host"), event.get("openedr_boot_id")
     supervisor = positive_integer(event.get("openedr_containment_pid"))
@@ -91,7 +91,7 @@ def trace_process_tree(launch_id, event, find):
     after = positive_integer(event.get("openedr_containment_fork_after_ns"))
     before = positive_integer(event.get("openedr_containment_fork_before_ns"))
     if (event.get("openedr_containment_launch_id") != launch_id
-            or event.get("openedr_event") != "executable.sandbox_created"
+            or event.get("openedr_event") != anchor_event
             or not isinstance(host, str) or not 0 < len(host) <= 256
             or not isinstance(boot, str) or not BOOT_ID.fullmatch(boot)
             or None in (supervisor, monitor, after, before) or before < after):
