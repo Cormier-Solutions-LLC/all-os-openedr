@@ -14,6 +14,7 @@ health = dict(rows[0], openedr_event="endpoint.protection_health", openedr_obser
               openedr_health_forwarder="state_stale", openedr_health_ima="enforcing",
               openedr_health_workspace="kernel_rule_mismatch",
               openedr_health_ima_approvals="denied_approval_present", openedr_health_signed_stops="pending",
+              openedr_health_local_stops="superseded",
               openedr_host="fixture-private")
 
 
@@ -39,6 +40,7 @@ def fixture():
             ]
             assert "data.openedr_health_ima_approvals" in query["_source"]
             assert "data.openedr_health_signed_stops" in query["_source"]
+            assert "data.openedr_health_local_stops" in query["_source"]
             records = latest_health(index.health, filters[3])
         else:
             assert len(filters) == 2
@@ -64,6 +66,7 @@ def fixture():
         assert "data.openedr_host" not in top_hits["_source"]
         assert "data.openedr_health_ima_approvals" in top_hits["_source"]
         assert "data.openedr_health_signed_stops" in top_hits["_source"]
+        assert "data.openedr_health_local_stops" in top_hits["_source"]
         assert top_hits["sort"] == [
             {"data.openedr_observed_at": {"order": "desc", "unmapped_type": "date"}},
             {"timestamp": {"order": "desc", "unmapped_type": "date"}},
@@ -93,12 +96,14 @@ if __name__ == "__main__":
     assert [agent["workspaceProtection"] for agent in report["agents"]] == ["unknown", "kernel_rule_mismatch"]
     assert [agent["nativeApprovals"] for agent in report["agents"]] == ["unknown", "denied_approval_present"]
     assert [agent["signedStops"] for agent in report["agents"]] == ["unknown", "pending"]
+    assert [agent["localStops"] for agent in report["agents"]] == ["unknown", "superseded"]
     assert "fixture-private" not in json.dumps(report)
     report = index.agent_summary("007", 100)
     assert report["agentHealth"] == "degraded" and report["forwarder"] == "state_stale"
     assert report["healthFreshness"] == "stale" and report["reportedAt"] == stale_at
     assert report["nativeApprovals"] == "denied_approval_present"
     assert report["signedStops"] == "pending"
+    assert report["localStops"] == "superseded"
     assert report["gaps"] == report["duplicates"] == report["observations"] == 1
     assert report["telemetry"] == "incomplete" and "fixture-private" not in json.dumps(report)
     index.health = [dict(health, openedr_health_ima="fixture-private")]
@@ -109,16 +114,21 @@ if __name__ == "__main__":
     older_report = dict(health)
     del older_report["openedr_health_ima_approvals"]
     del older_report["openedr_health_signed_stops"]
+    del older_report["openedr_health_local_stops"]
     for item in (older_report, dict(health, openedr_health_ima_approvals="fixture-private",
-                                   openedr_health_signed_stops="fixture-private")):
+                                   openedr_health_signed_stops="fixture-private",
+                                   openedr_health_local_stops="fixture-private")):
         index.health = [item]
         assert index.agent_summary("007", 1)["nativeApprovals"] == "unknown"
         assert index.fleet_health(["007"])["agents"][0]["nativeApprovals"] == "unknown"
         assert index.agent_summary("007", 1)["signedStops"] == "unknown"
         assert index.fleet_health(["007"])["agents"][0]["signedStops"] == "unknown"
+        assert index.agent_summary("007", 1)["localStops"] == "unknown"
+        assert index.fleet_health(["007"])["agents"][0]["localStops"] == "unknown"
     now = datetime.now(timezone.utc)
     current = dict(health, openedr_observed_at=now.isoformat(), openedr_health_local="degraded",
-                   openedr_health_ima_approvals="consistent", openedr_health_signed_stops="clear")
+                   openedr_health_ima_approvals="consistent", openedr_health_signed_stops="clear",
+                   openedr_health_local_stops="pending")
     future = dict(health, openedr_observed_at=(now + timedelta(hours=1)).isoformat())
     index.health = [health, future, current]
     report = index.agent_summary("007", 1)
@@ -126,9 +136,11 @@ if __name__ == "__main__":
     assert report["localProtection"] == "degraded"
     assert report["nativeApprovals"] == "consistent"
     assert report["signedStops"] == "clear"
+    assert report["localStops"] == "pending"
     fleet_agent = index.fleet_health(["007"])["agents"][0]
     assert fleet_agent["nativeApprovals"] == "consistent" and fleet_agent["healthFreshness"] == "fresh"
     assert fleet_agent["signedStops"] == "clear"
+    assert fleet_agent["localStops"] == "pending"
     index.health = [future]
     assert index.agent_summary("007", 1)["healthFreshness"] == "unknown"
     index.health = []

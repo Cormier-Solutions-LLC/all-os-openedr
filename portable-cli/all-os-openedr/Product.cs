@@ -75,7 +75,7 @@ internal static class Product
     static string NativeApprovals(JsonElement row) => OptionalHealthState(row, "nativeApprovals",
         "consistent", "denied_approval_present", "policy_unverified", "not_configured");
 
-    static string SignedStops(JsonElement row) => OptionalHealthState(row, "signedStops",
+    static string StopState(JsonElement row, string key) => OptionalHealthState(row, key,
         "clear", "pending", "superseded", "policy_unverified");
 
     static string? ReportedAt(JsonElement row)
@@ -109,14 +109,16 @@ internal static class Product
             var localProtection = HealthState(row, "localProtection", "ready", "degraded");
             var workspaceProtection = WorkspaceProtection(row);
             var nativeApprovals = NativeApprovals(row);
-            var signedStops = SignedStops(row);
+            var signedStops = StopState(row, "signedStops");
+            var localStops = StopState(row, "localStops");
             Require(reportedAt != null || (healthFreshness == "unknown"
                 && agentHealth == "unknown" && localProtection == "unknown"
-                && workspaceProtection == "unknown" && nativeApprovals == "unknown" && signedStops == "unknown"), InvalidEvidence);
+                && workspaceProtection == "unknown" && nativeApprovals == "unknown"
+                && signedStops == "unknown" && localStops == "unknown"), InvalidEvidence);
             if (output == null)
-                reports.Add(new { agentId, reportedAt, healthFreshness, agentHealth, localProtection, workspaceProtection, nativeApprovals, signedStops });
+                reports.Add(new { agentId, reportedAt, healthFreshness, agentHealth, localProtection, workspaceProtection, nativeApprovals, signedStops, localStops });
             else
-                reports.Add(new { reportedAt, healthFreshness, agentHealth, localProtection, workspaceProtection, nativeApprovals, signedStops });
+                reports.Add(new { reportedAt, healthFreshness, agentHealth, localProtection, workspaceProtection, nativeApprovals, signedStops, localStops });
         }
         var report = new { schema = 1, agents = reports };
         return output == null ? report : Export(report, output);
@@ -158,7 +160,8 @@ internal static class Product
             localProtection = State("localProtection", "ready", "degraded"),
             workspaceProtection = WorkspaceProtection(root),
             nativeApprovals = NativeApprovals(root),
-            signedStops = SignedStops(root),
+            signedStops = StopState(root, "signedStops"),
+            localStops = StopState(root, "localStops"),
             sensors = State("sensors", "ready", "degraded"),
             forwarder = State("forwarder", "connected", "disconnected", "pending", "state_stale",
                 "service_inactive", "service_unavailable", "state_invalid", "state_changing", "state_unavailable"),
@@ -170,7 +173,8 @@ internal static class Product
         };
         Require(reportedAt != null || (report.healthFreshness == "unknown"
             && report.agentHealth == "unknown" && report.localProtection == "unknown"
-            && report.workspaceProtection == "unknown" && report.nativeApprovals == "unknown" && report.signedStops == "unknown"
+            && report.workspaceProtection == "unknown" && report.nativeApprovals == "unknown"
+            && report.signedStops == "unknown" && report.localStops == "unknown"
             && report.sensors == "unknown"
             && report.forwarder == "unknown" && report.integrityPolicy == "unknown"), InvalidEvidence);
         return command == "export" ? Export(report, args[3]) : report;
