@@ -23,6 +23,8 @@ profile all-os-openedr-policy-recovery flags=(enforce,attach_disconnected,mediat
   /usr/bin/true r,
   /usr/sbin/apparmor_parser rix,
   /usr/lib/all-os-openedr/** r,
+  /usr/lib/{python3,python3.13}/** mr,
+  /{etc,usr/lib}/os-release r,
   /etc/{passwd,group,nsswitch.conf,all-os-openedr-launch.json} r,
   owner /etc/shadow r,
   /etc/ima/ima-policy r,
@@ -32,6 +34,7 @@ profile all-os-openedr-policy-recovery flags=(enforce,attach_disconnected,mediat
   owner @{PROC}/@{pid}/mounts r,
   /etc/apparmor.d/** r,
   owner /etc/apparmor.d/{all-os-openedr-workspace,tmp????????} rw,
+  # published_file links a root-owned temporary file to a fixed destination.
   owner link subset /etc/apparmor.d/all-os-openedr-workspace -> /etc/apparmor.d/tmp????????,
   /sys/kernel/security/apparmor/** r,
   /sys/kernel/security/apparmor/{.access,.load,policy/.load} rw,
