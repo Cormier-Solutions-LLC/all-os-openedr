@@ -3267,6 +3267,9 @@ for request in ({"download": "path"}, {"download": True, "application": "fixture
                 {"download": True, "interactive": True, "node_repl": True, "rows": False, "columns": 80},
                 {"download": True, "interactive": True, "node_repl": True, "rows": 24, "columns": 80, "arguments": []},
                 {"download": True, "interactive": True, "node_repl": True, "rows": 24, "columns": 1001},
+                {"download": True, "interactive": True, "ruby_repl": True, "rows": False, "columns": 80},
+                {"download": True, "interactive": True, "ruby_repl": True, "rows": 24, "columns": 80, "arguments": []},
+                {"download": True, "interactive": True, "ruby_repl": True, "node_repl": True, "rows": 24, "columns": 80},
                 {"download": True, "interactive": True, "split_output": True, "node_operand": True,
                  "python_operand": True, "terminal_selection": "a" * 64},
                 {"download": True, "interactive": True, "split_output": True, "python_operand": True,
@@ -4260,6 +4263,7 @@ bash_node_operand_version=$(sh packaging/debian/bash-containment/build-local.sh 
 bash_perl_operand_version=$(sh packaging/debian/bash-containment/build-local.sh --perl-operand-version)
 bash_ruby_operand_version=$(sh packaging/debian/bash-containment/build-local.sh --ruby-operand-version)
 bash_ruby_source_version=$(sh packaging/debian/bash-containment/build-local.sh --ruby-source-version)
+bash_ruby_console_version=$(sh packaging/debian/bash-containment/build-local.sh --ruby-console-version)
 bash_perl_source_version=$(sh packaging/debian/bash-containment/build-local.sh --perl-source-version)
 bash_node_source_version=$(sh packaging/debian/bash-containment/build-local.sh --node-source-version)
 bash_python_command_version=$(sh packaging/debian/bash-containment/build-local.sh --python-command-version)
@@ -4271,7 +4275,7 @@ bash_shell_stdin_version=$(sh packaging/debian/bash-containment/build-local.sh -
 stock_shell_operand_version=$(sh packaging/debian/bash-containment/build-local.sh --stock-shell-operand-version)
 login_shell_version=$(sh packaging/debian/bash-containment/build-local.sh --login-shell-version)
 test "$(dpkg-deb --field "$package" Provides)" = \
-    "all-os-openedr-graphical-intake-selector (= $selector_version), all-os-openedr-shell-selector (= $bash_selector_version), all-os-openedr-shell-operands (= $bash_operand_version), all-os-openedr-shell-source-policy (= $bash_source_policy_version), all-os-openedr-shell-startup-policy (= $bash_startup_policy_version), all-os-openedr-shell-python-operand (= $bash_python_operand_version), all-os-openedr-shell-node-operand (= $bash_node_operand_version), all-os-openedr-shell-perl-operand (= $bash_perl_operand_version), all-os-openedr-shell-ruby-operand (= $bash_ruby_operand_version), all-os-openedr-shell-ruby-source (= $bash_ruby_source_version), all-os-openedr-shell-perl-source (= $bash_perl_source_version), all-os-openedr-shell-node-source (= $bash_node_source_version), all-os-openedr-shell-python-command (= $bash_python_command_version), all-os-openedr-shell-python-stdin (= $bash_python_stdin_version), all-os-openedr-shell-python-console (= $bash_python_console_version), all-os-openedr-shell-python-module (= $bash_python_module_version), all-os-openedr-shell-command (= $bash_shell_command_version), all-os-openedr-shell-stdin (= $bash_shell_stdin_version), all-os-openedr-stock-shell-operand (= $stock_shell_operand_version), all-os-openedr-login-shell (= $login_shell_version)"
+    "all-os-openedr-graphical-intake-selector (= $selector_version), all-os-openedr-shell-selector (= $bash_selector_version), all-os-openedr-shell-operands (= $bash_operand_version), all-os-openedr-shell-source-policy (= $bash_source_policy_version), all-os-openedr-shell-startup-policy (= $bash_startup_policy_version), all-os-openedr-shell-python-operand (= $bash_python_operand_version), all-os-openedr-shell-node-operand (= $bash_node_operand_version), all-os-openedr-shell-perl-operand (= $bash_perl_operand_version), all-os-openedr-shell-ruby-operand (= $bash_ruby_operand_version), all-os-openedr-shell-ruby-source (= $bash_ruby_source_version), all-os-openedr-shell-ruby-console (= $bash_ruby_console_version), all-os-openedr-shell-perl-source (= $bash_perl_source_version), all-os-openedr-shell-node-source (= $bash_node_source_version), all-os-openedr-shell-python-command (= $bash_python_command_version), all-os-openedr-shell-python-stdin (= $bash_python_stdin_version), all-os-openedr-shell-python-console (= $bash_python_console_version), all-os-openedr-shell-python-module (= $bash_python_module_version), all-os-openedr-shell-command (= $bash_shell_command_version), all-os-openedr-shell-stdin (= $bash_shell_stdin_version), all-os-openedr-stock-shell-operand (= $stock_shell_operand_version), all-os-openedr-login-shell (= $login_shell_version)"
 previous=
 for version in 0.1.0-nightly.20260101.gffffffffffff 0.1.0-nightly.20260101.r.9.gffffffffffff \
     0.1.0-nightly.20260101.r.10.g000000000000 0.1.0; do

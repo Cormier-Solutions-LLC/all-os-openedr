@@ -39,6 +39,7 @@ from .containment import (
     AuditUnavailable, EXPORT_NAME, IMMUTABLE_SEALS, LAUNCH_FAILED, MEMFD_NOEXEC, PYTHON_EXECUTABLE, emit, launch,
     LaunchAuthorizationRejected, launch_download, launch_event,
     read_launch_catalog, sandbox, valid_runtime_libraries, write_record,
+    RUBY_CONSOLE_SOURCE,
 )
 from .download_intake import (
     check_call, clear_ambient, file_identity, intake_mount_flags, intake_snapshot, open_beneath, open_terminal_selection,
@@ -1146,7 +1147,8 @@ def run_workspace_python_module(module, arguments, *, digest_only=False):
         return LAUNCH_FAILED
 
 
-def run_node_console():
+def run_pty_console(runtime):
+    name = {"node": "Node.js", "ruby": "Ruby"}[runtime]
     if sys.stdin is None or sys.stdout is None:
         return LAUNCH_FAILED
     try:
@@ -1156,13 +1158,13 @@ def run_node_console():
             connection.settimeout(3)
             connection.connect(SOCKET_PATH)
             require_root_launch_peer(connection)
-            send_message(connection, {"download": True, "interactive": True, "node_repl": True,
+            send_message(connection, {"download": True, "interactive": True, f"{runtime}_repl": True,
                                       "rows": rows, "columns": columns})
             connection.settimeout(LAUNCH_TIMEOUT + 10)
             if connection.recv(1, socket.MSG_PEEK) == TERMINAL_READY:
                 with receive_descriptors(connection, TERMINAL_READY, 1) as (master,):
                     if not relay_terminal(terminal, master, output_limit=OUTPUT_LIMIT, timeout=CONSOLE_TIMEOUT + 15):
-                        print("Node.js console exceeded the output limit", file=sys.stderr)
+                        print(f"{name} console exceeded the output limit", file=sys.stderr)
                         return LAUNCH_FAILED
             reply = receive_message(connection, LAUNCH_TIMEOUT + 10)
             validate_reply(reply, False)
@@ -1171,7 +1173,7 @@ def run_node_console():
     except KeyboardInterrupt:
         return 130
     except (OSError, ValueError, RuntimeError) as error:
-        print(f"Node.js console unavailable: {error}", file=sys.stderr)
+        print(f"{name} console unavailable: {error}", file=sys.stderr)
         return LAUNCH_FAILED
     print(f"{reply['decision']} {reply['reason']} {reply['event_id']}", file=sys.stderr)
     return reply["exit_code"]
@@ -1371,7 +1373,9 @@ def service(connection, *, intake_only=False, audit_sink=None):
     perl_stdin = "perl_stdin" in request
     perl_source = perl_stdin or "perl_command" in request
     ruby_stdin = "ruby_stdin" in request
-    ruby_source = ruby_stdin or "ruby_command" in request
+    ruby_console = "ruby_repl" in request
+    ruby_source = ruby_console or ruby_stdin or "ruby_command" in request
+    terminal_console = node_console or ruby_console
     operand_fields = request.keys() & SCRIPT_OPERANDS.keys()
     operand_field = next(iter(operand_fields), None)
     ordinary_kind = request.get("ordinary_kind")
@@ -1398,9 +1402,10 @@ def service(connection, *, intake_only=False, audit_sink=None):
         valid = (not intake_only and request.keys() <= {*required, "arguments", *fields}
                  and all(request.get(field) is True for field in required) and shell in ("bash", "dash")
                  and (valid_shell_name(request.get("shell_name")) if shell_stdin else bool(request.get("arguments"))))
-    elif node_console:
-        valid = (not intake_only and request.keys() == {"download", "interactive", "node_repl", "rows", "columns"}
-                 and all(request[field] is True for field in ("download", "interactive", "node_repl"))
+    elif terminal_console:
+        console_field = "ruby_repl" if ruby_console else "node_repl"
+        valid = (not intake_only and request.keys() == {"download", "interactive", console_field, "rows", "columns"}
+                 and all(request[field] is True for field in ("download", "interactive", console_field))
                  and valid_dimensions(request["rows"], request["columns"]))
     elif node_source:
         required = ("download", "interactive", "split_output")
@@ -1534,6 +1539,10 @@ def service(connection, *, intake_only=False, audit_sink=None):
         event["openedr_containment_interpreter"] = "perl"
         script_operand = "perl"
         script_input = ("stdin", request["perl_stdin"]) if perl_stdin else ("command", request["perl_command"])
+    elif ruby_console:
+        event["openedr_containment_application"] = "Ruby console"
+        script_operand = "ruby"
+        script_input = ("console",)
     elif ruby_source:
         event["openedr_containment_application"] = "Ruby standard input" if ruby_stdin else "Ruby command"
         event["openedr_containment_interpreter"] = "ruby"
@@ -1564,7 +1573,7 @@ def service(connection, *, intake_only=False, audit_sink=None):
         allow_perl=app.get("perl", False) or uid in app.get("perl_uids", ()),
         allow_ruby=app.get("ruby", False) or uid in app.get("ruby_uids", ()),
     )
-    if python_console or node_console:
+    if python_console or terminal_console:
         options.timeout = CONSOLE_TIMEOUT
     if ((python_source and not options.allow_python) or (node_source and not options.allow_node)
             or (perl_source and not options.allow_perl) or (ruby_source and not options.allow_ruby)):
@@ -1577,9 +1586,10 @@ def service(connection, *, intake_only=False, audit_sink=None):
     except OSError:
         block("audit_unavailable")
         return
-    if node_console:
+    if terminal_console:
         options.console_streams = lambda: private_terminal(
             (request["rows"], request["columns"]), lambda master: send_descriptors(connection, TERMINAL_READY, master),
+            raw=not ruby_console,
         )
     if request.get("viewer_ready"):
         def announce_ready():
@@ -1634,7 +1644,7 @@ def service(connection, *, intake_only=False, audit_sink=None):
                 options.script_input = ("esm-file",)
         if download or requested:
             client_io = requested - {"document"} if intake_viewer else requested
-            if not node_console and (client_io or not intake_only):
+            if not terminal_console and (client_io or not intake_only):
                 send_message(connection, IO_READY)
 
         if download and not intake_only:
@@ -1643,6 +1653,8 @@ def service(connection, *, intake_only=False, audit_sink=None):
                     snapshot = stack.enter_context(sealed_snapshot("openedr-python-console", (PYTHON_CONSOLE_SOURCE,)))
                 elif node_console:
                     snapshot = stack.enter_context(sealed_snapshot("openedr-node-console", (NODE_CONSOLE_SOURCE,)))
+                elif ruby_console:
+                    snapshot = stack.enter_context(sealed_snapshot("openedr-ruby-console", (RUBY_CONSOLE_SOURCE,)))
                 elif operand_field is not None or ordinary_kind is not None:
                     snapshot, path = stack.enter_context(receive_ordinary_selection(
                         connection, folders=app.get("folders", {}).get(str(uid), ()), uid=uid,
@@ -1695,7 +1707,7 @@ def service(connection, *, intake_only=False, audit_sink=None):
             except (OSError, ValueError):
                 block("invalid_document")
                 return
-        if "interactive" in requested and not node_console:
+        if "interactive" in requested and not terminal_console:
             try:
                 launch_io["streams"] = stack.enter_context(receive_pipes(connection, split_output=split_output))
             except (OSError, ValueError):
@@ -1964,7 +1976,12 @@ def client_main(args=None, *, input_enabled=True, expected_document=None, report
     if len(args) >= 4 and args[0] in ("--run-node-eval", "--run-node-print") and args[1] == "" and args[3] == "--":
         return run_interpreter_source(args[2], args[4:], node_mode=args[0].removeprefix("--run-node-"))
     if args == ["--run-node-repl", "", "", "--"]:
-        return run_node_console()
+        return run_pty_console("node")
+    if args == ["--run-ruby-repl", "", "", "--"]:
+        return run_pty_console("ruby")
+    if args == ["--ruby-console-digest"]:
+        print(hashlib.sha256(RUBY_CONSOLE_SOURCE).hexdigest())
+        return 0
     if args == ["--node-console-digest"]:
         print(hashlib.sha256(NODE_CONSOLE_SOURCE).hexdigest())
         return 0

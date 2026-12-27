@@ -41,14 +41,14 @@ def terminal_dimensions(fd):
 @contextmanager
 def open_caller_terminal(input_fd, output_fd):
     if not (os.isatty(input_fd) and os.isatty(output_fd) and terminal_identity(input_fd) == terminal_identity(output_fd)):
-        raise ValueError("The Node.js console requires input and output on the same terminal")
+        raise ValueError("The contained console requires input and output on the same terminal")
     fd = os.open(os.ttyname(input_fd), os.O_RDWR | os.O_NONBLOCK | os.O_NOCTTY | os.O_CLOEXEC)
     try:
         if terminal_identity(fd) != terminal_identity(input_fd):
             raise ValueError("The console terminal changed")
         try:
             if os.tcgetpgrp(fd) != os.getpgrp():
-                raise ValueError("The Node.js console requires a foreground terminal")
+                raise ValueError("The contained console requires a foreground terminal")
         except OSError as error:
             if error.errno != errno.ENOTTY:
                 raise
@@ -58,11 +58,12 @@ def open_caller_terminal(input_fd, output_fd):
 
 
 @contextmanager
-def private_terminal(dimensions, publish):
+def private_terminal(dimensions, publish, *, raw=True):
     master, slave = os.openpty()
     try:
         try:
-            tty.setraw(slave)
+            if raw:
+                tty.setraw(slave)
             termios.tcsetwinsize(slave, dimensions)
             publish(master)
         finally:
