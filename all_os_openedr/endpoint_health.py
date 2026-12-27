@@ -198,7 +198,7 @@ def workspace_health():
             return "policy_unverified"
         trusted_file(WORKSPACE_POLICY)
         policy = read_local_file(WORKSPACE_POLICY, MAX_POLICY).decode("utf-8").removesuffix("\n")
-        protected, include_node, include_perl = parse_workspace_interpreters(policy)
+        protected, include_node, include_perl, include_ruby = parse_workspace_interpreters(policy)
     except (OSError, ValueError, RuntimeError):
         return "policy_unverified"
     if any(os.path.lexists(WORKSPACE_POLICY.parent / mode / WORKSPACE_POLICY.name)
@@ -217,7 +217,8 @@ def workspace_health():
         if path not in protected_paths and protected_paths.isdisjoint(path.parents):
             return "workspace_not_covered"
     runtimes = workspace_runtime_grants(downloads)
-    if ("node" in runtimes and not include_node) or ("perl" in runtimes and not include_perl):
+    included = {name for name, enabled in (("node", include_node), ("perl", include_perl), ("ruby", include_ruby)) if enabled}
+    if not runtimes <= included:
         return "interpreter_not_covered"
     try:
         if not kernel_restricts_folder_reads(enrolled_paths, standalone=standalone):
