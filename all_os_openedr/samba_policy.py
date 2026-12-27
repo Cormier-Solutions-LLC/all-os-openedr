@@ -1,4 +1,4 @@
-"""Render writer authorization or activate an installed write freeze on Samba."""
+"""Render Samba writer authorization or activate an installed freeze or restore."""
 
 import argparse
 import grp
@@ -121,7 +121,7 @@ def samba_command(tool, *arguments):
                           check=True, timeout=5, env={"PATH": "/usr/bin", "LC_ALL": "C"}).stdout
 
 
-def verify_frozen_share(name):
+def verify_share_policy(name, *, restore=False):
     sections = {}
     settings = {}
     for line in samba_command("testparm", "-s", "-v", str(SMB_CONFIG)).splitlines():
@@ -139,10 +139,28 @@ def verify_frozen_share(name):
             or effective.get("vfs objects") != "full_audit"
             or effective.get("full_audit:prefix") != "openedr-smb-v1|%S|%I|%u"):
         raise ValueError(f"Expected a dedicated OpenEDR share on a standalone Samba server: {name}")
-    if (effective.get("read only", "").casefold() != "yes" or effective.get("write list") != ""
+    if (effective.get("read only", "").casefold() != "yes"
             or effective.get("guest ok", "").casefold() != "no" or effective.get("server smb encrypt") != "required"
             or any(effective.get(key) != "" for key in ("admin users", "force user", "force group"))):
-        raise ValueError(f"Expected an encrypted, authenticated read-only Samba share with an empty write list: {name}")
+        raise ValueError(f"Expected an encrypted, authenticated Samba share with read-only access by default: {name}")
+    if restore:
+        # The renderer places the writer group second in valid users and emits
+        # either that group or an explicit list of its current members.
+        groups = re.split(r"[\s,]+", sections[name].get("valid users", "").strip())
+        entries = sections[name].get("write list", "")
+        if len(groups) != 2 or not all(group.startswith("@") for group in groups) or not entries:
+            raise ValueError(f"Expected explicit reader and writer groups and a nonempty write list: {name}")
+        try:
+            readers, writers = (local_group(group[1:]) for group in groups)
+            if readers.gr_gid == writers.gr_gid:
+                raise ValueError("Configure distinct reader and writer groups")
+            if entries != groups[1]:
+                selected_writers(re.split(r"[\s,]+", entries), writers)
+        except argparse.ArgumentTypeError as error:
+            raise ValueError(str(error)) from error
+    elif effective.get("write list") != "":
+        raise ValueError(f"Expected an empty write list for the Samba freeze: {name}")
+    return effective
 
 
 def connected_trees(name):
@@ -164,10 +182,10 @@ def verify_smbd_running():
         raise ValueError("The Samba file server did not answer its control socket")
 
 
-def activate_freeze(name):
+def activate_share_policy(name, *, restore=False):
     if os.geteuid() != 0:
         raise PermissionError("Run as root on the standalone Samba server")
-    verify_frozen_share(name)
+    desired = verify_share_policy(name, restore=restore)
     verify_smbd_running()
     previous = connected_trees(name)
     samba_command("smbcontrol", "smbd", "reload-config")
@@ -176,10 +194,11 @@ def activate_freeze(name):
     deadline = time.monotonic() + 5
     while connected_trees(name) & previous:
         if time.monotonic() >= deadline:
-            raise ValueError(f"Existing connections remain on {name}; the freeze could not be confirmed")
+            raise ValueError(f"Existing connections remain on {name}; policy activation could not be confirmed")
         time.sleep(0.2)
     verify_smbd_running()
-    verify_frozen_share(name)
+    if verify_share_policy(name, restore=restore) != desired:
+        raise ValueError(f"The installed Samba policy changed during activation: {name}")
     return len(previous)
 
 
@@ -200,14 +219,18 @@ def main():
                              help="make this share read-only for both authorized groups")
     writer_mode.add_argument("--activate-freeze", action="store_true",
                              help="reload an installed freeze and confirm that the named share's prior connections close")
+    writer_mode.add_argument("--restore-writes", action="store_true",
+                             help="activate the installed writer policy and confirm that the named share's prior connections close")
     options = parser.parse_args()
     try:
         render_fields = (options.directory, options.readers_group, options.writers_group)
-        if options.activate_freeze:
+        if options.activate_freeze or options.restore_writes:
+            action = "restore-writes" if options.restore_writes else "activate-freeze"
             if any(render_fields) or options.deny_user or options.allow_client:
-                raise ValueError("--activate-freeze requires only --share and reads the installed Samba configuration")
-            closed = activate_freeze(options.share)
-            print(f"{options.share}: installed write freeze activated; {closed} prior connections closed.")
+                raise ValueError(f"--{action} requires only --share and reads the installed Samba configuration")
+            closed = activate_share_policy(options.share, restore=options.restore_writes)
+            policy = "writer policy" if options.restore_writes else "write freeze"
+            print(f"{options.share}: installed {policy} activated; {closed} prior connections closed.")
         else:
             if not all(render_fields):
                 raise ValueError("Rendering requires --directory, --readers-group, and --writers-group")
