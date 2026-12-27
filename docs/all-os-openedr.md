@@ -1256,13 +1256,10 @@ To revoke both read and write access for a local Samba account, regenerate the f
 
 ```sh
 sudo testparm -s
-sudo testparm -s --section-name=protected-archive --parameter-name='invalid users'
-sudo smbcontrol smbd reload-config
-sudo smbcontrol smbd close-denied-share protected-archive
-sudo smbstatus --json
+sudo all-os-openedr-samba-policy --share protected-archive --activate-denials
 ```
 
-Reload alone can leave an existing write handle usable. Confirm the denied account has no remaining connections to the protected share and a fresh connection is denied. If a denied connection remains, recheck the loaded configuration and repeat the share-specific eviction before recording success. Connections for allowed accounts and unrelated shares can stay open. Roll back by restoring the previous validated fragment, reloading, and having the reinstated account reconnect. The policy takes effect on the SMB server with Wazuh offline. This control uses account identity. Unenrolled clients do not provide OpenEDR with the executable identity behind a write. [Debian Samba control commands](https://manpages.debian.org/trixie/samba-common-bin/smbcontrol.1.en.html) · [Offline revocation qualification](https://github.com/Cormier-Solutions-LLC/all-os-openedr/issues/223)
+The command requires a share-specific list of literal accounts. It reloads the installed configuration and asks Samba to close newly denied connections to the named share. It checks Samba's connection table until no account on that list remains connected to the share. The reload also reads any other pending Samba configuration changes. Verify that a denied account cannot reconnect and that an approved writer and an unrelated share keep working. Roll back by restoring the previous validated fragment, reloading, and having the reinstated account reconnect. The policy takes effect on the SMB server with Wazuh offline. This control uses account identity. Unenrolled clients do not provide OpenEDR with the executable identity behind a write. [Debian Samba control commands](https://manpages.debian.org/trixie/samba-common-bin/smbcontrol.1.en.html) · [Offline revocation qualification](https://github.com/Cormier-Solutions-LLC/all-os-openedr/issues/223)
 
 For a temporary write freeze, render the same share with `--freeze-writes` and retain its existing account and client restrictions. The new fragment clears the effective `write list` and keeps the authorized readers and writers eligible for read-only connections. Save the prior fragment, validate the replacement with `testparm -s`, and check that the named share shows `read only = Yes` and an empty write list.
 

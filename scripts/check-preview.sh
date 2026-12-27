@@ -79,7 +79,7 @@ from all_os_openedr.response import (
 from all_os_openedr import containment_lookup, sandbox_audit
 from all_os_openedr.sandbox_audit import ActivityBudget, parse_event as parse_sandbox_activity
 from all_os_openedr.removal_guard import changed_since_boot, removal_blockers, workspace_profile_loaded
-from all_os_openedr.samba_policy import account_name, export_directory, render_share, share_name, verify_share_policy
+from all_os_openedr.samba_policy import account_name, connected_trees, export_directory, render_share, share_name, verify_share_policy
 from all_os_openedr.nfs_policy import apply_export_policy, client_network, export_path, readers_shadow_writers, render_export
 from all_os_openedr.tcp_observations import TCPTrace
 
@@ -497,20 +497,53 @@ with TemporaryDirectory() as temporary:
                 return_value=SimpleNamespace(pw_uid=1008, pw_gid=1007)),
           patch("all_os_openedr.samba_policy.os.getgrouplist", return_value=[1007, writers.gr_gid]) as groups):
         testparm.return_value = global_defaults + "\n".join(clients)
-        assert verify_share_policy("archive", restore=True)["write list"] == "@archive-writers"
+        assert verify_share_policy("archive", mode="restore")["write list"] == "@archive-writers"
         testparm.return_value = testparm.return_value.replace("    write list = @archive-writers", "    write list = approved")
-        assert verify_share_policy("archive", restore=True)["write list"] == "approved"
+        assert verify_share_policy("archive", mode="restore")["write list"] == "approved"
         groups.return_value = [readers.gr_gid]
         for value in ("    write list = approved", "    write list =", ""):
             testparm.return_value = global_defaults + "\n".join(
                 value if line == "    write list = @archive-writers" else line for line in clients
             )
             try:
-                verify_share_policy("archive", restore=True)
+                verify_share_policy("archive", mode="restore")
             except ValueError:
                 pass
             else:
                 raise AssertionError("Accepted an unapproved, empty, or inherited Samba write list")
+    with patch("all_os_openedr.samba_policy.samba_command") as testparm:
+        testparm.return_value = global_defaults + "\n".join(clients)
+        assert verify_share_policy("archive", mode="denials")["invalid users"] == "blocked"
+        for value in ("    invalid users = @blocked", "    invalid users =", ""):
+            testparm.return_value = global_defaults + "invalid users = inherited\n" + "\n".join(
+                value if line == "    invalid users = blocked" else line for line in clients
+            )
+            try:
+                verify_share_policy("archive", mode="denials")
+            except ValueError:
+                pass
+            else:
+                raise AssertionError("Accepted a group-based, empty, or inherited Samba denial list")
+    def tree(share, session, identifier):
+        return {"service": share, "session_id": session, "tcon_id": identifier, "connected_at": "start",
+                "server_id": {"unique_id": "server"}}
+
+    status = {"smb_conf": "/etc/samba/smb.conf",
+              "sessions": {"1": {"username": "Blocked"}, "2": {"username": "approved"}},
+              "tcons": {"1": tree("archive", "1", "1"), "2": tree("archive", "2", "2"),
+                        "3": tree("auxiliary", "1", "3")}}
+    with patch("all_os_openedr.samba_policy.samba_command") as smbstatus:
+        smbstatus.return_value = json.dumps(status)
+        assert connected_trees("archive", denied={"blocked"}) == {("server", "1", "1", "start")}
+        assert {entry[2] for entry in connected_trees("archive")} == {"1", "2"}
+        del status["sessions"]["1"]
+        smbstatus.return_value = json.dumps(status)
+        try:
+            connected_trees("archive", denied={"blocked"})
+        except ValueError:
+            pass
+        else:
+            raise AssertionError("Accepted a Samba tree without its account identity")
     with (patch("all_os_openedr.samba_policy.pwd.getpwnam",
                 return_value=SimpleNamespace(pw_uid=1008, pw_gid=1007)),
           patch("all_os_openedr.samba_policy.os.getgrouplist", return_value=[1007, 1002]) as groups):
