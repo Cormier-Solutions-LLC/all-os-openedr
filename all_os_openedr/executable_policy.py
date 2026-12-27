@@ -354,6 +354,16 @@ def recover(log, *, if_pending=False):
                     or active["revision"] >= catalog["revision"]):
                 raise Rejected("checkpoint_does_not_match_expected_digest")
         if active_digest == digest and expected == checkpoint_digest and published_target == target:
+            if ima_scope is not None and "untrusted" in catalog["verdicts"].values():
+                try:
+                    revoked = revoke_denied_approvals(ima_scope, catalog["verdicts"])
+                except (OSError, ValueError, RuntimeError, subprocess.SubprocessError) as error:
+                    print(f"Active signed policy IMA reconciliation failed: {error}", file=sys.stderr)
+                    emit(policy_event("incomplete", target, catalog, digest, "ima_reconciliation_failed"), log)
+                    return 2
+                if revoked:
+                    emit(policy_event("applied", target, catalog, digest,
+                                      "active_ima_reconciled", ima_revoked=revoked), log)
             return 0
     publish_expected_catalog(digest)
     return activate_catalog(payload, target, catalog, digest, log,
@@ -391,7 +401,8 @@ def main():
     install.add_argument("catalog", type=Path)
     install.add_argument("signature", type=Path)
     recovery = commands.add_parser("recover", help="Restore the latest verified local checkpoint")
-    recovery.add_argument("--if-pending", action="store_true", help="Skip an already active checkpoint")
+    recovery.add_argument("--if-pending", action="store_true",
+                          help="Reconcile IMA without republishing an already active checkpoint")
     commands.add_parser("recover-pending", help="Retry signed checkpoint and local IMA recovery")
     status = commands.add_parser("status", help="Report the active catalog revision and digest")
     status.add_argument("--record", action="store_true", help="Write the current state to the audit log")
