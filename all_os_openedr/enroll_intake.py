@@ -975,6 +975,13 @@ def download_files(account, *, document, export):
     print(json.dumps({"status": "ready", "user": account.pw_name, "document": document, "export": export}))
 
 
+def require_ready_brokers():
+    for intake, name in ((False, "launch"), (True, "protected intake")):
+        status, _ = broker_health(intake=intake)
+        if status != "ready":
+            raise ValueError(f"The {name} broker returned {status}. Check the installed runtime and retry")
+
+
 def activate_sockets():
     disabled = []
     for unit in SOCKETS:
@@ -989,9 +996,7 @@ def activate_sockets():
     try:
         if stopped:
             run(SYSTEMCTL, "start", *stopped)
-        status, _ = broker_health()
-        if status != "ready":
-            raise ValueError(f"The launch broker returned {status}. Check the installed runtime and retry activation")
+        require_ready_brokers()
         if disabled:
             enabling = True
             run(SYSTEMCTL, "enable", *disabled)
@@ -1022,9 +1027,9 @@ def require_login_enrollment(account):
     require_contents(BOOT_POLICY, boot_contents(volume, broker, uids))
     if (group not in os.getgrouplist(account.pw_name, account.pw_gid)
             or intake_health(account.pw_name)["status"] != "ready"
-            or check_native(account, broker)["status"] != "ready"
-            or broker_health()[0] != "ready"):
-        raise ValueError("Activate the local broker, intake and native execution protection before assigning the login shell")
+            or check_native(account, broker)["status"] != "ready"):
+        raise ValueError("Activate intake and native execution protection before assigning the login shell")
+    require_ready_brokers()
 
 
 def set_login_shell(account, *, remove):
