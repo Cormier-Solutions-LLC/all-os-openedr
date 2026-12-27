@@ -24,6 +24,18 @@ X11_REPLY = struct.Struct("<BBHHH")
 X11_AUTHORIZATION = b"MIT-MAGIC-COOKIE-1"
 
 
+class DisplayDisconnected(Exception):
+    """The private graphical backend stopped during a launch."""
+
+
+def display_cancelled(cancelled, disconnected):
+    if cancelled():
+        return True
+    if disconnected():
+        raise DisplayDisconnected
+    return False
+
+
 @contextmanager
 def connect_host_display():
     runtime = Path(f"/run/user/{os.getuid()}")
@@ -106,7 +118,7 @@ def connect_display(host, cancelled):
                     wait_for_display(connection)
                     poller = select.poll()
                     poller.register(connection, select.POLLRDHUP | select.POLLHUP | select.POLLERR)
-                    yield connection.fileno(), lambda: cancelled() or bool(poller.poll(0))
+                    yield connection.fileno(), lambda: display_cancelled(cancelled, lambda: poller.poll(0))
                 finally:
                     connection.close()
                     stop_process(compositor)
@@ -159,6 +171,6 @@ def connect_x11(host, cancelled):
             listener.close()
             try:
                 wait_for_x11(path, cookie)
-                yield path, authority, lambda: display_gone() or server.poll() is not None
+                yield path, authority, lambda: display_cancelled(display_gone, lambda: server.poll() is not None)
             finally:
                 stop_process(server)
