@@ -858,6 +858,8 @@ assert lifecycle_rules.find("rule[@id='110105']") is not None
 assert lifecycle_rules.find("rule[@id='110106']") is not None
 provenance_feed = ElementTree.parse(integration / "file-provenance-localfile.xml")
 assert provenance_feed.findtext("location") == "/var/log/all-os-openedr-file-provenance/events.jsonl"
+assert provenance_feed.findtext("only-future-events") == "no"
+assert provenance_feed.find("only-future-events").get("max-size") == "16MB"
 assert provenance_feed.findtext("log_format") == "json"
 
 def file_record(kind, handle, name=None):
