@@ -692,12 +692,12 @@ def apply_process_response(request, targets, *, local=False):
         return result
 
 
-def live_containment_launches():
+def containment_socket_ids():
     broker_uid = pwd.getpwnam("openedr-broker").pw_uid
     try:
         directory = CONTROL_DIRECTORY.lstat()
     except FileNotFoundError:
-        return []
+        return broker_uid, []
     require(broker_uid != 0 and directory.st_uid == broker_uid
             and stat.S_ISDIR(directory.st_mode) and not directory.st_mode & 0o077,
             "unsafe_containment_control_directory")
@@ -707,20 +707,30 @@ def live_containment_launches():
             continue
         try:
             info = path.lstat()
-            if info.st_uid != broker_uid or not stat.S_ISSOCK(info.st_mode) or info.st_mode & 0o077:
-                continue
+        except FileNotFoundError:
+            continue
+        if info.st_uid == broker_uid and stat.S_ISSOCK(info.st_mode) and not info.st_mode & 0o077:
+            launches.append(path.name)
+    return broker_uid, sorted(launches)
+
+
+def live_containment_launches():
+    broker_uid, candidates = containment_socket_ids()
+    launches = []
+    for launch_id in candidates:
+        try:
             # Authenticate the current listener without sending a control command.
             with socket.socket(socket.AF_UNIX, socket.SOCK_STREAM) as channel:
                 channel.setblocking(False)
-                channel.connect(str(path))
+                channel.connect(str(CONTROL_DIRECTORY / launch_id))
                 if peer_uid(channel) == broker_uid:
-                    launches.append(path.name)
+                    launches.append(launch_id)
         except (FileNotFoundError, ConnectionRefusedError, BlockingIOError):
             continue
-    return sorted(launches)
+    return launches
 
 
-def apply_containment_stop(request, *, allowed=False):
+def apply_containment_stop(request, *, allowed=False, report=True):
     launch_id = request["launch_id"]
     signed = request["action"] == "stop-launch"
     if signed:
@@ -747,7 +757,7 @@ def apply_containment_stop(request, *, allowed=False):
         except (TimeoutError, BrokenPipeError, ConnectionResetError):
             raise ValueError("operator_stop_unconfirmed") from None
     audit("terminated", request, "operator_stopped")
-    if not signed:
+    if not signed and report:
         print(f"stopped {launch_id}")
 
 
@@ -762,6 +772,24 @@ def inspect_containment_launch(launch_id):
             and (info["sandbox_pid"] is None or type(info["sandbox_pid"]) is int and info["sandbox_pid"] > 0),
             "invalid_launch_details")
     return info
+
+
+def stop_containment_digest(digest):
+    private_directory(STATE)
+    private_directory(LOG.parent)
+    _, candidates = containment_socket_ids()
+    stopped, unconfirmed = [], []
+    for launch_id in candidates:
+        try:
+            if inspect_containment_launch(launch_id)["sha256"] != digest:
+                continue
+            apply_containment_stop({"action": "local-stop", "launch_id": launch_id}, report=False)
+        except (OSError, ValueError) as error:
+            if not isinstance(error, ValueError) or str(error) != "launch_not_running":
+                unconfirmed.append(launch_id)
+        else:
+            stopped.append(launch_id)
+    return {"sha256": digest, "stopped": stopped, "unconfirmed": unconfirmed}
 
 
 def serve(local_release, local_restore=None, *, expected_lease=None, local_stop=None,
