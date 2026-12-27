@@ -65,6 +65,7 @@ from all_os_openedr.ima_audit import parse_failure as parse_ima_failure
 from all_os_openedr.ima_policy import IMA_ATTRIBUTE, IMA_SHA256_PREFIX, approve as ima_approve, policy_rules, revoke as ima_revoke, select_filesystem
 from all_os_openedr.launch_broker import DOCUMENT_LENGTH, DOCUMENT_LIMIT, INTAKE_SOCKET_PATH, MAX_MESSAGE, PEER, parse_policy, print_output, probe_broker, read_local_file, read_export, receive_snapshot, receive_message, receive_pipes, save_export, sealed_snapshot, send_descriptors, send_message, service, validate_reply, verify_project_members
 from all_os_openedr.launch_broker import capture_ruby_selection
+from all_os_openedr.launch_records import append_record as append_launch_record
 from all_os_openedr.nested_display import validate_host_display, wait_for_display
 from all_os_openedr.manager import ACTIVITY_ROUTE, CONTAINMENT_ROUTE, PROCESSES_ROUTE, Index, Manager
 from all_os_openedr.network_trace import MAX_ACCOUNT_EVENTS_PER_SECOND, MAX_ACTOR_EVENTS_PER_SECOND, ObservationBudget
@@ -3993,6 +3994,16 @@ with patch("all_os_openedr.launch_broker.read_policy", return_value=(
     catalog_check.return_value = ("digest", {})
     assert probe_broker(intake_only=True)["broker"] == "ready"
     canary.assert_called_once()
+record = b'{"openedr_source":"all-os-openedr","openedr_event":"executable.launch_requested"}\n'
+launch_record_stat = SimpleNamespace(st_mode=0o100640, st_uid=0, st_nlink=1, st_size=0)
+with patch("all_os_openedr.launch_records.exclusive_log"), \
+        patch("all_os_openedr.launch_records.os.open", side_effect=(10, 11)), \
+        patch("all_os_openedr.launch_records.os.fstat", return_value=launch_record_stat), \
+        patch("all_os_openedr.launch_records.os.write", return_value=len(record)), \
+        patch("all_os_openedr.launch_records.os.close"), \
+        patch("all_os_openedr.launch_records.os.fsync") as sync:
+    append_launch_record(Path("launches.jsonl"), record)
+    assert sync.call_args_list == [call(10), call(11)]
 with patch("all_os_openedr.launch_broker.read_policy", return_value=(
             None, "None", "/var/lib/openedr/verdicts.json", {}, {"catalog_target": "a" * 32})), \
         patch("all_os_openedr.containment.trusted_file", side_effect=ValueError("unsafe catalog path")) as catalog_check, \
