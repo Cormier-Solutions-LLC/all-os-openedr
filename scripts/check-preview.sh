@@ -4792,6 +4792,24 @@ with TemporaryDirectory() as temporary:
         for name in ("keep", "signed", "unlisted"):
             assert approvals[(root / name).stat().st_ino]
 
+with (patch.object(policy, "read_local_blocks", return_value=(None, set())) as local_blocks,
+      patch.object(policy, "update_catalog") as publish_local,
+      patch.object(policy, "sync_directory"),
+      patch.object(policy, "reconcile_local_block", side_effect=[OSError("volume unavailable"), 1, 0]) as reconcile,
+      patch.object(policy, "emit") as receipt):
+    digest = "d" * 64
+    assert policy.update_local_blocks("local-block", digest, None) == 2
+    publish_local.assert_called_once_with((digest + "\n").encode(), destination=policy.LOCAL_BLOCKS)
+    assert receipt.call_args.args[0]["openedr_policy_result"] == "incomplete"
+    local_blocks.return_value = ("published", {digest})
+    assert policy.update_local_blocks("local-block", digest, None) == 0
+    assert receipt.call_args.args[0]["openedr_policy_ima_revoked"] == 1
+    assert policy.update_local_blocks("local-block", digest, None) == 0
+    assert receipt.call_args.args[0]["openedr_policy_result"] == "unchanged"
+    assert policy.update_local_blocks("local-unblock", digest, None) == 0
+    assert reconcile.call_count == 3
+    assert publish_local.call_args.args == (b"",)
+
 with (patch.object(ima.os.path, "lexists", return_value=True),
       patch.object(ima, "trusted_file"),
       patch.object(policy, "catalog_lock") as lock,
