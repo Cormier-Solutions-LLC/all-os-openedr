@@ -33,6 +33,7 @@ CHECKPOINT = CONFIG.with_name("executable-policy-checkpoint.json")
 LOG = Path("/var/log/all-os-openedr-policy/changes.jsonl")
 NAMESPACE = "all-os-openedr-executable-policy-v1"
 MAX_SIGNATURE = 16 * 1024
+RECOVERY_UNIT = "all-os-openedr-policy-recovery.service"
 
 
 class Rejected(ValueError):
@@ -207,15 +208,15 @@ def local_blocks_lock():
     return catalog_lock(LOCAL_BLOCKS.with_suffix(".lock"))
 
 
-def reconcile_local_block(digest):
-    if not os.path.lexists(CONFIG):
+def reconcile_local_blocks(blocked):
+    if not blocked or not os.path.lexists(CONFIG):
         return None
     protected_directory(CONFIG.parent)
     with catalog_lock():
         _, scope = local_enrollment()
         if scope is None:
             return None
-        return revoke_denied_approvals(scope, {digest: "untrusted"})
+        return revoke_denied_approvals(scope, dict.fromkeys(blocked, "untrusted"))
 
 
 def update_local_blocks(action, digest, log):
@@ -236,7 +237,7 @@ def update_local_blocks(action, digest, log):
     revoked = None
     try:
         if action == "local-block":
-            revoked = reconcile_local_block(digest)
+            revoked = reconcile_local_blocks({digest})
     except (OSError, ValueError, RuntimeError, subprocess.SubprocessError) as error:
         print(f"Managed launch block remains active. Repeat local-block after restoring IMA access: {error}",
               file=sys.stderr)
@@ -249,6 +250,18 @@ def update_local_blocks(action, digest, log):
     event["openedr_executable_sha256"] = digest
     emit(event, log)
     return 0
+
+
+def queue_policy_recovery():
+    if not Path("/run/systemd/system").is_dir():
+        return
+    try:
+        enabled = subprocess.run(["/usr/bin/systemctl", "is-enabled", "--quiet", RECOVERY_UNIT],
+                                 timeout=5, stderr=subprocess.DEVNULL)
+        if enabled.returncode == 0:
+            subprocess.run(["/usr/bin/systemctl", "start", "--no-block", RECOVERY_UNIT], timeout=5)
+    except (OSError, subprocess.SubprocessError) as error:
+        print(f"OpenEDR could not schedule policy recovery: {error}", file=sys.stderr)
 
 
 def activate_catalog(payload, target, catalog, digest, log, *, reason=None, ima_scope=None):
@@ -340,6 +353,30 @@ def recover(log, *, if_pending=False):
                             reason="recovered_from_checkpoint", ima_scope=ima_scope)
 
 
+def recover_pending(log):
+    result = 0
+    if os.path.lexists(CHECKPOINT):
+        try:
+            protected_directory(CONFIG.parent)
+            protected_directory(CATALOG.parent)
+            with catalog_lock():
+                result = recover(log, if_pending=True)
+        except (OSError, ValueError, RuntimeError, subprocess.SubprocessError) as error:
+            print(f"Signed executable policy recovery failed: {error}", file=sys.stderr)
+            result = 2
+    try:
+        with local_blocks_lock():
+            _, blocked = read_local_blocks()
+            revoked = reconcile_local_blocks(blocked)
+            if revoked:
+                emit(policy_event("applied", reason="local_blocks_reconciled", ima_revoked=revoked), log)
+    except (OSError, ValueError, RuntimeError, subprocess.SubprocessError) as error:
+        print(f"Local IMA block recovery failed: {error}", file=sys.stderr)
+        emit(policy_event("incomplete", reason="ima_reconciliation_failed"), log)
+        result = 2
+    return result
+
+
 def main():
     parser = argparse.ArgumentParser(description=__doc__)
     commands = parser.add_subparsers(dest="action", required=True)
@@ -348,6 +385,7 @@ def main():
     install.add_argument("signature", type=Path)
     recovery = commands.add_parser("recover", help="Restore the latest verified local checkpoint")
     recovery.add_argument("--if-pending", action="store_true", help="Skip an already active checkpoint")
+    commands.add_parser("recover-pending", help="Retry signed checkpoint and local IMA recovery")
     status = commands.add_parser("status", help="Report the active catalog revision and digest")
     status.add_argument("--record", action="store_true", help="Write the current state to the audit log")
     commands.add_parser("prepare-sensor", help="Initialize public signed policy metadata for an enrolled endpoint")
@@ -368,8 +406,14 @@ def main():
                 print(json.dumps(sorted(blocked)))
             else:
                 with open_log() as log, local_blocks_lock():
-                    return update_local_blocks(args.action, args.sha256, log)
+                    result = update_local_blocks(args.action, args.sha256, log)
+                if result == 2:
+                    queue_policy_recovery()
+                return result
             return 0
+        if args.action == "recover-pending":
+            with open_log() as log:
+                return recover_pending(log)
         protected_directory(CONFIG.parent)
         protected_directory(CATALOG.parent)
         if args.action in ("apply", "recover"):

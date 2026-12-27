@@ -4795,7 +4795,7 @@ with TemporaryDirectory() as temporary:
 with (patch.object(policy, "read_local_blocks", return_value=(None, set())) as local_blocks,
       patch.object(policy, "update_catalog") as publish_local,
       patch.object(policy, "sync_directory"),
-      patch.object(policy, "reconcile_local_block", side_effect=[OSError("volume unavailable"), 1, 0]) as reconcile,
+      patch.object(policy, "reconcile_local_blocks", side_effect=[OSError("volume unavailable"), 1, 0]) as reconcile,
       patch.object(policy, "emit") as receipt):
     digest = "d" * 64
     assert policy.update_local_blocks("local-block", digest, None) == 2
@@ -4809,6 +4809,26 @@ with (patch.object(policy, "read_local_blocks", return_value=(None, set())) as l
     assert policy.update_local_blocks("local-unblock", digest, None) == 0
     assert reconcile.call_count == 3
     assert publish_local.call_args.args == (b"",)
+
+with (patch.object(policy.os.path, "lexists", return_value=True) as checkpoint_exists,
+      patch.object(policy, "protected_directory"),
+      patch.object(policy, "catalog_lock"),
+      patch.object(policy, "local_blocks_lock"),
+      patch.object(policy, "read_local_blocks", return_value=("local", {"d" * 64, "e" * 64})),
+      patch.object(policy, "recover", side_effect=ValueError("invalid signed checkpoint")) as signed_recovery,
+      patch.object(policy, "reconcile_local_blocks", side_effect=[2, OSError("volume unavailable"), 0]) as local,
+      patch.object(policy, "emit") as receipt):
+    assert policy.recover_pending(None) == 2
+    signed_recovery.assert_called_once_with(None, if_pending=True)
+    local.assert_called_once_with({"d" * 64, "e" * 64})
+    assert receipt.call_args.args[0]["openedr_policy_ima_revoked"] == 2
+    checkpoint_exists.return_value = False
+    assert policy.recover_pending(None) == 2
+    assert signed_recovery.call_count == 1
+    assert receipt.call_args.args[0]["openedr_policy_reason"] == "ima_reconciliation_failed"
+    receipt.reset_mock()
+    assert policy.recover_pending(None) == 0
+    receipt.assert_not_called()
 
 with (patch.object(ima.os.path, "lexists", return_value=True),
       patch.object(ima, "trusted_file"),
