@@ -1027,8 +1027,8 @@ def valid_shell_name(name):
 
 
 def run_interpreter_source(command, arguments, *, stdin_operand=None, console=False, module_archive=None, shell=None,
-                           node_mode=None, node_module=False, project=None, perl_mode=None):
-    interpreter = ("Perl" if perl_mode is not None else "Node.js" if node_mode is not None
+                           node_mode=None, node_module=False, project=None, perl_mode=None, ruby=False):
+    interpreter = ("Ruby" if ruby else "Perl" if perl_mode is not None else "Node.js" if node_mode is not None
                    else "Shell" if shell is not None else "Python")
     shell_stdin = shell is not None and stdin_operand is not None
     if console and (sys.stdin is None or not sys.stdin.isatty()):
@@ -1056,11 +1056,12 @@ def run_interpreter_source(command, arguments, *, stdin_operand=None, console=Fa
         request.update(shell_stdin=shell, shell_name=stdin_operand)
     elif shell is not None:
         request["shell_command"] = shell
-    elif perl_mode is not None:
+    elif perl_mode is not None or ruby:
+        runtime = "ruby" if ruby else "perl"
         if stdin_operand is None:
-            request["perl_command"] = perl_mode
+            request[f"{runtime}_command"] = True if ruby else perl_mode
         else:
-            request["perl_stdin"] = stdin_operand
+            request[f"{runtime}_stdin"] = stdin_operand
     elif node_mode is not None:
         if node_mode == "project":
             request.update(node_project=True, terminal_selection=project[0])
@@ -1369,6 +1370,8 @@ def service(connection, *, intake_only=False, audit_sink=None):
     node_source = node_console or node_project or node_stdin or "node_command" in request
     perl_stdin = "perl_stdin" in request
     perl_source = perl_stdin or "perl_command" in request
+    ruby_stdin = "ruby_stdin" in request
+    ruby_source = ruby_stdin or "ruby_command" in request
     operand_fields = request.keys() & SCRIPT_OPERANDS.keys()
     operand_field = next(iter(operand_fields), None)
     ordinary_kind = request.get("ordinary_kind")
@@ -1413,14 +1416,19 @@ def service(connection, *, intake_only=False, audit_sink=None):
                      and ("node_module" not in request or request["node_module"] is True
                           and (node_stdin or source_mode == "eval"))
                      and (not node_stdin or source_mode == "-" or not request.get("arguments")))
-    elif perl_source:
+    elif perl_source or ruby_source:
         required = ("download", "interactive", "split_output")
-        source_field = "perl_stdin" if perl_stdin else "perl_command"
+        runtime = "ruby" if ruby_source else "perl"
+        from_stdin = ruby_stdin if ruby_source else perl_stdin
+        source_field = f"{runtime}_{'stdin' if from_stdin else 'command'}"
         source_mode = request[source_field]
+        if from_stdin:
+            mode_valid = source_mode in ("", "-") and (source_mode == "-" or not request.get("arguments"))
+        else:
+            mode_valid = source_mode is True if ruby_source else source_mode in ("e", "E")
         valid = (not intake_only and request.keys() <= {*required, "arguments", source_field}
                  and all(request.get(field) is True for field in required)
-                 and source_mode in (("", "-") if perl_stdin else ("e", "E"))
-                 and (not perl_stdin or source_mode == "-" or not request.get("arguments")))
+                 and mode_valid)
     elif intake_viewer:
         valid = (request.keys() <= {"application", "intake_document", "document_selection", "document", "interactive",
                                     "graphical", "viewer_ready", "x11"}
@@ -1526,6 +1534,11 @@ def service(connection, *, intake_only=False, audit_sink=None):
         event["openedr_containment_interpreter"] = "perl"
         script_operand = "perl"
         script_input = ("stdin", request["perl_stdin"]) if perl_stdin else ("command", request["perl_command"])
+    elif ruby_source:
+        event["openedr_containment_application"] = "Ruby standard input" if ruby_stdin else "Ruby command"
+        event["openedr_containment_interpreter"] = "ruby"
+        script_operand = "ruby"
+        script_input = ("stdin", request["ruby_stdin"]) if ruby_stdin else ("command",)
     requested = request.keys() & set(IO_OPTIONS)
     for key in IO_OPTIONS:
         if key in requested and not (app.get(key, False) or uid in app.get(f"{key}_uids", ())):
@@ -1554,7 +1567,7 @@ def service(connection, *, intake_only=False, audit_sink=None):
     if python_console or node_console:
         options.timeout = CONSOLE_TIMEOUT
     if ((python_source and not options.allow_python) or (node_source and not options.allow_node)
-            or (perl_source and not options.allow_perl)):
+            or (perl_source and not options.allow_perl) or (ruby_source and not options.allow_ruby)):
         block("interpreter_not_allowed")
         return
     try:
@@ -1650,8 +1663,8 @@ def service(connection, *, intake_only=False, audit_sink=None):
                         if (not stat.S_ISDIR(info.st_mode) or info.st_uid != uid
                                 or root not in app.get("node_projects", {}).get(str(uid), ())):
                             raise ValueError("Node.js project directory is outside the enrolled scope")
-                    elif python_source or shell_source or node_source or perl_source:
-                        limit = (STDIN_SOURCE_LIMIT if python_stdin or shell_stdin or node_stdin or perl_stdin
+                    elif python_source or shell_source or node_source or perl_source or ruby_source:
+                        limit = (STDIN_SOURCE_LIMIT if python_stdin or shell_stdin or node_stdin or perl_stdin or ruby_stdin
                                  else COMMAND_SOURCE_LIMIT)
                     snapshot = stack.enter_context(receive_snapshot(
                         connection, limit=limit, name="openedr-download", timeout=DOWNLOAD_TIMEOUT,
@@ -1663,7 +1676,7 @@ def service(connection, *, intake_only=False, audit_sink=None):
                             raise ValueError("Node.js project directory changed before launch")
                         options.script_input = ("project", entry, files)
                         event["openedr_node_project_entry"] = entry
-                    elif shell_source or node_source or perl_source:
+                    elif shell_source or node_source or perl_source or ruby_source:
                         fd = snapshot.fileno()
                         size = os.fstat(fd).st_size
                         source = os.pread(fd, size, 0)
@@ -1964,6 +1977,12 @@ def client_main(args=None, *, input_enabled=True, expected_document=None, report
         print("Select a Node.js entry from the enrolled project root", file=sys.stderr)
         return LAUNCH_FAILED
     if len(args) >= 4 and args[1] == "" and args[3] == "--":
+        if args[0] == "--run-ruby-command":
+            return run_interpreter_source(args[2], args[4:], ruby=True)
+        if args[0] == "--run-ruby-stdin" and args[2] in ("", "-"):
+            if sys.stdin is None or sys.stdin.isatty():
+                return LAUNCH_FAILED
+            return run_interpreter_source(None, args[4:], stdin_operand=args[2], ruby=True)
         if args[0] in ("--run-perl-e", "--run-perl-E"):
             return run_interpreter_source(args[2], args[4:], perl_mode=args[0][-1])
         if args[0] == "--run-perl-stdin" and args[2] in ("", "-"):
