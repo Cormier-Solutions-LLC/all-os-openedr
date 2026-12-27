@@ -629,10 +629,12 @@ def configure_ordinary_folder(account, folder, *, allow_python=False, allow_node
     filesystem, volume, catalog, _, downloads = parse_policy(policy)
     uid = str(account.pw_uid)
     path = Path(folder)
+    enabled = downloads.get("graphical") or (workspace and downloads.get("native"))
     if (filesystem is None or not managed_catalog(catalog, downloads) or uid not in downloads.get("intakes", {})
             or account.pw_uid in downloads.get("pending_uids", ())
-            or not downloads.get("graphical") or path.is_relative_to(filesystem)):
-        raise ValueError("Stage and activate a graphical protected intake before adding an ordinary folder")
+            or not enabled or path.is_relative_to(filesystem)):
+        scope = "native or graphical" if workspace else "graphical"
+        raise ValueError(f"Stage and activate a {scope} protected intake before changing ordinary folders")
     if not remove:
         home = Path(account.pw_dir).resolve(strict=True)
         if (folder != str(path) or not path.is_absolute() or path.resolve(strict=True) != path

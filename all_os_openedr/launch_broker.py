@@ -433,10 +433,11 @@ def parse_policy(value):
             raise ValueError("A graphical download folder needs an enrolled intake UID and a canonical absolute directory")
         folders[account] = [folder]
     for account, paths in workspaces.items():
-        if (account not in intakes or not download_app.get("graphical") or not isinstance(paths, list)
+        if (account not in intakes or not (download_app.get("native") or download_app.get("graphical"))
+                or not isinstance(paths, list)
                 or not 1 <= len(paths) <= MAX_WORKSPACES or not all(map(canonical_folder, paths))
                 or len(set(paths)) != len(paths) or primary.get(account) in paths):
-            raise ValueError("Workspace folders require an enrolled graphical intake UID and distinct canonical paths")
+            raise ValueError("Workspace folders require an enrolled native or graphical intake UID and distinct canonical paths")
         folders.setdefault(account, []).extend(paths)
     if folders:
         download_app["folders"] = folders
@@ -710,12 +711,15 @@ def match_graphical_intake(path, *, ordinary=False, scripts=False, descriptor=Fa
         uid = os.getuid()
         if ordinary:
             policy = read_policy()
-            if uid in policy[-1].get("pending_uids", ()):
+            downloads = policy[-1]
+            if uid in downloads.get("pending_uids", ()):
                 return LAUNCH_FAILED if terminal else INTAKE_NOT_ENROLLED
-            if terminal and uid not in policy[-1]["uids"]:
+            if terminal and uid not in downloads["uids"]:
                 return TERMINAL_UNENROLLED
-            directory = graphical_intake_directory(uid, policy, require_graphical=not bash_operand)
-            folders = policy[-1].get("folders", {}).get(str(uid), ())
+            # Direct launches through enrolled Bash also cover headless native intake.
+            direct_intake = terminal and shell_fallback and downloads.get("native", False)
+            directory = graphical_intake_directory(uid, policy, require_graphical=not (bash_operand or direct_intake))
+            folders = downloads.get("folders", {}).get(str(uid), ()) if terminal or downloads.get("graphical") else ()
         else:
             directory = graphical_intake_directory(uid)
             folders = ()
