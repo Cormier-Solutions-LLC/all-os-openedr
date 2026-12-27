@@ -2529,6 +2529,15 @@ with TemporaryDirectory() as temporary:
             send.reset_mock()
             assert client_main(["--run-shell-selection", "0" * 64, str(script), "--"]) == LAUNCH_FAILED
             send.assert_not_called()
+            connection = client_socket.return_value.__enter__.return_value
+            for mode, broker in (("--ordinary-script", "local launch"), ("--intake-only", "protected intake")):
+                for failure, reason in ((FileNotFoundError, "unavailable"), (PermissionError, "access denied")):
+                    connection.connect.side_effect = failure
+                    with redirect_stderr(StringIO()) as diagnostics:
+                        assert client_main(["--interactive", "--split-output", mode,
+                                            f"--terminal-selection={identity}", "--download", str(script)]) == LAUNCH_FAILED
+                    assert diagnostics.getvalue() == f"OpenEDR {broker} broker {reason}\n"
+                    send.assert_not_called()
         with patch("all_os_openedr.launch_broker.socket.socket"), \
                 patch("all_os_openedr.launch_broker.send_snapshot"), \
                 patch("all_os_openedr.launch_broker.receive_message", return_value={"ready_for_io": True}), \

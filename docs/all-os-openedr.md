@@ -1056,6 +1056,8 @@ Native system binaries keep Bash's normal command execution path. For a user-own
 
 Use the released core and Bash bundle on a disposable Debian 13 endpoint to qualify direct text and Bash shebang containment. The same fixture also works with graphical integration disabled. Activate one account's IMA-protected intake, enroll an ordinary workspace for it, and provide writable disposable directories on ext4 and either NFSv4.2 or encrypted SMB 3.1.1. Both Wazuh services must be inactive.
 
+Add `--socket-recovery` on the disposable VM to stop each OpenEDR launch socket separately. The affected Bash launch reports which broker is unavailable and refuses to start the script. The other route continues to contain scripts. The fixture starts each socket again and checks the recovered route and protected files.
+
 ```sh
 sudo python3 -I -B scripts/qualify-debian-shell-text.py alex /home/alex/Apps /srv/test-local /mnt/test-share
 ```
