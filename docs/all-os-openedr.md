@@ -1209,7 +1209,16 @@ sudo all-os-openedr-nfs-policy --directory /srv/protected-archive \
     --activate-freeze /etc/exports.d/protected-archive.exports
 ```
 
-The command checks the installed fragment against the selected live export, updates only those client entries, and confirms that unrelated entries stayed the same. Verify that mounted clients can still read while their writes fail. To restore writes, restore the prior fragment and reconcile the export table with `sudo exportfs -rav` after reviewing the server's configured entries. The policy operates on the NFS server while Wazuh is offline. [Debian NFS export options](https://manpages.debian.org/trixie/nfs-kernel-server/exports.5.en.html) · [Debian export table administration](https://manpages.debian.org/trixie/nfs-kernel-server/exportfs.8.en.html)
+The command checks the installed fragment against the selected live export, updates only those client entries, and confirms that unrelated entries stayed the same. Verify that mounted clients can still read while their writes fail.
+
+To restore writes for one export, reinstall its previous reviewed fragment and run:
+
+```sh
+sudo all-os-openedr-nfs-policy --directory /srv/protected-archive \
+    --restore-writes /etc/exports.d/protected-archive.exports
+```
+
+The restore requires the same client selectors and authentication flavor. It restores writes only to the approved writers in the fragment, retaining read-only access for the other clients and preserving writer precedence across overlapping networks. Both operations work on the NFS server while Wazuh is offline. [Debian NFS export options](https://manpages.debian.org/trixie/nfs-kernel-server/exports.5.en.html) · [Debian export table administration](https://manpages.debian.org/trixie/nfs-kernel-server/exportfs.8.en.html)
 
 The Debian 13 lab verified the default with NFSv4.2 and `sec=krb5p`. Its server exported an explicit read-only NFSv4 pseudoroot and separately mounted the protected and control filesystems beneath it. Configure the server principal for the server's canonical hostname, provision client machine and user credentials, and mount the protected path using that hostname. The Kerberos export rejected a client that requested `sec=sys`. During the freeze the existing handle and fresh mount both returned `EROFS` on writes, reads worked, and an unrelated export stayed writable. Restoring the saved fragment restored writes. Both Wazuh services were stopped in the test VM. [Debian client Kerberos credentials](https://manpages.debian.org/trixie/nfs-common/rpc.gssd.8.en.html) · [Debian server Kerberos credentials](https://manpages.debian.org/trixie/nfs-common/rpc.svcgssd.8.en.html)
 
