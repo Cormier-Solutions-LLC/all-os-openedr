@@ -785,7 +785,9 @@ Withdraw the account before deleting it from Debian or reassigning its UID.
 sudo all-os-openedr-enroll-intake withdraw sam
 ```
 
-The broker denies new requests for the withdrawn user immediately. The command removes that user's Downloads mapping, Python grant, and supplementary launch-group membership. Already admitted workloads keep their current containment until they exit or the endpoint reboots. The intake directory and shared catalog remain on disk. Preserve or transfer the intake data before assigning its UID to a different person.
+The command blocks new requests for the account and stops its active contained workloads through both brokers. It reports the stopped launch IDs in `stopped_launches`. Other accounts retain their sessions. If a stop cannot be confirmed, the command leaves the account blocked and prints the launch IDs to investigate. Check those launches locally and repeat the withdrawal. The command works with Wazuh offline.
+
+After confirming the stops, the command removes the account's launch grants, Downloads mapping, and supplementary launch-group membership. The intake directory and shared catalog remain on disk. Preserve or transfer the intake data before assigning its UID to a different person.
 
 Reboot to remove the withdrawn account's native IMA execution rules if they were enabled. That reboot retains the other enrolled accounts' rules. Withdrawing the last account also disables the two launch sockets and leaves the dedicated volume's read protection in place. Repeat the same withdrawal to recover from an interrupted update. The withdrawn UID stays blocked while the command finishes updating the boot policy.
 

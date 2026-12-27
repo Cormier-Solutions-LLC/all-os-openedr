@@ -1590,6 +1590,32 @@ with patch("all_os_openedr.response.private_directory"), \
         call({"action": "local-stop", "launch_id": bulk_ids[4]}, report=False),
     ]
 from all_os_openedr import executable_policy as signed_policy
+from all_os_openedr.containment import contain_snapshot
+from all_os_openedr.response import stop_containment_account
+
+with patch("all_os_openedr.containment.stop_control") as control, \
+     patch("all_os_openedr.containment.sandbox") as sandbox, \
+     patch("all_os_openedr.containment.emit") as report:
+    control.return_value.__enter__.return_value = None
+    event = {"openedr_executable_format": "elf", "openedr_containment_launch_id": bulk_ids[0],
+             "openedr_requester_uid": 1000, "openedr_executable_sha256": bulk_digest}
+    assert contain_snapshot(None, SimpleNamespace(), event, report, delegated=True) == LAUNCH_FAILED
+    report.assert_called_once_with(event, "blocked", "control_unavailable")
+    sandbox.assert_not_called()
+
+with patch("all_os_openedr.response.private_directory"), \
+     patch("all_os_openedr.response.containment_socket_ids", return_value=(999, bulk_ids[:5])), \
+     patch("all_os_openedr.response.inspect_containment_launch", side_effect=[
+         {"requester_uid": 1000}, {"requester_uid": 1001}, ValueError("launch_not_running"),
+         TimeoutError(), {"requester_uid": 1000},
+     ]), patch("all_os_openedr.response.apply_containment_stop", side_effect=[None, ValueError("operator_stop_unconfirmed")]) as stop:
+    assert stop_containment_account(1000) == {
+        "stopped": [bulk_ids[0]], "unconfirmed": [bulk_ids[3], bulk_ids[4]],
+    }
+    assert stop.call_args_list == [
+        call({"action": "local-stop", "launch_id": bulk_ids[0]}, report=False),
+        call({"action": "local-stop", "launch_id": bulk_ids[4]}, report=False),
+    ]
 
 signed_payload = b'{"test":"checkpoint"}'
 signed_digest = hashlib.sha256(signed_payload).hexdigest()
