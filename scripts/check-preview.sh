@@ -5146,6 +5146,24 @@ with tempfile.TemporaryDirectory() as directory:
         assert [call.args for call in load.call_args_list] == [
             ("--skip-kernel-load", saved_policy.read_bytes()), ("--add", saved_policy.read_bytes()),
         ]
+        stock_label = "all-os-openedr-workspace-stock (enforce)"
+        active.return_value = enrollment.workspace_profile_labels() - {stock_label}
+        missing_policy = ("\n\n".join(ruby_profile.split("\n\n")[:2]) + "\n").encode()
+        load.reset_mock()
+        enrollment.restore_workspace_apparmor()
+        assert [call.args for call in load.call_args_list] == [
+            ("--skip-kernel-load", missing_policy), ("--add", missing_policy),
+        ]
+        load.reset_mock()
+        active.side_effect = [active.return_value, enrollment.workspace_profile_labels()]
+        try:
+            enrollment.restore_workspace_apparmor()
+        except ValueError as error:
+            assert "changed during recovery" in str(error)
+        else:
+            raise AssertionError("Recovery accepted a concurrent AppArmor change")
+        load.assert_called_once_with("--skip-kernel-load", missing_policy)
+        active.side_effect = None
         load.reset_mock()
         (saved_policy.parent / "force-complain").mkdir()
         override = saved_policy.parent / "force-complain" / saved_policy.name
@@ -5160,7 +5178,7 @@ with tempfile.TemporaryDirectory() as directory:
             except ValueError:
                 pass
             else:
-                raise AssertionError("Recovery accepted a partial or modified workspace policy")
+                raise AssertionError("Recovery accepted an unexpected profile mode or modified workspace policy")
         load.assert_not_called()
 
 with tempfile.TemporaryDirectory() as directory:

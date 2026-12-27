@@ -844,9 +844,10 @@ def restore_workspace_apparmor():
     if not os.path.lexists(POLICY_PATH) or not os.path.lexists(WORKSPACE_POLICY) or workspace_apparmor_mode_override():
         return
     active = active_workspace_profiles()
-    if active:
-        if active != workspace_profile_labels():
-            raise ValueError("Existing workspace AppArmor profiles need operator review before recovery")
+    expected = workspace_profile_labels()
+    if not active <= expected:
+        raise ValueError("Existing workspace AppArmor profiles need operator review before recovery")
+    if active == expected:
         return
     trusted_file(WORKSPACE_POLICY.parent)
     published_file(WORKSPACE_POLICY, 0o644)
@@ -867,11 +868,20 @@ def restore_workspace_apparmor():
         protected.isdisjoint((path, *path.parents)) for path in map(Path, active_folders)
     ):
         raise ValueError("The saved workspace policy does not cover the active enrollment")
-    load_workspace_policy("--skip-kernel-load", contents)
+    # The canonical policy above contains only top-level profiles separated by
+    # blank lines. Load only missing profiles so recovery cannot replace an
+    # already loaded profile.
+    header, *sections = saved.split("\n\n")
+    missing = expected - active
+    restore = [section for section in sections if f"{section.split()[1]} (enforce)" in missing]
+    recovery = ("\n\n".join((header, *restore)) + "\n").encode("utf-8")
+    load_workspace_policy("--skip-kernel-load", recovery)
     require_contents(WORKSPACE_POLICY, contents)
     if workspace_apparmor_mode_override():
         return
-    load_workspace_policy("--add", contents)
+    if active_workspace_profiles() != active:
+        raise ValueError("Workspace AppArmor profiles changed during recovery")
+    load_workspace_policy("--add", recovery)
     health = workspace_health()
     if health != "enforcing":
         raise ValueError(f"Could not verify restored workspace AppArmor protection ({health})")
