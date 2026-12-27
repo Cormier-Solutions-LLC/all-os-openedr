@@ -112,14 +112,24 @@ def active_signed_catalog(target):
     return digest, catalog
 
 
-def stop_signed_denials():
-    target = local_target()
-    digest, catalog = active_signed_catalog(target)
+def require_signed_launch_policy(target):
     _, _, launch_catalog, _, downloads = read_policy()
     if Path(launch_catalog) != CATALOG or downloads.get("catalog_target") != target:
         raise Rejected("The launch brokers do not use this signed policy")
+
+
+def stop_signed_denials():
+    target = local_target()
+    digest, catalog = active_signed_catalog(target)
+    require_signed_launch_policy(target)
     denied = {value for value, verdict in catalog["verdicts"].items() if verdict == "untrusted"}
     return {"revision": catalog["revision"], "catalogSha256": digest, **stop_containment_digests(denied)}
+
+
+def report_signed_stops():
+    stopped = stop_signed_denials()
+    print(json.dumps(stopped))
+    return 1 if stopped["unconfirmed"] else 0
 
 
 def update_catalog(payload, *, destination=None):
@@ -313,7 +323,7 @@ def activate_catalog(payload, target, catalog, digest, log, *, reason=None, ima_
     return 0
 
 
-def apply(payload_path, signature_path, log):
+def apply(payload_path, signature_path, log, *, stop_running=False):
     target, ima_scope = local_enrollment()
     digest, verified = None, None
     try:
@@ -341,6 +351,8 @@ def apply(payload_path, signature_path, log):
         if active.get("schema") == 1 and read_catalog_target(SIGNED_CATALOG_TARGET) is not None:
             raise Rejected("active_catalog_invalid")
         check_sensor_target(target)
+        if stop_running:
+            require_signed_launch_policy(target)
     except Rejected as error:
         emit(policy_event("rejected", target, verified, digest, str(error)), log)
         return 1
@@ -348,7 +360,14 @@ def apply(payload_path, signature_path, log):
     update_catalog(payload, destination=CHECKPOINT)
     sync_directory(CHECKPOINT.parent)
     publish_expected_catalog(digest)
-    return activate_catalog(payload, target, catalog, digest, log, ima_scope=ima_scope)
+    result = activate_catalog(payload, target, catalog, digest, log, ima_scope=ima_scope)
+    if result or not stop_running:
+        return result
+    try:
+        return report_signed_stops()
+    except (KeyError, OSError, ValueError) as error:
+        print(f"Signed policy is active. Could not inspect or stop running launches: {error}", file=sys.stderr)
+        return 1
 
 
 def recover(log, *, if_pending=False):
@@ -421,6 +440,8 @@ def main():
     install = commands.add_parser("apply", help="Verify and install a more recent catalog revision")
     install.add_argument("catalog", type=Path)
     install.add_argument("signature", type=Path)
+    install.add_argument("--stop-running", action="store_true",
+                         help="also stop managed launches denied by the applied revision")
     recovery = commands.add_parser("recover", help="Restore the latest verified local checkpoint")
     recovery.add_argument("--if-pending", action="store_true",
                           help="Reconcile IMA without republishing an already active checkpoint")
@@ -472,12 +493,10 @@ def main():
         protected_directory(CATALOG.parent)
         if args.action == "stop-denied-running":
             with catalog_lock():
-                stopped = stop_signed_denials()
-            print(json.dumps(stopped))
-            return 1 if stopped["unconfirmed"] else 0
+                return report_signed_stops()
         if args.action == "apply":
             with open_log() as log, catalog_lock():
-                result = apply(args.catalog, args.signature, log)
+                result = apply(args.catalog, args.signature, log, stop_running=args.stop_running)
             if result == 2:
                 queue_policy_recovery()
             return result
