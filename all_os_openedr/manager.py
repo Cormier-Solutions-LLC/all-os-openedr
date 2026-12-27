@@ -31,6 +31,7 @@ COMMON_FIELDS = ("openedr_source", "openedr_schema", "openedr_event")
 HEALTH_SOURCE = ["agent.id", *(f"data.{field}" for field in (
     *COMMON_FIELDS, "openedr_observed_at", "openedr_health_status", "openedr_health_local",
     "openedr_health_forwarder", "openedr_health_sensors", "openedr_health_ima", "openedr_health_workspace",
+    "openedr_health_ima_approvals",
 ))]
 
 
@@ -73,6 +74,8 @@ def health_report(source, agent_id, now):
     return {
         "reportedAt": observed, "healthFreshness": freshness, "agentHealth": status("status"),
         "localProtection": status("local"), "sensors": status("sensors"),
+        "nativeApprovals": status("ima_approvals", (
+                    "consistent", "denied_approval_present", "policy_unverified", "not_configured")),
         "workspaceProtection": status("workspace", (
                     "enforcing", "not_configured", "workspace_not_covered", "interpreter_not_covered",
                     "profile_not_enforced", "profile_unverified", "policy_unverified", "kernel_rule_mismatch")),
