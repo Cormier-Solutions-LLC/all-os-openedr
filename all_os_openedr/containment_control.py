@@ -1,6 +1,7 @@
 """Local inspection and cancellation shared by the console and containment broker."""
 
 import json
+import re
 import socket
 import struct
 from contextlib import contextmanager, suppress
@@ -13,6 +14,8 @@ STOP = b"S"
 STOPPED = b"1"
 INFO = b"I"
 INFO_LIMIT = 2048
+LIVE_ANCHOR = b"E"
+LIVE_ANCHOR_LIMIT = 4096
 
 
 class OperatorStopped(Exception):
@@ -25,10 +28,36 @@ def peer_uid(channel):
     )[1]
 
 
+def read_control_record(launch_id, command, limit):
+    import pwd
+
+    if not re.fullmatch(r"[0-9a-f]{32}", launch_id):
+        raise ValueError("invalid_launch_id")
+    broker_uid = pwd.getpwnam("openedr-broker").pw_uid
+    with socket.socket(socket.AF_UNIX, socket.SOCK_STREAM) as channel:
+        channel.settimeout(2)
+        try:
+            channel.connect(str(CONTROL_DIRECTORY / launch_id))
+        except (FileNotFoundError, ConnectionRefusedError):
+            raise ValueError("launch_not_running") from None
+        if broker_uid == 0 or peer_uid(channel) != broker_uid:
+            raise ValueError("unexpected_containment_broker")
+        channel.sendall(command)
+        with channel.makefile("rb") as stream:
+            payload = stream.readline(limit + 1)
+    if not 0 < len(payload) <= limit or not payload.endswith(b"\n"):
+        raise ValueError("launch_details_unavailable")
+    try:
+        return json.loads(payload)
+    except (ValueError, RecursionError):
+        raise ValueError("invalid_launch_details") from None
+
+
 class StopControl:
-    def __init__(self, listener, describe):
+    def __init__(self, listener, describe, live_anchor):
         self.listener = listener
         self.describe = describe
+        self.live_anchor = live_anchor
         self.request = None
 
     def check(self):
@@ -55,11 +84,16 @@ class StopControl:
         if command == STOP:
             raise OperatorStopped
         if command == INFO:
-            payload = json.dumps(self.describe(), separators=(",", ":")).encode("ascii") + b"\n"
-            if len(payload) <= INFO_LIMIT:
-                with suppress(OSError):
-                    self.request.sendall(payload)
+            self.send_record(self.describe(), INFO_LIMIT)
+        elif command == LIVE_ANCHOR:
+            self.send_record(self.live_anchor(), LIVE_ANCHOR_LIMIT)
         self.close()
+
+    def send_record(self, record, limit):
+        payload = json.dumps(record, separators=(",", ":")).encode("ascii") + b"\n"
+        if len(payload) <= limit:
+            with suppress(OSError):
+                self.request.sendall(payload)
 
     def acknowledge(self):
         with suppress(OSError):
@@ -72,7 +106,7 @@ class StopControl:
 
 
 @contextmanager
-def stop_control(launch_id, describe):
+def stop_control(launch_id, describe, live_anchor):
     path = CONTROL_DIRECTORY / launch_id
     with socket.socket(socket.AF_UNIX, socket.SOCK_STREAM) as listener:
         try:
@@ -80,7 +114,7 @@ def stop_control(launch_id, describe):
         except OSError:
             yield None
             return
-        control = StopControl(listener, describe)
+        control = StopControl(listener, describe, live_anchor)
         try:
             try:
                 listener.listen(1)

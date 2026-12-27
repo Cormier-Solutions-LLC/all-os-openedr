@@ -2,8 +2,13 @@
 # Run only on a disposable enrolled Debian endpoint.
 set -eu
 
+live=0
+if [ "${1-}" = --live-timeline ]; then
+    live=1
+    shift
+fi
 if [ "$#" -ne 4 ] || [ "$(id -u)" -ne 0 ]; then
-    echo "Usage: sudo sh $0 ENROLLED_USER LOCAL_DIR MOUNTED_SHARE_DIR SERVER_BACKING_DIR" >&2
+    echo "Usage: sudo sh $0 [--live-timeline] ENROLLED_USER LOCAL_DIR MOUNTED_SHARE_DIR SERVER_BACKING_DIR" >&2
     exit 2
 fi
 . /etc/os-release
@@ -30,6 +35,10 @@ require_offline
 for route in launch intake; do
     systemctl is-active --quiet "all-os-openedr-$route.socket"
 done
+if [ "$live" -eq 1 ]; then
+    systemctl is-active --quiet all-os-openedr-lifecycle.service
+    systemctl is-active --quiet all-os-openedr-containment-audit.service
+fi
 
 intake=$(python3 - "$uid" <<'PY'
 import json
@@ -116,7 +125,7 @@ cc -Wall -Wextra -Werror -static -o "$work/probe" "$work/probe.c"
 chmod 0755 "$work/probe"
 runuser -u "$account" -- sh -c 'cat > "$1"; chmod 0700 "$1"' sh "$protected" < "$work/probe"
 
-python3 - "$account" "$work/probe" "$protected" "$local_file" "$share_file" <<'PY'
+python3 - "$account" "$work/probe" "$protected" "$local_file" "$share_file" "$live" <<'PY'
 import hashlib
 import json
 import os
@@ -128,7 +137,7 @@ import uuid
 from contextlib import ExitStack
 from pathlib import Path
 
-account, ordinary, intake, local, share = sys.argv[1:]
+account, ordinary, intake, local, share, live = sys.argv[1:]
 launch_log = Path("/var/log/all-os-openedr-containment/launches.jsonl")
 audit_log = Path("/var/log/all-os-openedr-response/actions.jsonl")
 boot_id = Path("/proc/sys/kernel/random/boot_id").read_text().strip()
@@ -136,6 +145,7 @@ digest = hashlib.sha256(Path(ordinary).read_bytes()).hexdigest()
 response = ["/usr/bin/all-os-openedr-response", "local-stop", "--launch-id"]
 list_response = ["/usr/bin/all-os-openedr-response", "local-list"]
 info_response = ["/usr/bin/all-os-openedr-response", "local-launch-info", "--launch-id"]
+evidence = "/usr/bin/all-os-openedr-containment-evidence"
 uid = int(subprocess.check_output(["id", "-u", account]))
 routes = ((ordinary, []), (intake, ["--intake-only"]))
 
@@ -189,9 +199,50 @@ def start(stack, route):
                     fd = os.pidfd_open(names[name])
                     stack.callback(os.close, fd)
                     poller.register(fd, select.POLLIN)
-                return client, record["openedr_containment_launch_id"], poller
+                return client, record, poller, {names[name] for name in selected}
         time.sleep(0.05)
     raise SystemExit("Contained app and child did not become ready")
+
+
+def timeline(launch, *, live=False):
+    args = [evidence, launch, "--timeline"]
+    if live:
+        args.append("--live")
+    result = subprocess.run(args, capture_output=True, timeout=8, check=True)
+    return json.loads(result.stdout)
+
+
+def denied_writes(result):
+    return [row for row in result["timeline"]
+            if row.get("openedr_containment_activity_file_access") == "write"
+            and row.get("openedr_containment_activity_result") == "failed"]
+
+
+def verify_timeline(creation, pids, expected_source):
+    launch = creation["openedr_containment_launch_id"]
+    deadline = time.monotonic() + 15
+    while time.monotonic() < deadline:
+        result = timeline(launch, live=True)
+        writes = denied_writes(result)
+        if len(writes) >= 4 and result["process_tree_status"] == "observed":
+            break
+        time.sleep(0.15)
+    else:
+        raise AssertionError(f"Missing live process or audit evidence: {result}")
+    assert result["anchor_source"] == expected_source and result["audit_status"] == "observed", result
+    if expected_source == "live_broker":
+        assert result["partial"], result
+    anchor, = (row for row in result["launch"] if row["openedr_event"] == "executable.sandbox_created")
+    assert anchor["openedr_event_id"] == creation["openedr_event_id"]
+    assert anchor["openedr_requester_uid"] == uid
+    assert anchor["openedr_containment_audit_session"] == creation["openedr_containment_audit_session"]
+    assert {row["openedr_pid"] for row in writes} == pids, writes
+    forks = {row["openedr_pid"] for row in result["timeline"] if row["openedr_event"] == "process.fork"}
+    assert pids <= forks, forks
+    stamps = [row["openedr_kernel_monotonic_ns"] for row in result["timeline"]]
+    assert stamps == sorted(stamps)
+    assert not any(path in json.dumps(result) for path in (ordinary, intake, local, share)), result
+    return {row["openedr_event_id"] for row in writes}
 
 
 unknown = subprocess.run([*response, "a" * 32], capture_output=True, timeout=8)
@@ -203,8 +254,14 @@ assert denied.returncode and b"requires root" in denied.stderr, denied
 for target_index in (0, 1):
     audit_offset = audit_log.stat().st_size
     with ExitStack() as stack:
-        target, launch, target_poll = start(stack, routes[target_index])
-        survivor, other_launch, survivor_poll = start(stack, routes[1 - target_index])
+        target, target_record, target_poll, target_pids = start(stack, routes[target_index])
+        survivor, survivor_record, survivor_poll, survivor_pids = start(stack, routes[1 - target_index])
+        launch = target_record["openedr_containment_launch_id"]
+        other_launch = survivor_record["openedr_containment_launch_id"]
+        if live == "1":
+            target_writes = verify_timeline(target_record, target_pids, "retained")
+            survivor_writes = verify_timeline(survivor_record, survivor_pids, "retained")
+            assert not target_writes & survivor_writes
         denied = subprocess.run(["runuser", "-u", account, "--", *response, launch], capture_output=True, timeout=8)
         assert denied.returncode and b"requires root" in denied.stderr, denied
         denied_info = subprocess.run(["runuser", "-u", account, "--", *info_response, launch],
@@ -231,6 +288,16 @@ for target_index in (0, 1):
                                "interpreter": None, "python_module": None, "sandbox_pid": row["sandbox_pid"]}, row
                 assert type(row["sandbox_pid"]) is int and row["sandbox_pid"] > 0
             assert info["sandbox_pid"] != other_info["sandbox_pid"]
+            if live == "1":
+                missing = subprocess.run([evidence, launch, "--timeline"], capture_output=True, timeout=8)
+                assert missing.returncode == 1 and json.loads(missing.stdout)["status"] == "launch_unavailable"
+                assert verify_timeline(target_record, target_pids, "live_broker") == target_writes
+                assert verify_timeline(survivor_record, survivor_pids, "live_broker") == survivor_writes
+                denied = subprocess.run(["runuser", "-u", account, "--", evidence, launch, "--timeline", "--live"],
+                                        capture_output=True, timeout=8)
+                assert denied.returncode == 2 and b"local administrator" in denied.stderr
+                absent = subprocess.run([evidence, "a" * 32, "--timeline", "--live"], capture_output=True, timeout=8)
+                assert absent.returncode == 2 and b"launch_not_running" in absent.stderr
             assert not target_poll.poll(0) and not survivor_poll.poll(0)
             stopped = subprocess.run([*response, launch], capture_output=True, timeout=8)
         finally:
@@ -248,6 +315,9 @@ for target_index in (0, 1):
         assert launch not in listed and other_launch in listed, listed
         ended = subprocess.run([*info_response, launch], capture_output=True, timeout=5)
         assert ended.returncode and b"launch_not_running" in ended.stderr, ended
+        if live == "1":
+            ended = subprocess.run([evidence, launch, "--timeline", "--live"], capture_output=True, timeout=8)
+            assert ended.returncode == 2 and b"launch_not_running" in ended.stderr
         _, error = survivor.communicate(input=b"Y", timeout=8)
         assert survivor.returncode == 37 and f"isolated catalog_unknown {other_launch}".encode() in error, error
         repeat = subprocess.run([*response, launch], capture_output=True, timeout=8)
@@ -269,4 +339,7 @@ for path in "$local_file" "$share_file" "$backing_file"; do
     printf 'baseline\nwrite control\n' | cmp - "$path"
 done
 require_offline
+if [ "$live" -eq 1 ]; then
+    echo 'Both broker routes recovered their live process trees and denied writes after launch log rotation.'
+fi
 echo 'Local and mounted canaries and the server backing file stayed intact with Wazuh offline.'

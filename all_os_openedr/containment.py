@@ -25,6 +25,7 @@ from pathlib import Path, PurePosixPath
 
 from .apparmor_policy import trusted_file
 from .containment_control import OperatorStopped, stop_control
+from .containment_records import CREATE_EVENT, LIVE_ANCHOR_FIELDS, public_fields
 from .executable import (
     SIGNED_CATALOG, SIGNED_CATALOG_EXPECTED, file_version, inspect_descriptor, read_catalog,
     read_catalog_payload, shared_catalog_target,
@@ -832,17 +833,18 @@ def contain_snapshot(snapshot, options, event, report, *, delegated, streams=Non
             report(event, "blocked", "interpreter_not_allowed")
             return LAUNCH_FAILED
     creation = {}
+    live_anchor = None
 
     def on_created(identity):
+        nonlocal live_anchor
         creation.update(identity)
+        record = {**event, **identity, "openedr_event": CREATE_EVENT, "openedr_event_id": uuid.uuid4().hex}
         try:
-            write_record({
-                **event, **identity,
-                "openedr_event": "executable.sandbox_created",
-                "openedr_event_id": uuid.uuid4().hex,
-            }, sink=getattr(options, "audit_sink", None))
+            write_record(record, sink=getattr(options, "audit_sink", None))
         except OSError as error:
             raise AuditUnavailable from error
+        if delegated:
+            live_anchor = public_fields(record, LIVE_ANCHOR_FIELDS)
         announce_ready = getattr(options, "announce_ready", None)
         if announce_ready is not None:
             announce_ready()
@@ -865,7 +867,7 @@ def contain_snapshot(snapshot, options, event, report, *, delegated, streams=Non
                     "sandbox_pid": creation.get("openedr_containment_pid"),
                 }
 
-            control = resources.enter_context(stop_control(launch_id, describe))
+            control = resources.enter_context(stop_control(launch_id, describe, lambda: live_anchor))
 
         def check_cancelled():
             if control is not None:

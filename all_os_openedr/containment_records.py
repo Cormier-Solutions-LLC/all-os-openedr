@@ -11,6 +11,10 @@ CONTAINMENT_FIELDS = EVENT_FIELDS + (
     "openedr_containment_pid_namespace", "openedr_containment_decision",
     "openedr_containment_reason", "openedr_containment_exit_code", "openedr_containment_audit_session",
 )
+LIVE_ANCHOR_FIELDS = CONTAINMENT_FIELDS + (
+    "openedr_containment_monitor_pid", "openedr_containment_fork_after_ns",
+    "openedr_containment_fork_before_ns",
+)
 ACTIVITY_FIELDS = EVENT_FIELDS + (
     "openedr_kernel_monotonic_ns", "openedr_containment_activity_class",
     "openedr_containment_activity_operation", "openedr_containment_activity_result",
@@ -22,3 +26,10 @@ DECISION_EVENT = "executable.launch_decision"
 EXPORT_DENIED_EVENT = "executable.export_denied"
 CONTAINMENT_EVENTS = (CREATE_EVENT, DECISION_EVENT, EXPORT_DENIED_EVENT)
 MAX_ACTIVITY = 128
+
+
+def public_fields(event, fields):
+    return {
+        field: value for field in fields if (value := event.get(field)) is not None
+        and (type(value) in (int, bool) or (isinstance(value, str) and len(value) <= 256))
+    }

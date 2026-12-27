@@ -10,8 +10,10 @@ from collections import defaultdict, deque
 from contextlib import ExitStack
 from pathlib import Path
 
+from .containment_control import LIVE_ANCHOR, LIVE_ANCHOR_LIMIT, read_control_record
 from .containment_records import (
-    ACTIVITY_FIELDS, CONTAINMENT_EVENTS, CONTAINMENT_FIELDS, CREATE_EVENT, DECISION_EVENT, MAX_ACTIVITY,
+    ACTIVITY_FIELDS, CONTAINMENT_EVENTS, CONTAINMENT_FIELDS, CREATE_EVENT, DECISION_EVENT,
+    LIVE_ANCHOR_FIELDS, MAX_ACTIVITY, public_fields,
 )
 from .process_tree import BOOT_ID, MONOTONIC, PROCESS_FIELDS, empty_tree, positive_integer, trace_process_tree
 from .sandbox_audit import LOG as ACTIVITY_LOG, LOG_BACKUPS, LOG_MAX_BYTES
@@ -105,13 +107,6 @@ def retained_records(path, matches, limit, *, private=False, raw=False):
             previous = identity(segments[name][1]) if name in segments else None
             partial |= current != previous
     return list(records), partial
-
-
-def public_fields(event, fields):
-    return {
-        field: value for field in fields if (value := event.get(field)) is not None
-        and (type(value) in (int, bool) or (isinstance(value, str) and len(value) <= 256))
-    }
 
 
 def read_launches(launch_id, launch_log, *, raw=False):
@@ -278,8 +273,35 @@ def timeline_events(tree, activity):
     return timeline, unattributed
 
 
-def lookup_timeline(launch_id, launch_log=LAUNCH_LOG, activity_log=ACTIVITY_LOG, lifecycle_log=LIFECYCLE_LOG):
+def read_live_anchor(launch_id):
+    anchor = read_control_record(launch_id, LIVE_ANCHOR, LIVE_ANCHOR_LIMIT)
+    if anchor is None:
+        raise ValueError("Live sandbox creation has not been acknowledged")
+    if (not isinstance(anchor, dict) or anchor != public_fields(anchor, LIVE_ANCHOR_FIELDS)
+            or anchor.get("openedr_source") != "all-os-openedr" or anchor.get("openedr_event") != CREATE_EVENT
+            or anchor.get("openedr_containment_launch_id") != launch_id
+            or not isinstance(anchor.get("openedr_event_id"), str) or not LAUNCH_ID.fullmatch(anchor["openedr_event_id"])
+            or not isinstance(anchor.get("openedr_host"), str) or not anchor["openedr_host"]
+            or not isinstance(anchor.get("openedr_boot_id"), str) or not BOOT_ID.fullmatch(anchor["openedr_boot_id"])):
+        raise ValueError("Invalid live sandbox creation record")
+    return anchor
+
+
+def lookup_timeline(launch_id, launch_log=LAUNCH_LOG, activity_log=ACTIVITY_LOG, lifecycle_log=LIFECYCLE_LOG,
+                    *, live_anchor=None):
     launches, partial = read_launches(launch_id, launch_log)
+    anchor_source = None
+    if live_anchor is not None:
+        retained = [event for event in launches if event["openedr_event"] == CREATE_EVENT]
+        if not retained:
+            launches.insert(0, live_anchor)
+            partial = True
+            anchor_source = "live_broker"
+        elif len(retained) == 1 and public_fields(retained[0], LIVE_ANCHOR_FIELDS) == live_anchor:
+            anchor_source = "retained"
+        else:
+            # Conflicting creation evidence must not attribute either session to this launch.
+            launches.append(live_anchor)
     audit = launch_activity(launch_id, launches, partial, activity_log)
     if audit["status"] == "ambiguous_launch":
         tree = {**empty_tree(launch_id, "ambiguous_launch"), "partial": partial}
@@ -289,6 +311,7 @@ def lookup_timeline(launch_id, launch_log=LAUNCH_LOG, activity_log=ACTIVITY_LOG,
     timeline, unattributed = timeline_events(tree, audit["activity"])
     return {
         "launch_id": launch_id, "status": "observed" if timeline else audit["status"], "launch": audit["launch"],
+        **({"anchor_source": anchor_source} if live_anchor is not None else {}),
         "root_process_id": tree["root_process_id"], "process_tree_status": tree["status"], "audit_status": audit["status"],
         "partial": audit["partial"] or tree["partial"], "truncated": audit["truncated"] or tree["truncated"],
         "unattributed_activity": unattributed, "timeline": timeline,
@@ -302,10 +325,13 @@ def main():
     view.add_argument("--processes", action="store_true", help="show the retained process tree for this launch")
     view.add_argument("--timeline", action="store_true", help="show process and audit events in kernel timestamp order")
     view.add_argument("--replay-jsonl", action="store_true", help="export selected retained records for Wazuh replay")
+    parser.add_argument("--live", action="store_true", help="authenticate an active brokered launch for --timeline")
     parser.add_argument("--event-id", action="append", default=[], help="missing event ID to export, repeat as needed")
     args = parser.parse_args()
     if bool(args.event_id) != args.replay_jsonl:
         parser.error("--replay-jsonl requires one or more --event-id options")
+    if args.live and not args.timeline:
+        parser.error("--live requires --timeline")
     if not LAUNCH_ID.fullmatch(args.launch_id):
         parser.error("Expected a 32-character lowercase hexadecimal launch ID")
     if os.geteuid() != 0:
@@ -315,12 +341,13 @@ def main():
             sys.stdout.buffer.write(replay_records(args.launch_id, args.event_id))
             return 0
         if args.timeline:
-            result = lookup_timeline(args.launch_id)
+            anchor = read_live_anchor(args.launch_id) if args.live else None
+            result = lookup_timeline(args.launch_id, live_anchor=anchor)
         elif args.processes:
             result = lookup_processes(args.launch_id)
         else:
             result = lookup(args.launch_id)
-    except (OSError, ValueError) as error:
+    except (KeyError, OSError, ValueError) as error:
         parser.exit(2, f"Could not read containment evidence: {error}\n")
     print(json.dumps(result, separators=(",", ":")))
     if args.processes:
