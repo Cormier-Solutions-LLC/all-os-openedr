@@ -630,7 +630,18 @@ def sandbox(snapshot, arguments, timeout, script, on_created, *, streams=None, d
                 entrypoint.extend(("--", program))
         elif zsh:
             permissions = "0444"
-            entrypoint = [str(ZSH_EXECUTABLE), "-f", *script[1], "--", PROGRAM]
+            if script[1] == ("command",):
+                runtime += BASH_AMD64
+                bootstrap = (f'exec 3<{PROGRAM} || exit {LAUNCH_FAILED}; '
+                             'IFS= read -r -d "" source <&3 || :; exec 3<&-; '
+                             f'exec {ZSH_EXECUTABLE} -f -c -- "$source" "$@"')
+                entrypoint = ["/bin/bash", "--noprofile", "--norc", "-c", bootstrap, "openedr-zsh"]
+            elif source_stdin:
+                runtime += BASH_AMD64
+                bootstrap = f'name=$1; shift; exec -a "$name" {ZSH_EXECUTABLE} -f -s -- "$@"'
+                entrypoint = ["/bin/bash", "--noprofile", "--norc", "-c", bootstrap, "openedr-zsh", script[1][1]]
+            else:
+                entrypoint = [str(ZSH_EXECUTABLE), "-f", *script[1], "--", PROGRAM]
         elif script is not None:
             shell, options = script
             permissions = "0444"
