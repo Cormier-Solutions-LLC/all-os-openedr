@@ -59,6 +59,7 @@ BASH_AMD64 = (
     ("/usr/lib/x86_64-linux-gnu/libtinfo.so.6", "/lib/x86_64-linux-gnu/libtinfo.so.6"),
 )
 BASE_RUNTIME_NAMES = {Path(source).name for source, _ in (*GLIBC_AMD64, *BASH_AMD64)}
+# These binaries from Debian 13 amd64 coreutils use the existing glibc runtime.
 SHELL_TOOLS = tuple(Path("/usr/bin") / name for name in ("cat", "sort", "wc"))
 PYTHON_EXECUTABLE = Path("/usr/bin/python3.13")
 PYTHON_STDLIB = Path("/usr/lib/python3.13")
