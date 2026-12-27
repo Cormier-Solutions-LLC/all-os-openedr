@@ -3365,8 +3365,10 @@ for graphical in (False, True):
           patch("all_os_openedr.launch_broker.launch", return_value=0) as launch_app):
         send_message(peer, {"application": "fixture", **({"graphical": True} if graphical else {})})
         service(worker)
-        if graphical:
-            assert receive_message(peer, 1) == {"ready_for_io": True}
+        with peer.makefile("rb") as messages:
+            if graphical:
+                assert json.loads(messages.readline()) == {"ready_for_io": True}
+            assert json.loads(messages.readline())["exit_code"] == 0
         assert launch_app.call_args.args[0].timeout == (70 if graphical else 30)
 for outcome in ("isolated", "client_disconnected", "launch_policy_changed", "launch_policy_unavailable"):
     peer, worker = socket.socketpair()
