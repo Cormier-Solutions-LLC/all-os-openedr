@@ -79,7 +79,7 @@ from all_os_openedr.response import (
 from all_os_openedr import containment_lookup, sandbox_audit
 from all_os_openedr.sandbox_audit import ActivityBudget, parse_event as parse_sandbox_activity
 from all_os_openedr.removal_guard import changed_since_boot, removal_blockers, workspace_profile_loaded
-from all_os_openedr.samba_policy import account_name, export_directory, render_share, share_name, verify_frozen_share
+from all_os_openedr.samba_policy import account_name, export_directory, render_share, share_name, verify_share_policy
 from all_os_openedr.nfs_policy import apply_export_policy, client_network, export_path, readers_shadow_writers, render_export
 from all_os_openedr.tcp_observations import TCPTrace
 
@@ -482,14 +482,35 @@ with TemporaryDirectory() as temporary:
     global_defaults = "[global]\nserver role = standalone server\nwrite list = @inherited-writers\n"
     with patch("all_os_openedr.samba_policy.samba_command") as testparm:
         testparm.return_value = global_defaults + "\n".join(frozen)
-        verify_frozen_share("archive")
+        verify_share_policy("archive")
         testparm.return_value = global_defaults + "\n".join(line for line in frozen if line != "    write list =")
         try:
-            verify_frozen_share("archive")
+            verify_share_policy("archive")
         except ValueError:
             pass
         else:
             raise AssertionError("Accepted a freeze with an inherited Samba write list")
+    with (patch("all_os_openedr.samba_policy.samba_command") as testparm,
+          patch("all_os_openedr.samba_policy.grp.getgrnam",
+                side_effect={readers.gr_name: readers, writers.gr_name: writers}.__getitem__),
+          patch("all_os_openedr.samba_policy.pwd.getpwnam",
+                return_value=SimpleNamespace(pw_uid=1008, pw_gid=1007)),
+          patch("all_os_openedr.samba_policy.os.getgrouplist", return_value=[1007, writers.gr_gid]) as groups):
+        testparm.return_value = global_defaults + "\n".join(clients)
+        assert verify_share_policy("archive", restore=True)["write list"] == "@archive-writers"
+        testparm.return_value = testparm.return_value.replace("    write list = @archive-writers", "    write list = approved")
+        assert verify_share_policy("archive", restore=True)["write list"] == "approved"
+        groups.return_value = [readers.gr_gid]
+        for value in ("    write list = approved", "    write list =", ""):
+            testparm.return_value = global_defaults + "\n".join(
+                value if line == "    write list = @archive-writers" else line for line in clients
+            )
+            try:
+                verify_share_policy("archive", restore=True)
+            except ValueError:
+                pass
+            else:
+                raise AssertionError("Accepted an unapproved, empty, or inherited Samba write list")
     with (patch("all_os_openedr.samba_policy.pwd.getpwnam",
                 return_value=SimpleNamespace(pw_uid=1008, pw_gid=1007)),
           patch("all_os_openedr.samba_policy.os.getgrouplist", return_value=[1007, 1002]) as groups):
