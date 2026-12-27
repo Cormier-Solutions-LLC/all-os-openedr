@@ -93,7 +93,8 @@ for hook in ip_send_skb ip6_send_skb; do
 done > "$stage/usr/share/all-os-openedr/network/dns-observations.bt"
 chmod 0644 "$stage/usr/share/all-os-openedr/network/dns-observations.bt"
 install -m 0644 "$root/packaging/debian/protocol-observations.bpf.c" "$stage/usr/share/all-os-openedr/network/"
-install -m 0644 "$root/integrations/wazuh/audit-localfile.xml" \
+install -m 0644 "$root/integrations/wazuh/localfile.xml" \
+    "$root/integrations/wazuh/audit-localfile.xml" \
     "$root/integrations/wazuh/health-localfile.xml" \
     "$root/integrations/wazuh/containment-localfile.xml" \
     "$root/integrations/wazuh/containment-audit-localfile.xml" \
