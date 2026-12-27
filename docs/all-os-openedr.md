@@ -298,6 +298,16 @@ These rules report successful write access and attribute-changing operations. A 
 
 Reuse the Audit localfile stanza above. Reserve rule ID `110118` and update the manager's `110110-openedr-execution_rules.xml` before generating a benign change. Search the Wazuh alerts for `rule.id:110118`. The alert preserves the grouped Audit record, including additional paths on operations such as rename. Use the alert's executable, PID, user fields, and full Audit record to investigate. File contents are outside the alert. Roll back by removing `41-openedr-configuration.rules` and deleting only those rules with `sudo auditctl -D -k openedr-config-change`. Confirm `auditctl -l -k openedr-config-change` no longer lists the configuration watches. If the endpoint uses immutable Audit rules, schedule a reboot for the change to take effect.
 
+For a systemd unit or drop-in, keep a known-good copy in a directory that only authorized administrators can access. Compare it against the current file after an alert, or run the comparison locally during a Wazuh outage.
+
+```sh
+sudo all-os-openedr-systemd-config-diff \
+    /root/openedr-baselines/example-override.conf \
+    /etc/systemd/system/example.service.d/override.conf
+```
+
+The JSON report includes the section, directive name, and whether it was added, removed, or changed. It omits directive values. The comparison keeps the order of repeated assignments, including empty assignments used as resets, and disregards standalone comments. Each input must be a regular UTF-8 file of at most 1 MiB. Use a reviewed baseline and check the Audit records for actor attribution. The comparison describes assignments in one file and does not evaluate the effective unit, resolve drop-in precedence, or link the net difference to an individual process. [Debian systemd configuration syntax](https://manpages.debian.org/trixie/systemd/systemd.syntax.7.en.html)
+
 ### Kernel execution approval on a managed volume
 
 On Debian 13, Linux Integrity Measurement Architecture (IMA) can require an approved hash before direct execution or executable file mapping from a dedicated ext4 filesystem. The rules follow that filesystem's UUID. Use a separate volume for managed executable files. Keep the system root and operator tools on their existing filesystems. IMA enforces the policy in the kernel, including while Wazuh is unavailable. [Linux IMA policy](https://ima-doc.readthedocs.io/en/latest/ima-policy.html)
