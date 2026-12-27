@@ -16,6 +16,9 @@ INFO = b"I"
 INFO_LIMIT = 2048
 LIVE_ANCHOR = b"E"
 LIVE_ANCHOR_LIMIT = 4096
+DIGESTS = b"D"
+# A Python module archive can contain up to 256 members plus its own digest.
+DIGESTS_LIMIT = 18 * 1024
 
 
 class OperatorStopped(Exception):
@@ -54,10 +57,11 @@ def read_control_record(launch_id, command, limit):
 
 
 class StopControl:
-    def __init__(self, listener, describe, live_anchor):
+    def __init__(self, listener, describe, live_anchor, digests):
         self.listener = listener
         self.describe = describe
         self.live_anchor = live_anchor
+        self.digests = digests
         self.request = None
 
     def check(self):
@@ -87,6 +91,8 @@ class StopControl:
             self.send_record(self.describe(), INFO_LIMIT)
         elif command == LIVE_ANCHOR:
             self.send_record(self.live_anchor(), LIVE_ANCHOR_LIMIT)
+        elif command == DIGESTS:
+            self.send_record(self.digests, DIGESTS_LIMIT)
         self.close()
 
     def send_record(self, record, limit):
@@ -106,7 +112,7 @@ class StopControl:
 
 
 @contextmanager
-def stop_control(launch_id, describe, live_anchor):
+def stop_control(launch_id, describe, live_anchor, digests):
     path = CONTROL_DIRECTORY / launch_id
     with socket.socket(socket.AF_UNIX, socket.SOCK_STREAM) as listener:
         try:
@@ -114,7 +120,7 @@ def stop_control(launch_id, describe, live_anchor):
         except OSError:
             yield None
             return
-        control = StopControl(listener, describe, live_anchor)
+        control = StopControl(listener, describe, live_anchor, digests)
         try:
             try:
                 listener.listen(1)

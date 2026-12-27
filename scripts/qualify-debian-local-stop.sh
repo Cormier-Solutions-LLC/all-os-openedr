@@ -66,7 +66,7 @@ cleanup() {
             runuser -u "$account" -- rmdir -- "$fixture"
         fi
     done
-    rm -f -- "$work/probe.c" "$work/probe"
+    rm -f -- "$work/probe.c" "$work/probe" "$work/probe-other"
     rmdir -- "$work"
 }
 trap cleanup EXIT
@@ -128,6 +128,9 @@ int main(int argc, char **argv)
 C
 cc -Wall -Wextra -Werror -static -o "$work/probe" "$work/probe.c"
 chmod 0755 "$work/probe"
+cp "$work/probe" "$work/probe-other"
+printf x >> "$work/probe-other"
+chmod 0755 "$work/probe-other"
 runuser -u "$account" -- sh -c 'cat > "$1"; chmod 0700 "$1"' sh "$protected" < "$work/probe"
 
 python3 - "$account" "$work/probe" "$protected" "$local_file" "$share_file" "$live" "$blocks" <<'PY'
@@ -166,7 +169,7 @@ def records(path, offset):
         pass
 
 
-def start(stack, route):
+def start(stack, route, expected_digest=digest):
     path, options = route
     offset = launch_log.stat().st_size if launch_log.exists() else 0
     client = subprocess.Popen(
@@ -188,7 +191,7 @@ def start(stack, route):
         for record in records(launch_log, offset):
             if (record.get("openedr_event") != "executable.sandbox_created"
                     or record.get("openedr_boot_id") != boot_id
-                    or record.get("openedr_executable_sha256") != digest):
+                    or record.get("openedr_executable_sha256") != expected_digest):
                 continue
             monitor = record["openedr_containment_monitor_pid"]
             try:
@@ -342,7 +345,28 @@ if blocks == "1":
     denied = subprocess.run(["runuser", "-u", account, "--", *block], capture_output=True, timeout=8)
     assert denied.returncode and b"requires root" in denied.stderr, denied
     try:
-        assert json.loads(subprocess.check_output(block, timeout=8))["openedr_policy_result"] == "applied"
+        other = Path(ordinary).with_name("probe-other")
+        other_digest = hashlib.sha256(other.read_bytes()).hexdigest()
+        assert other_digest != digest
+        with ExitStack() as stack:
+            selected = [start(stack, route) for route in routes]
+            survivor, survivor_record, survivor_poll, _ = start(stack, (str(other), []), other_digest)
+            expected = sorted(record["openedr_containment_launch_id"] for _, record, _, _ in selected)
+            offset = audit_log.stat().st_size
+            receipt, batch = map(json.loads, subprocess.check_output([*block, "--stop-running"], timeout=18).splitlines())
+            assert receipt["openedr_policy_result"] == "applied", receipt
+            assert batch == {"sha256": digest, "stopped": expected, "unconfirmed": []}, batch
+            for client, record, poller, _ in selected:
+                _, error = client.communicate(timeout=8)
+                assert client.returncode == 125 and b"blocked operator_stopped" in error, error
+                assert len(poller.poll(1000)) == 2, record
+            assert not survivor_poll.poll(0), survivor_record
+            _, error = survivor.communicate(input=b"Y", timeout=8)
+            assert survivor.returncode == 37, error
+            stopped = {event.get("openedr_containment_launch_id") for event in records(audit_log, offset)
+                       if event.get("openedr_response_result") == "terminated"}
+            assert stopped == set(expected), stopped
+        print("One offline digest block stopped matching apps and children through both brokers and preserved an unrelated launch.")
         assert json.loads(subprocess.check_output(block, timeout=8))["openedr_policy_result"] == "unchanged"
         assert digest in json.loads(subprocess.check_output([policy, "local-blocks"], timeout=8))
         for path, options in routes:
@@ -363,7 +387,8 @@ if blocks == "1":
         finally:
             catalog.unlink(missing_ok=True)
     finally:
-        assert json.loads(subprocess.check_output(unblock, timeout=8))["openedr_policy_result"] == "applied"
+        if digest in json.loads(subprocess.check_output([policy, "local-blocks"], timeout=8)):
+            assert json.loads(subprocess.check_output(unblock, timeout=8))["openedr_policy_result"] == "applied"
     for route in routes:
         with ExitStack() as stack:
             client, _, _, _ = start(stack, route)

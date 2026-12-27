@@ -78,7 +78,7 @@ from all_os_openedr.removable_copies import PATH_BYTES, TransferLog, TransferTra
 from all_os_openedr.removable_storage import Mount, RemovableStorage
 from all_os_openedr.response import (
     apply, apply_containment_stop, apply_process_response, decode_token, isolation_rules, local_isolation_status, manager_peers,
-    move_without_replacing, quarantine_inventory, serve,
+    move_without_replacing, quarantine_inventory, serve, stop_containment_digest,
 )
 from all_os_openedr import containment_lookup, sandbox_audit
 from all_os_openedr.sandbox_audit import ActivityBudget, parse_event as parse_sandbox_activity
@@ -1499,6 +1499,25 @@ with patch("all_os_openedr.response.BOOT_ID") as boot, \
     channel.connect.assert_called_once_with("/run/all-os-openedr-containment-control/" + stop_approval["launch_id"])
     channel.sendall.assert_called_once_with(b"S")
     assert [item.args[0] for item in receipt.call_args_list] == ["authorized", "terminated"]
+
+bulk_digest = "c" * 64
+bulk_ids = [f"{number:032x}" for number in range(7)]
+with patch("all_os_openedr.response.private_directory"), \
+     patch("all_os_openedr.response.containment_socket_ids", return_value=(999, bulk_ids)), \
+     patch("all_os_openedr.response.inspect_containment_launch", side_effect=[
+         {"sha256": bulk_digest}, {"sha256": "d" * 64}, ValueError("launch_not_running"),
+         TimeoutError(), {"sha256": bulk_digest}, {"sha256": "e" * 64}, {"sha256": "f" * 64},
+     ]), patch("all_os_openedr.response.read_control_record", side_effect=[
+         ["d" * 64, bulk_digest], ["e" * 64], ValueError("launch_details_unavailable"),
+     ]), patch("all_os_openedr.response.apply_containment_stop", side_effect=[None, None, ValueError("operator_stop_unconfirmed")]) as stop:
+    assert stop_containment_digest(bulk_digest) == {
+        "sha256": bulk_digest, "stopped": bulk_ids[:2], "unconfirmed": [bulk_ids[3], bulk_ids[4], bulk_ids[6]],
+    }
+    assert stop.call_args_list == [
+        call({"action": "local-stop", "launch_id": bulk_ids[0]}, report=False),
+        call({"action": "local-stop", "launch_id": bulk_ids[1]}, report=False),
+        call({"action": "local-stop", "launch_id": bulk_ids[4]}, report=False),
+    ]
 process_approval = {
     **approval, "action": "terminate", "pid": 778, "uid": 1200,
     "boot_id": "a431703b-1fb1-43c3-9344-4cfac8e9ef6c", "actor_id": "d" * 64, "unit": "workload.service",
@@ -3479,6 +3498,7 @@ with TemporaryDirectory() as temporary:
             assert launch_download(snapshot, options, event, reporter=lambda *_: None) == 17
             assert event["openedr_executable_format"] == "script"
             contain.assert_called_once()
+            assert contain.call_args.kwargs["member_digests"] == set(members.values())
             with patch("all_os_openedr.containment.load_launch_catalog", return_value={
                     hashlib.sha256(contents).hexdigest(): "trusted",
                     members["workspace_fixture/helper.py"]: "untrusted",

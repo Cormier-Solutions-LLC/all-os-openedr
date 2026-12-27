@@ -23,7 +23,7 @@ from .executable import (
     unique_fields,
 )
 from .ima_policy import approval_scope, revoke_denied_approvals
-from .response import restricted_file, verify_ssh_signature
+from .response import restricted_file, stop_containment_digest, verify_ssh_signature
 
 
 CONFIG = SIGNED_CATALOG_ENROLLMENT
@@ -393,7 +393,10 @@ def main():
         ("local-block", "Block a measured SHA-256 at managed launch"),
         ("local-unblock", "Remove a local managed-launch block"),
     ):
-        commands.add_parser(action, help=help_text).add_argument("--sha256", required=True)
+        block_command = commands.add_parser(action, help=help_text)
+        block_command.add_argument("--sha256", required=True)
+        if action == "local-block":
+            block_command.add_argument("--stop-running", action="store_true", help="also stop matching managed launches")
     commands.add_parser("local-blocks", help="List local managed-launch blocks")
     args = parser.parse_args()
     if os.geteuid() != 0:
@@ -407,6 +410,17 @@ def main():
             else:
                 with open_log() as log, local_blocks_lock():
                     result = update_local_blocks(args.action, args.sha256, log)
+                    if args.action == "local-block" and args.stop_running:
+                        try:
+                            stopped = stop_containment_digest(args.sha256)
+                            print(json.dumps(stopped))
+                        except (KeyError, OSError, ValueError) as error:
+                            print(f"Managed launch block remains active. Could not inspect live launches: {error}",
+                                  file=sys.stderr)
+                            result = result or 1
+                        else:
+                            if stopped["unconfirmed"]:
+                                result = result or 1
                 if result == 2:
                     queue_policy_recovery()
                 return result
