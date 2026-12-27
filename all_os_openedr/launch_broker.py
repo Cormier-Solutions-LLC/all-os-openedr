@@ -51,7 +51,7 @@ from .ima_policy import select_filesystem
 from .ima_probe import check_ima
 from .launch_records import peer_uid, submit
 from .nested_display import connect_host_display, validate_host_display
-from .node_project import PROJECT_LIMIT, SCRIPT_TYPES, capture_project, read_project
+from .node_project import PROJECT_FORMATS, PROJECT_LIMIT, capture_project, read_project
 from .python_module import MODULE_LIMIT, valid_module_name, workspace_module_archive
 from .sandbox_audit import start_audit_session
 
@@ -333,7 +333,7 @@ def parse_policy(value):
     base = {"schema", "catalog"}
     staged = {"filesystem", "uuid", "applications"}
     download_settings = {"download_uids", "download_libraries", "download_python", "download_python_uids", "download_node_uids",
-                         "download_node_project_folders", "download_perl_uids", "download_ruby_uids",
+                         "download_node_project_folders", "download_ruby_project_folders", "download_perl_uids", "download_ruby_uids",
                          "download_intakes", "download_pending_uids", "download_withdrawing_uid", "download_native",
                          "download_graphical", "download_graphical_session_seconds", "download_x11_uids",
                          "download_graphical_folders", "download_workspace_folders",
@@ -444,17 +444,18 @@ def parse_policy(value):
         download_app["folders"] = folders
     if workspaces:
         download_app["workspaces"] = workspaces
-    projects = value.get("download_node_project_folders", {})
-    if not isinstance(projects, dict) or len(projects) > 256:
-        raise ValueError("Invalid Node.js project folder mapping")
-    for account, paths in projects.items():
-        if (account not in workspaces or int(account) not in download_app.get("node_uids", ())
-                or not isinstance(paths, list) or not 1 <= len(paths) <= MAX_WORKSPACES
-                or not all(isinstance(path, str) and path in workspaces[account] for path in paths)
-                or len(set(paths)) != len(paths)):
-            raise ValueError("Node.js project roots need an enrolled workspace and Node.js permission")
-    if projects:
-        download_app["node_projects"] = projects
+    for runtime, project in PROJECT_FORMATS.items():
+        projects = value.get(f"download_{runtime}_project_folders", {})
+        if not isinstance(projects, dict) or len(projects) > 256:
+            raise ValueError(f"Invalid {project.label} project folder mapping")
+        for account, paths in projects.items():
+            if (account not in workspaces or int(account) not in download_app.get(f"{runtime}_uids", ())
+                    or not isinstance(paths, list) or not 1 <= len(paths) <= MAX_WORKSPACES
+                    or not all(isinstance(path, str) and path in workspaces[account] for path in paths)
+                    or len(set(paths)) != len(paths)):
+                raise ValueError(f"{project.label} project roots need an enrolled workspace and interpreter permission")
+        if projects:
+            download_app[f"{runtime}_projects"] = projects
     if not staged.intersection(value):
         return None, None, catalog, {}, download_app
     if not staged <= value.keys():
@@ -959,8 +960,9 @@ def run_shell_selection(path, identity, arguments, *, operand_option=None):
         return LAUNCH_FAILED
     if operand_option is None and route == ORDINARY_BASH_OPERAND:
         operand_option = "--bash-operand"
-    if operand_option == "--node-operand" and route == ORDINARY_BASH_OPERAND:
-        result = run_node_project(path, identity, arguments)
+    if operand_option in ("--node-operand", "--ruby-operand") and route == ORDINARY_BASH_OPERAND:
+        runtime = operand_option.split("-")[2]
+        result = run_workspace_project(path, identity, arguments, runtime=runtime)
         if result is not None:
             return result
     options = ["--interactive", "--split-output", TERMINAL_DOWNLOAD_ROUTES[route], f"--terminal-selection={identity}",
@@ -972,35 +974,38 @@ def run_shell_selection(path, identity, arguments, *, operand_option=None):
     return client_main(options)
 
 
-def run_node_project(path, identity, arguments, *, digest_only=False):
+def run_workspace_project(path, identity, arguments, *, runtime, digest_only=False):
+    project_format = PROJECT_FORMATS[runtime]
     try:
         root = Path.cwd()
         selected = Path(path).resolve(strict=True)
-        if not selected.is_relative_to(root) or selected.suffix not in SCRIPT_TYPES:
+        if not selected.is_relative_to(root) or selected.suffix not in project_format.scripts:
             return None
         downloads = read_policy()[-1]
         uid = os.getuid()
         if (uid not in downloads["uids"] or uid in downloads.get("pending_uids", ())
-                or str(root) not in downloads.get("node_projects", {}).get(str(uid), ())):
+                or str(root) not in downloads.get(f"{runtime}_projects", {}).get(str(uid), ())):
             return None
         entry = selected.relative_to(root).as_posix()
         directory = os.open(".", os.O_PATH | os.O_DIRECTORY | os.O_CLOEXEC)
         try:
-            try:
-                os.stat("package.json", dir_fd=directory, follow_symlinks=False)
-            except FileNotFoundError:
-                return None
+            if project_format.required is not None:
+                try:
+                    os.stat(project_format.required, dir_fd=directory, follow_symlinks=False)
+                except FileNotFoundError:
+                    return None
             with ExitStack() as sources:
-                archive, members = capture_project(root, directory, entry, identity, sources)
+                archive, members = capture_project(root, directory, entry, identity, sources, runtime=runtime)
                 if digest_only:
                     print(hashlib.sha256(archive).hexdigest())
                     return 0
-                return run_interpreter_source(entry, arguments, module_archive=archive, node_mode="project",
-                                              project=(identity, directory, members))
+                return run_interpreter_source(entry, arguments, module_archive=archive,
+                                              node_mode="project" if runtime == "node" else None,
+                                              ruby=runtime == "ruby", project=(identity, directory, members))
         finally:
             os.close(directory)
     except (OSError, ValueError, RuntimeError) as error:
-        print(f"Node.js project launch refused: {error}", file=sys.stderr)
+        print(f"{project_format.label} project launch refused: {error}", file=sys.stderr)
         return LAUNCH_FAILED
 
 
@@ -1057,6 +1062,9 @@ def run_interpreter_source(command, arguments, *, stdin_operand=None, console=Fa
         request.update(shell_stdin=shell, shell_name=stdin_operand)
     elif shell is not None:
         request["shell_command"] = shell
+    elif project is not None:
+        runtime = "ruby" if ruby else "node"
+        request.update({f"{runtime}_project": True, "terminal_selection": project[0]})
     elif perl_mode is not None or ruby:
         runtime = "ruby" if ruby else "perl"
         if stdin_operand is None:
@@ -1064,9 +1072,7 @@ def run_interpreter_source(command, arguments, *, stdin_operand=None, console=Fa
         else:
             request[f"{runtime}_stdin"] = stdin_operand
     elif node_mode is not None:
-        if node_mode == "project":
-            request.update(node_project=True, terminal_selection=project[0])
-        elif stdin_operand is None:
+        if stdin_operand is None:
             request["node_command"] = node_mode
         else:
             request["node_stdin"] = stdin_operand
@@ -1285,16 +1291,16 @@ def receive_ordinary_selection(connection, *, folders, uid, identity, kind=None)
             yield snapshot, path
 
 
-def verify_node_project_members(connection, directory, root, uid, entry, identity, files):
+def verify_project_members(connection, directory, root, uid, entry, identity, files):
     with receive_descriptors(connection, b"F", len(files)) as descriptors:
         for (path, data), fd in zip(files.items(), descriptors, strict=True):
             metadata = os.fstat(fd)
             if metadata.st_size != len(data):
-                raise ValueError("A Node.js project member changed before verification")
+                raise ValueError("A project member changed before verification")
             expected = identity if path == entry else file_identity(metadata)
             chunks = ordinary_selection_chunks(directory, fd, root, uid, expected, None, f"{root}/{path}")
             if b"".join(chunks) != data:
-                raise ValueError("Node.js project data does not match the workspace files")
+                raise ValueError("Project data does not match the workspace files")
 
 
 SCRIPT_OPERANDS = {"bash_operand": "bash", "dash_operand": "dash", "python_operand": "python3.13",
@@ -1377,14 +1383,14 @@ def service(connection, *, intake_only=False, audit_sink=None):
     shell_source = shell_stdin or "shell_command" in request
     shell = request.get("shell_stdin" if shell_stdin else "shell_command")
     node_stdin = "node_stdin" in request
-    node_project = "node_project" in request
+    project_runtime = next((runtime for runtime in PROJECT_FORMATS if f"{runtime}_project" in request), None)
     node_console = "node_repl" in request
-    node_source = node_console or node_project or node_stdin or "node_command" in request
+    node_source = node_console or project_runtime == "node" or node_stdin or "node_command" in request
     perl_stdin = "perl_stdin" in request
     perl_source = perl_stdin or "perl_command" in request
     ruby_stdin = "ruby_stdin" in request
     ruby_console = "ruby_repl" in request
-    ruby_source = ruby_console or ruby_stdin or "ruby_command" in request
+    ruby_source = ruby_console or project_runtime == "ruby" or ruby_stdin or "ruby_command" in request
     terminal_console = node_console or ruby_console
     operand_fields = request.keys() & SCRIPT_OPERANDS.keys()
     operand_field = next(iter(operand_fields), None)
@@ -1417,20 +1423,21 @@ def service(connection, *, intake_only=False, audit_sink=None):
         valid = (not intake_only and request.keys() == {"download", "interactive", console_field, "rows", "columns"}
                  and all(request[field] is True for field in ("download", "interactive", console_field))
                  and valid_dimensions(request["rows"], request["columns"]))
+    elif project_runtime is not None:
+        required = ("download", "interactive", "split_output", f"{project_runtime}_project")
+        valid = (not intake_only and request.keys() <= {*required, "arguments", "terminal_selection"}
+                 and all(request.get(field) is True for field in required)
+                 and isinstance(identity, str) and FILE_IDENTITY.fullmatch(identity))
     elif node_source:
         required = ("download", "interactive", "split_output")
-        valid = not intake_only and all(request.get(field) is True for field in required)
-        if node_project:
-            valid = (valid and request.keys() <= {*required, "arguments", "node_project", "terminal_selection"}
-                     and request["node_project"] is True and isinstance(identity, str) and FILE_IDENTITY.fullmatch(identity))
-        else:
-            source_field = "node_stdin" if node_stdin else "node_command"
-            source_mode = request[source_field]
-            valid = (valid and request.keys() <= {*required, "arguments", source_field, "node_module"}
-                     and source_mode in (("", "-") if node_stdin else ("eval", "print"))
-                     and ("node_module" not in request or request["node_module"] is True
-                          and (node_stdin or source_mode == "eval"))
-                     and (not node_stdin or source_mode == "-" or not request.get("arguments")))
+        source_field = "node_stdin" if node_stdin else "node_command"
+        source_mode = request[source_field]
+        valid = (not intake_only and all(request.get(field) is True for field in required)
+                 and request.keys() <= {*required, "arguments", source_field, "node_module"}
+                 and source_mode in (("", "-") if node_stdin else ("eval", "print"))
+                 and ("node_module" not in request or request["node_module"] is True
+                      and (node_stdin or source_mode == "eval"))
+                 and (not node_stdin or source_mode == "-" or not request.get("arguments")))
     elif perl_source or ruby_source:
         required = ("download", "interactive", "split_output")
         runtime = "ruby" if ruby_source else "perl"
@@ -1532,10 +1539,10 @@ def service(connection, *, intake_only=False, audit_sink=None):
         event["openedr_containment_application"] = "Node.js console"
         script_operand = "node"
         script_input = ("console",)
-    elif node_project:
-        event["openedr_containment_application"] = "Node.js project"
-        event["openedr_containment_interpreter"] = "node"
-        script_operand = "node"
+    elif project_runtime is not None:
+        event["openedr_containment_application"] = f"{PROJECT_FORMATS[project_runtime].label} project"
+        event["openedr_containment_interpreter"] = project_runtime
+        script_operand = project_runtime
     elif node_source:
         event["openedr_containment_application"] = "Node.js standard input" if node_stdin else "Node.js command"
         event["openedr_containment_interpreter"] = "node"
@@ -1684,28 +1691,28 @@ def service(connection, *, intake_only=False, audit_sink=None):
                     limit = MAX_EXECUTABLE_SIZE
                     if python_module:
                         limit = MODULE_LIMIT
-                    elif node_project:
+                    elif project_runtime is not None:
                         limit = PROJECT_LIMIT
                         directory, = stack.enter_context(receive_descriptors(connection, b"J", 1))
                         location = f"/proc/self/fd/{directory}"
                         root = os.readlink(location)
                         info = os.fstat(directory)
                         if (not stat.S_ISDIR(info.st_mode) or info.st_uid != uid
-                                or root not in app.get("node_projects", {}).get(str(uid), ())):
-                            raise ValueError("Node.js project directory is outside the enrolled scope")
+                                or root not in app.get(f"{project_runtime}_projects", {}).get(str(uid), ())):
+                            raise ValueError("Project directory is outside the enrolled scope")
                     elif python_source or shell_source or node_source or perl_source or ruby_source:
                         limit = (STDIN_SOURCE_LIMIT if python_stdin or shell_stdin or node_stdin or perl_stdin or ruby_stdin
                                  else COMMAND_SOURCE_LIMIT)
                     snapshot = stack.enter_context(receive_snapshot(
                         connection, limit=limit, name="openedr-download", timeout=DOWNLOAD_TIMEOUT,
                     ))
-                    if node_project:
-                        entry, files = read_project(snapshot)
-                        verify_node_project_members(connection, directory, root, uid, entry, identity, files)
+                    if project_runtime is not None:
+                        entry, files = read_project(snapshot, runtime=project_runtime)
+                        verify_project_members(connection, directory, root, uid, entry, identity, files)
                         if os.readlink(location) != root or file_identity(os.fstat(directory)) != file_identity(info):
-                            raise ValueError("Node.js project directory changed before launch")
+                            raise ValueError("Project directory changed before launch")
                         options.script_input = ("project", entry, files)
-                        event["openedr_node_project_entry"] = entry
+                        event[f"openedr_{project_runtime}_project_entry"] = entry
                     elif shell_source or node_source or perl_source or ruby_source:
                         fd = snapshot.fileno()
                         size = os.fstat(fd).st_size
@@ -2003,13 +2010,14 @@ def client_main(args=None, *, input_enabled=True, expected_document=None, report
     if args == ["--node-console-digest"]:
         print(hashlib.sha256(NODE_CONSOLE_SOURCE).hexdigest())
         return 0
-    if len(args) == 2 and args[0] == "--node-project-digest":
+    if len(args) == 2 and args[0] in ("--node-project-digest", "--ruby-project-digest"):
+        runtime = args[0].split("-")[2]
         route, identity = identify_terminal_selection(args[1], shell=True, bash_operand=True)
         if route == ORDINARY_BASH_OPERAND:
-            result = run_node_project(args[1], identity, [], digest_only=True)
+            result = run_workspace_project(args[1], identity, [], runtime=runtime, digest_only=True)
             if result is not None:
                 return result
-        print("Select a Node.js entry from the enrolled project root", file=sys.stderr)
+        print(f"Select a {PROJECT_FORMATS[runtime].label} entry from the enrolled project root", file=sys.stderr)
         return LAUNCH_FAILED
     if len(args) >= 4 and args[1] == "" and args[3] == "--":
         if args[0] == "--run-ruby-command":

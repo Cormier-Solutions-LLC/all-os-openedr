@@ -5,6 +5,7 @@ import ctypes
 import errno
 import fcntl
 import hashlib
+import io
 import json
 import os
 import platform
@@ -36,7 +37,7 @@ from .python_module import verify_workspace_module
 
 BUBBLEWRAP = "/usr/bin/bwrap"
 PROGRAM = "/run/openedr/program"
-NODE_PROJECT = "/run/openedr/project"
+PROJECT_DIRECTORY = "/run/openedr/project"
 DOCUMENT = "/run/openedr/document"
 EXPORT_DIRECTORY = "/run/openedr"
 EXPORT_NAME = "export"
@@ -552,6 +553,10 @@ def sandbox(snapshot, arguments, timeout, script, on_created, *, streams=None, d
             if script[1] == ("command",):
                 runtime += BASH_AMD64
                 entrypoint = sealed_inline_entrypoint(entrypoint, fd, "-e", "openedr-ruby")
+            elif script[1][:1] == ("project",):
+                _, entry, project_files = script[1]
+                working_directory = PROJECT_DIRECTORY
+                entrypoint.extend(("--", f"{PROJECT_DIRECTORY}/{entry}"))
             elif source_stdin:
                 if script[1][1]:
                     entrypoint.append(script[1][1])
@@ -568,8 +573,8 @@ def sandbox(snapshot, arguments, timeout, script, on_created, *, streams=None, d
                 entrypoint.append("--interactive")
             elif script[1][:1] == ("project",):
                 _, entry, project_files = script[1]
-                working_directory = NODE_PROJECT
-                entrypoint.extend(("--", f"{NODE_PROJECT}/{entry}"))
+                working_directory = PROJECT_DIRECTORY
+                entrypoint.extend(("--", f"{PROJECT_DIRECTORY}/{entry}"))
             elif script[1][:1] == ("command",):
                 runtime += BASH_AMD64
                 flag = {"eval": "--eval", "print": "--print"}[script[1][1]]
@@ -616,16 +621,16 @@ def sandbox(snapshot, arguments, timeout, script, on_created, *, streams=None, d
             descriptors = (status_fd, filter_fd)
             parents = {parent for path in project_files for parent in PurePosixPath(path).parents}
             program_binding = [argument for parent in sorted(parents)
-                               for argument in ("--dir", (PurePosixPath(NODE_PROJECT) / parent).as_posix())]
+                               for argument in ("--dir", (PurePosixPath(PROJECT_DIRECTORY) / parent).as_posix())]
             for path, data in project_files.items():
-                member_fd = os.memfd_create("openedr-node-project-member", os.MFD_CLOEXEC | os.MFD_ALLOW_SEALING | MEMFD_NOEXEC)
+                member_fd = os.memfd_create("openedr-project-member", os.MFD_CLOEXEC | os.MFD_ALLOW_SEALING | MEMFD_NOEXEC)
                 member = session.enter_context(os.fdopen(member_fd, "w+b"))
                 member.write(data)
                 member.flush()
                 member.seek(0)
                 fcntl.fcntl(member_fd, fcntl.F_ADD_SEALS, IMMUTABLE_SEALS)
                 descriptors += (member_fd,)
-                program_binding.extend(("--perms", "0444", "--ro-bind-data", str(member_fd), f"{NODE_PROJECT}/{path}"))
+                program_binding.extend(("--perms", "0444", "--ro-bind-data", str(member_fd), f"{PROJECT_DIRECTORY}/{path}"))
         elif node_console:
             descriptors = (status_fd, filter_fd)
             program_binding = []
@@ -936,12 +941,22 @@ def launch_download(snapshot, options, event, *, reporter, streams=None, documen
                          openedr_python_module_denied_sha256=digest)
                 return LAUNCH_FAILED
     if script_input[:1] == ("project",):
+        runtime = options.script_operand
+        entry_source = script_input[2][script_input[1]]
+        if runtime == "ruby":
+            has_shebang = entry_source.startswith((b"#!", b"\xef\xbb\xbf#!"))
+            if (b"\0" in entry_source or entry_source.startswith(b"\x7fELF")
+                    or has_shebang and script_runtime(io.BytesIO(entry_source)) != ("ruby", ())):
+                reporter(event, "blocked", "unsupported_program")
+                return LAUNCH_FAILED
         for path, data in script_input[2].items():
             digest = hashlib.sha256(data).hexdigest()
             if verdicts.get(digest) == "untrusted":
                 event["openedr_executable_verdict"] = "untrusted"
-                reporter(event, "blocked", "catalog_denied", openedr_node_project_denied_member=path,
-                         openedr_node_project_denied_sha256=digest)
+                reporter(event, "blocked", "catalog_denied", **{
+                    f"openedr_{runtime}_project_denied_member": path,
+                    f"openedr_{runtime}_project_denied_sha256": digest,
+                })
                 return LAUNCH_FAILED
     return contain_snapshot(snapshot, options, event, reporter, delegated=True, streams=streams, document=document,
                             export=export, cancelled=cancelled, libraries=libraries, display=display)
