@@ -1623,6 +1623,19 @@ python3 scripts/verify-wazuh-alert.py --agent-id "$WAZUH_AGENT_ID" \
 
 The command searches the shared alert indices and prints only the matched IDs, event type, and endpoint and manager timestamps. Exit status `1` means there was no exact match. Exit status `2` means the input, indexer connection or returned record could not be verified.
 
+#### Keep native Filebeat replay idempotent
+
+By default, replaying the same Filebeat alert with a fresh registry can produce another document in the same Wazuh index. For opt-in deduplication, save the exact alerts pipeline used by the installed Filebeat module with `GET /_ingest/pipeline/<pipeline-id>`, then compose a copy with the OpenEDR processor appended.
+
+```sh
+python3 scripts/compose-wazuh-replay-pipeline.py wazuh-alerts-pipeline-backup.json \
+  --pipeline-id "$WAZUH_ALERT_PIPELINE_ID" > openedr-wazuh-alerts-pipeline.json
+```
+
+Simulate the composed definition with the OpenSearch ingest API, then use an authorized cluster identity to install it under the same Wazuh alerts pipeline ID. The existing processors still choose the native daily index. For normalized OpenEDR records with a usable agent and event ID, the appended processor sets a stable document ID derived from both. Other alerts retain their original behavior. Identical replays are deduplicated within the resulting index. Existing documents and records written to different daily indices remain separate.
+
+Keep the original definition for rollback and restore it under the same ID to remove deduplication from future deliveries. Check the active pipeline after Filebeat upgrades or pipeline reloads because loading a vendor definition can replace the composed one. [OpenSearch ingest APIs](https://docs.opensearch.org/latest/api-reference/ingest-apis/) · [Filebeat module pipelines](https://www.elastic.co/docs/reference/beats/filebeat/filebeat-modules-overview)
+
 ### Dedicated OpenSearch indices
 
 Apply the following request bodies with a cluster operator identity. Map the roles to separate operator-managed identities. Use the writer only for Logstash and the reader only for alert search.
