@@ -4306,6 +4306,7 @@ with tempfile.TemporaryDirectory() as directory:
 with patch("all_os_openedr.endpoint_health.broker_health", return_value=("ready", "enforcing")), \
         patch("all_os_openedr.endpoint_health.intake_broker_health", return_value="not_configured"), \
         patch("all_os_openedr.endpoint_health.native_health", return_value="not_configured"), \
+        patch("all_os_openedr.endpoint_health.signed_stop_health", return_value="clear"), \
         patch("all_os_openedr.endpoint_health.workspace_health", return_value="not_configured"), \
         patch("all_os_openedr.endpoint_health.forwarder_health", return_value="connected"), \
         patch("all_os_openedr.endpoint_health.sensor_health",
@@ -4337,6 +4338,12 @@ with patch("all_os_openedr.endpoint_health.broker_health", return_value=("ready"
         approval_failure = sample()
     assert approval_failure["openedr_health_ima_approvals"] == "denied_approval_present"
     assert approval_failure["openedr_health_local"] == "degraded"
+    with (patch("all_os_openedr.endpoint_health.sensor_health", return_value={"process": "active"}),
+          patch("all_os_openedr.endpoint_health.forwarder_health", return_value="disconnected"),
+          patch("all_os_openedr.endpoint_health.signed_stop_health", return_value="pending")):
+        pending_stop = sample()
+    assert pending_stop["openedr_health_signed_stops"] == "pending"
+    assert pending_stop["openedr_health_local"] == "degraded"
 with patch("all_os_openedr.endpoint_health.broker_health", return_value=("ready", "enforcing")), \
         patch("all_os_openedr.endpoint_health.intake_broker_health", side_effect=("broker_unavailable", "ready")), \
         patch("all_os_openedr.endpoint_health.native_health", return_value="enforcing"), \
@@ -5009,7 +5016,7 @@ with (patch.object(policy, "local_enrollment", return_value=(target, None)),
 
 scope = {"filesystem": "/srv/ima", "uuid": "4252d14c-4487-4872-a607-18fc50d19498", "paths": ["bin/tool"]}
 assert ima.approval_scope(scope) == scope
-from all_os_openedr.endpoint_health import approval_health
+from all_os_openedr.endpoint_health import approval_health, signed_stop_health
 denied = {"b" * 64}
 state = (scope, "a" * 64, None, denied)
 with (patch("all_os_openedr.endpoint_health.signed_approval_policy", return_value=state) as policy_state,
@@ -5019,6 +5026,19 @@ with (patch("all_os_openedr.endpoint_health.signed_approval_policy", return_valu
     assert approval_health() == "consistent"
     policy_state.side_effect = [state, (scope, "c" * 64, None, denied)]
     assert approval_health() == "policy_unverified"
+with (patch.object(policy, "read_pending_stops", return_value=set()) as pending,
+      patch.object(policy, "local_target", return_value=target),
+      patch.object(policy, "active_signed_catalog", return_value=(digest, new)) as signed):
+    assert signed_stop_health() == "clear"
+    signed.assert_not_called()
+    pending.return_value = {digest}
+    assert signed_stop_health() == "pending"
+    pending.return_value = {old_digest}
+    assert signed_stop_health() == "superseded"
+    pending.side_effect = [{digest}, set()]
+    assert signed_stop_health() == "policy_unverified"
+    pending.side_effect = ValueError("invalid pending request")
+    assert signed_stop_health() == "policy_unverified"
 denied_catalog = {**new, "verdicts": {"b" * 64: "untrusted"}}
 with (patch.object(policy, "local_enrollment", return_value=(target, scope)),
       patch.object(policy, "read_checkpoint", return_value=(payload, denied_catalog)),
