@@ -927,6 +927,36 @@ with patch.object(sys, "argv", ["launcher", "--catalog", "/etc/verdicts.json", "
     start.assert_not_called()
     report.assert_called_once_with({}, "blocked", "no_new_privileges_unavailable")
 
+# Standalone native approval is valid only for the catalog still active after its audit.
+with TemporaryDirectory() as temporary:
+    program = Path(temporary) / "program"
+    program.write_bytes(b"\x7fELF test program")
+    program.chmod(0o700)
+    digest = hashlib.sha256(program.read_bytes()).hexdigest()
+    options = SimpleNamespace(program=program, arguments=[], catalog=program.with_name("catalog.json"),
+                              execution_volume=None)
+    approved = ("approved-catalog", {digest: "trusted"})
+    for current, reason in ((approved, None), (("updated-catalog", {}), "catalog_changed"),
+                            ((None, {}), "catalog_unavailable")):
+        event = {"openedr_event_id": "approval", "openedr_containment_launch_id": "native-launch"}
+        report = Mock()
+        with (patch("all_os_openedr.containment.trusted_location", return_value=True),
+              patch("all_os_openedr.containment.read_launch_catalog", side_effect=[approved, current]) as catalog,
+              patch("all_os_openedr.containment.os.execve", side_effect=OSError(errno.ENOEXEC, "test")) as execute):
+            assert launch(options, event, reporter=report) == LAUNCH_FAILED
+        assert catalog.call_count == 2
+        assert all(call.kwargs == {"target": None, "standalone": True} for call in catalog.call_args_list)
+        approval, failure = (call.args for call in report.call_args_list)
+        assert approval[1:] == ("approved", "catalog_trusted")
+        assert failure[1:] == ("blocked", reason or "native_exec_failed")
+        assert failure[0]["openedr_containment_launch_id"] == approval[0]["openedr_containment_launch_id"]
+        assert failure[0]["openedr_event_id"] != approval[0]["openedr_event_id"]
+        if reason:
+            execute.assert_not_called()
+        else:
+            execute.assert_called_once()
+
+
 usb_disk = SimpleNamespace(device_type="disk", device_number=os.makedev(8, 0), sys_path="/sys/usb1/sda", sys_name="sda",
                            properties={"ID_BUS": "usb", "ID_SERIAL": "vendor_fixture", "ID_SERIAL_SHORT": "fixture"},
                            find_parent=lambda *_: None, attributes={}, device_node="/dev/sda", device_links=[])
