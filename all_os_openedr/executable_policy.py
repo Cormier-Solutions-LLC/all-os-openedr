@@ -189,8 +189,9 @@ def emit(event, log=None):
 
 
 @contextmanager
-def catalog_lock():
-    lock_path = CONFIG.with_name("executable-policy.lock")
+def catalog_lock(lock_path=None):
+    if lock_path is None:
+        lock_path = CONFIG.with_name("executable-policy.lock")
     flags = os.O_RDWR | os.O_CREAT | os.O_CLOEXEC | os.O_NOFOLLOW | os.O_NONBLOCK
     with os.fdopen(os.open(lock_path, flags, 0o600), "r+b") as lock:
         metadata = os.fstat(lock.fileno())
@@ -331,16 +332,17 @@ def main():
     if os.geteuid() != 0:
         parser.error("Executable policy administration requires root")
     try:
+        if args.action in ("local-block", "local-unblock", "local-blocks"):
+            protected_directory(LOCAL_BLOCKS.parent)
+            if args.action == "local-blocks":
+                _, blocked = read_local_blocks()
+                print(json.dumps(sorted(blocked)))
+            else:
+                with open_log() as log, catalog_lock(LOCAL_BLOCKS.with_suffix(".lock")):
+                    update_local_blocks(args.action, args.sha256, log)
+            return 0
         protected_directory(CONFIG.parent)
         protected_directory(CATALOG.parent)
-        if args.action == "local-blocks":
-            _, blocked = read_local_blocks()
-            print(json.dumps(sorted(blocked)))
-            return 0
-        if args.action in ("local-block", "local-unblock"):
-            with open_log() as log, catalog_lock():
-                update_local_blocks(args.action, args.sha256, log)
-            return 0
         if args.action in ("apply", "recover"):
             with open_log() as log, catalog_lock():
                 if args.action == "apply":
