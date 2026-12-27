@@ -1395,6 +1395,10 @@ quarantine_id=$(sudo all-os-openedr-response local-quarantine \
 
 The command checks the same file identity, ownership, and executable restrictions as signed quarantine. It refuses a changed digest and moves the verified file into the same private vault. The local `authorized` and `quarantined` records include the `local_console` reason. To restore the file after review, run `sudo all-os-openedr-response local-restore --lease "$quarantine_id"`. A restore preserves any file that already occupies the original path. [Linux atomic rename](https://manpages.debian.org/trixie/manpages-dev/renameat.2.en.html)
 
+Use `sudo all-os-openedr-response local-quarantine-list` to recover a quarantine ID while Wazuh is offline. The read-only vault report includes the configured volume, the original relative path and expected SHA-256 from each valid receipt, and the current status. A `held` entry passed the same file and digest verification used at restore. Use its `id` with `local-restore --lease` after review.
+
+A `receipt_only` entry has a valid receipt and no held file. It can remain after a restore or an interrupted quarantine. Entries with `receipt_missing`, `receipt_unverified`, or `payload_unverified` need operator review. The command inspects up to 16 entries per page. Pass the returned `next_after` value to `--after` to continue until the cursor is null.
+
 ### Stop an enrolled Debian process from a Wazuh alert
 
 Add a `process_targets` map to the root-owned response configuration. Each key is an explicitly enrolled systemd service in `system.slice`. Its value is the numeric UID of the service's dedicated non-root account. For example, use `"process_targets": {"workload.service": 1200}` to enroll one service. Use cgroup v2, keep the service cgroup under administrator control, and set `NoNewPrivileges=yes` and an empty `CapabilityBoundingSet=` on the workload. The endpoint checks the target's real, effective, saved, and filesystem UIDs, capability sets, and live cgroup membership.
