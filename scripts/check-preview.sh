@@ -3927,7 +3927,7 @@ except ValueError:
     pass
 else:
     raise AssertionError("Accepted a session limit without graphical download permission")
-for key in ("document", "export"):
+for key in ("document", "export", "shell_tools"):
     assert parse_policy({**download_policy, f"download_{key}_uids": [1000]})[-1][f"{key}_uids"] == [1000]
     for invalid in (True, [True], [1001], [1000, 1000]):
         try:
@@ -3935,7 +3935,7 @@ for key in ("document", "export"):
         except ValueError:
             pass
         else:
-            raise AssertionError("Accepted invalid download file grant")
+            raise AssertionError("Accepted invalid download grant")
 peer, worker = socket.socketpair()
 with peer, worker:
     try:
@@ -5456,9 +5456,13 @@ policy = {"schema": 1, "filesystem": "/srv/intake", "uuid": volume, "catalog": s
           "applications": {}, "download_uids": [1000, 1001],
           "download_intakes": {"1000": "intake-1000", "1001": "intake-1001"}, "download_pending_uids": [1001]}
 file_grants = {"download_document_uids": [1001]}
-enrollment.set_file_grants(file_grants, 1000, document=True, export=True)
+enrollment.set_download_grants(file_grants, 1000, document=True, export=True)
 assert file_grants == {"download_document_uids": [1000, 1001], "download_export_uids": [1000]}
-enrollment.set_file_grants(file_grants, 1000, document=False, export=False)
+enrollment.set_download_grants(file_grants, 1000, shell_tools=True)
+assert file_grants["download_shell_tools_uids"] == [1000]
+enrollment.set_download_grants(file_grants, 1000, document=False, export=False)
+assert file_grants["download_shell_tools_uids"] == [1000]
+enrollment.set_download_grants(file_grants, 1000, shell_tools=False)
 assert file_grants == {"download_document_uids": [1001]}
 with (patch.object(enrollment, "broker_ids", return_value=(broker, 901)),
       patch.object(enrollment, "accounts_for_uids", return_value=[account, second]),
