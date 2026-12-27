@@ -18,7 +18,7 @@ from pathlib import Path
 
 from . import executable_policy
 from .apparmor_policy import (
-    ATD_PROFILE, CRON_PROFILE, WORKSPACE_LAUNCHERS, WORKSPACE_POLICY, WORKSPACE_STANDALONE, active_interpreter_folders, active_workspace_profiles,
+    ATD_PROFILE, CRON_PROFILE, RECOVERY_TRANSITION_DENIAL, WORKSPACE_LAUNCHERS, WORKSPACE_POLICY, WORKSPACE_STANDALONE, active_interpreter_folders, active_workspace_profiles,
     kernel_restricts_folder_reads,
     render_atd_profile, render_cron_profile, workspace_profile_labels,
     render_scheduler_dropin, render_scheduler_pam, render_user_manager_dropin, render_user_manager_profile,
@@ -823,8 +823,9 @@ def refresh_workspace_apparmor():
         return
     health = workspace_health()
     if health == "enforcing":
-        return
-    if health not in {"workspace_not_covered", "interpreter_not_covered", "profile_not_enforced"}:
+        if RECOVERY_TRANSITION_DENIAL.encode() in read_contents(WORKSPACE_POLICY, MAX_POLICY):
+            return
+    elif health not in {"workspace_not_covered", "interpreter_not_covered", "profile_not_enforced"}:
         raise ValueError(f"Cannot verify the existing interpreter policy ({health})")
     folders, runtimes = workspace_apparmor_scope(policy)
     install_workspace_apparmor(folders, include_node="node" in runtimes, include_perl="perl" in runtimes,
@@ -862,7 +863,8 @@ def restore_workspace_apparmor():
         raise ValueError("Saved workspace AppArmor policy is too large")
     saved = contents.decode("utf-8").removesuffix("\n")
     folders, node, perl, ruby = parse_workspace_interpreters(saved)
-    if saved != render_workspace_interpreters(folders, include_node=node, include_perl=perl, include_ruby=ruby):
+    current = render_workspace_interpreters(folders, include_node=node, include_perl=perl, include_ruby=ruby)
+    if saved not in (current, current.replace(RECOVERY_TRANSITION_DENIAL + "\n", "", 1)):
         raise ValueError("Refresh the saved workspace policy before automatic recovery")
     _, policy = stored_policy()
     if not active_interpreter_folders(parse_policy(policy)[-1]):
