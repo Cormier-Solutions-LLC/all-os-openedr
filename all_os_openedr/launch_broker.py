@@ -630,6 +630,21 @@ def desktop_download_route(header, fd):
     return INTAKE_NOT_ENROLLED
 
 
+def plain_shell_program(stream, prefix):
+    if not prefix or prefix.startswith((b"#!", b"\x7fELF")):
+        return False
+    if not os.access(f"/proc/self/fd/{stream.fileno()}", os.X_OK, effective_ids=True):
+        return False
+    contents = prefix + stream.read(STDIN_SOURCE_LIMIT + 1 - len(prefix))
+    if len(contents) > STDIN_SOURCE_LIMIT:
+        return False
+    try:
+        text = contents.decode("utf-8")
+    except UnicodeError:
+        return False
+    return all(character.isprintable() or character in "\t\r\n" for character in text)
+
+
 def ordinary_folder(folders, path):
     for folder in sorted(folders, key=len, reverse=True):
         try:
@@ -674,7 +689,7 @@ def terminal_nonmember(uid, group):
 
 
 def match_graphical_intake(path, *, ordinary=False, scripts=False, descriptor=False, activation_path=None, terminal=False,
-                           bash_operand=False, documents=False):
+                           bash_operand=False, documents=False, shell_fallback=False):
     try:
         launch_group = grp.getgrnam("openedr-launch")
     except KeyError:
@@ -751,12 +766,15 @@ def match_graphical_intake(path, *, ordinary=False, scripts=False, descriptor=Fa
         try:
             with open_graphical_download(folder, relative) as (root, stream):
                 metadata = os.fstat(stream.fileno())
-                route = desktop_download_route(stream.read(32), stream.fileno())
+                header = stream.read(32)
+                route = desktop_download_route(header, stream.fileno())
+                if shell_fallback and route == INTAKE_NOT_ENROLLED and plain_shell_program(stream, header):
+                    route = ORDINARY_BASH_OPERAND
                 if route == ORDINARY_DESKTOP_SCRIPT and not scripts:
                     return INTAKE_NOT_ENROLLED
                 if terminal and route == INTAKE_NOT_ENROLLED:
                     return LAUNCH_FAILED
-                if route in ORDINARY_ROUTES.values():
+                if route in TERMINAL_DOWNLOAD_ROUTES:
                     identity = file_identity(metadata)
                     if (metadata.st_uid != uid or metadata.st_nlink != 1 or os.fstat(root).st_uid != uid
                             or file_identity(os.fstat(stream.fileno())) != identity):
@@ -811,9 +829,11 @@ def run_desktop_document(token, path, *, parent_pid=None):
                        expected_document=identity, report_success=False, announce_viewer=parent_pid is not None)
 
 
-def terminal_route(path, resolved, *, descriptor=False, activation_path=None, bash_operand=False):
+def terminal_route(path, resolved, *, descriptor=False, activation_path=None, bash_operand=False,
+                   shell_fallback=False):
     route = match_graphical_intake(path, ordinary=True, scripts=True, descriptor=descriptor,
-                                  activation_path=activation_path, terminal=True, bash_operand=bash_operand)
+                                  activation_path=activation_path, terminal=True, bash_operand=bash_operand,
+                                  shell_fallback=shell_fallback)
     if route in TERMINAL_FILE_ROUTES:
         if resolved != Path(activation_path or path):
             alias = match_graphical_intake(str(resolved), ordinary=True, scripts=True, descriptor=True, terminal=True,
@@ -834,7 +854,7 @@ def identify_terminal_selection(path, *, descriptor=False, activation_path=None,
             resolved, _, descriptor_fd, metadata,
         ):
             route = terminal_route(path, resolved, descriptor=descriptor, activation_path=activation_path,
-                                   bash_operand=bash_operand)
+                                   bash_operand=bash_operand, shell_fallback=shell and not bash_operand)
             if shell and route in TERMINAL_DOWNLOAD_ROUTES and (
                     not stat.S_ISREG(metadata.st_mode) or metadata.st_uid != os.getuid()
                     or not bash_operand and not metadata.st_mode & stat.S_IXUSR):
@@ -917,6 +937,8 @@ def run_shell_selection(path, identity, arguments, *, operand_option=None):
     if route not in TERMINAL_DOWNLOAD_ROUTES or observed != identity:
         print("OpenEDR could not verify the selected shell executable", file=sys.stderr)
         return LAUNCH_FAILED
+    if operand_option is None and route == ORDINARY_BASH_OPERAND:
+        operand_option = "--bash-operand"
     if operand_option == "--node-operand" and route == ORDINARY_BASH_OPERAND:
         result = run_node_project(path, identity, arguments)
         if result is not None:

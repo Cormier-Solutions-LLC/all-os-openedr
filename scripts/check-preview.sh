@@ -2396,10 +2396,17 @@ with TemporaryDirectory() as temporary:
     managed_script.chmod(0o700)
     managed_executable = unpacked / "Native app"
     managed_executable.write_bytes(executable.read_bytes())
+    plain_shell = project / "Executable text"
+    plain_shell.write_text("printf '%s\\n' $1\n", encoding="utf-8")
+    plain_shell.chmod(0o700)
+    binary_text = project / "Binary text"
+    binary_text.write_bytes(b"printf hello\0\n")
+    binary_text.chmod(0o700)
     uid = os.getuid()
     if uid == 0:
         uid = 1000
-        for path in (folder, executable, document, script, project, unpacked, managed_script, managed_executable):
+        for path in (folder, executable, document, script, project, unpacked, managed_script, managed_executable,
+                     plain_shell, binary_text):
             os.chown(path, uid, -1)
     selected_policy = parse_policy({**intake_policy, "download_graphical": True, "download_uids": [uid],
                                     "download_intakes": {str(uid): "downloads/alex"},
@@ -2422,6 +2429,18 @@ with TemporaryDirectory() as temporary:
         assert match_graphical_intake(str(document), ordinary=True) == INTAKE_NOT_ENROLLED
         assert match_graphical_intake(str(document), ordinary=True, terminal=True, bash_operand=True) == ORDINARY_BASH_OPERAND
         assert match_graphical_intake(str(document), ordinary=True, scripts=True, terminal=True) == LAUNCH_FAILED
+        assert match_graphical_intake(str(plain_shell), ordinary=True, scripts=True) == INTAKE_NOT_ENROLLED
+        assert match_graphical_intake(str(binary_text), ordinary=True, terminal=True, shell_fallback=True) == LAUNCH_FAILED
+        assert match_graphical_intake(str(document), ordinary=True, terminal=True, shell_fallback=True) == LAUNCH_FAILED
+        with plain_shell.open("rb") as selected, redirect_stdout(StringIO()) as output:
+            assert client_main(["--match-shell-open", str(plain_shell), str(selected.fileno())]) == 0
+            identity = output.getvalue().strip()
+            assert identity == file_identity(plain_shell.stat())
+        with patch("all_os_openedr.launch_broker.client_main", return_value=37) as run_companion:
+            from all_os_openedr.launch_broker import run_shell_selection
+            assert run_shell_selection(str(plain_shell), identity, ["hello world"]) == 37
+        assert "--bash-operand" in run_companion.call_args.args[0]
+        assert "--ordinary-script" in run_companion.call_args.args[0]
         assert match_graphical_intake(str(alias), ordinary=True) == LAUNCH_FAILED
         descriptor = folder / "Local launcher.DESKTOP"
         assert match_graphical_intake(str(descriptor), ordinary=True) == DESKTOP_DESCRIPTOR_REFUSED
