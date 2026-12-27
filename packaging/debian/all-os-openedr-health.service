@@ -1,5 +1,7 @@
 [Unit]
 Description=All OS OpenEDR endpoint protection health check
+Wants=all-os-openedr-workspace-recovery.service
+After=all-os-openedr-workspace-recovery.service
 
 [Service]
 Type=oneshot
