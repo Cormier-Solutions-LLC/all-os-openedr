@@ -903,6 +903,22 @@ assert observation["openedr_file_filesystem_uuid"] == filesystem_uuid
 with patch("fcntl.ioctl", side_effect=OSError("filesystem UUID unavailable")):
     assert mounted_filesystem_uuid(12) is None
 assert observation["openedr_file_path"] == "/folder" and "openedr_file_parent_id" not in observation
+assert "openedr_file_path_bytes" not in observation
+with patch.object(provenance, "resolve_path", side_effect=[b"/folder\xfe", b"/folder\xff"]):
+    observation, = provenance.materialize(*decoded[1])
+assert observation["openedr_file_path"] == r"/folder\xfe/after"
+assert observation["openedr_file_old_path"] == r"/folder\xff/before"
+assert bytes.fromhex(observation["openedr_file_path_bytes"]) == b"/folder\xfe/after"
+assert bytes.fromhex(observation["openedr_file_old_path_bytes"]) == b"/folder\xff/before"
+target_only = next(decode_events(file_event(0x20, file_record(FID, b"object"))))
+with patch.object(provenance, "resolve_path", return_value=b"/folder/file\xff"):
+    observation, = provenance.materialize(*target_only)
+assert observation["openedr_file_path_source"] == "observed_target_handle"
+assert bytes.fromhex(observation["openedr_file_path_bytes"]) == b"/folder/file\xff"
+with patch.object(provenance, "resolve_path", return_value=br"/folder/file\xff"):
+    literal_observation, = provenance.materialize(*target_only)
+assert literal_observation["openedr_file_path"] == observation["openedr_file_path"]
+assert "openedr_file_path_bytes" not in literal_observation
 try:
     list(decode_events(rename[:-1]))
 except ValueError:
