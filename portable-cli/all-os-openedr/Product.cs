@@ -70,6 +70,10 @@ internal static class Product
             "profile_not_enforced", "profile_unverified", "policy_unverified", "kernel_rule_mismatch")
         : "unknown";
 
+    static string NativeApprovals(JsonElement row) => row.TryGetProperty("nativeApprovals", out _)
+        ? HealthState(row, "nativeApprovals", "consistent", "denied_approval_present", "policy_unverified", "not_configured")
+        : "unknown";
+
     static string? ReportedAt(JsonElement row)
     {
         var stamp = row.GetProperty("reportedAt").GetString();
@@ -100,12 +104,14 @@ internal static class Product
             var agentHealth = HealthState(row, "agentHealth", "ready", "degraded");
             var localProtection = HealthState(row, "localProtection", "ready", "degraded");
             var workspaceProtection = WorkspaceProtection(row);
+            var nativeApprovals = NativeApprovals(row);
             Require(reportedAt != null || (healthFreshness == "unknown"
-                && agentHealth == "unknown" && localProtection == "unknown" && workspaceProtection == "unknown"), InvalidEvidence);
+                && agentHealth == "unknown" && localProtection == "unknown"
+                && workspaceProtection == "unknown" && nativeApprovals == "unknown"), InvalidEvidence);
             if (output == null)
-                reports.Add(new { agentId, reportedAt, healthFreshness, agentHealth, localProtection, workspaceProtection });
+                reports.Add(new { agentId, reportedAt, healthFreshness, agentHealth, localProtection, workspaceProtection, nativeApprovals });
             else
-                reports.Add(new { reportedAt, healthFreshness, agentHealth, localProtection, workspaceProtection });
+                reports.Add(new { reportedAt, healthFreshness, agentHealth, localProtection, workspaceProtection, nativeApprovals });
         }
         var report = new { schema = 1, agents = reports };
         return output == null ? report : Export(report, output);
@@ -146,6 +152,7 @@ internal static class Product
             agentHealth = State("agentHealth", "ready", "degraded"),
             localProtection = State("localProtection", "ready", "degraded"),
             workspaceProtection = WorkspaceProtection(root),
+            nativeApprovals = NativeApprovals(root),
             sensors = State("sensors", "ready", "degraded"),
             forwarder = State("forwarder", "connected", "disconnected", "pending", "state_stale",
                 "service_inactive", "service_unavailable", "state_invalid", "state_changing", "state_unavailable"),
@@ -157,7 +164,7 @@ internal static class Product
         };
         Require(reportedAt != null || (report.healthFreshness == "unknown"
             && report.agentHealth == "unknown" && report.localProtection == "unknown"
-            && report.workspaceProtection == "unknown" && report.sensors == "unknown"
+            && report.workspaceProtection == "unknown" && report.nativeApprovals == "unknown" && report.sensors == "unknown"
             && report.forwarder == "unknown" && report.integrityPolicy == "unknown"), InvalidEvidence);
         return command == "export" ? Export(report, args[3]) : report;
     }

@@ -45,7 +45,7 @@ installed agent version. A successful empty query cannot establish agent identit
 
 Fleet reads protection health for 1 to 50 distinct comma-separated Wazuh agent
 IDs from your inventory. Keep leading zeros. Each result includes the supplied
-agent ID, observation time, freshness, last known overall and local health, and workspace protection. Managers without `workspaceProtection` return unknown for that field in the CLI.
+agent ID, observation time, freshness, last known overall and local health, workspace protection, and signed native approval status. Fleet and per-agent reports show `nativeApprovals` as `denied_approval_present` when a registered approval matches a blocked executable digest. Older managers and observations report `unknown` for unavailable protection fields.
 An agent with no eligible report is returned with unknown health and freshness.
 
 The fleet command includes the requested IDs. For a private file, fleet-export

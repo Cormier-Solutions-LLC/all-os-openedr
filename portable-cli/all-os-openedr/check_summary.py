@@ -12,7 +12,14 @@ stale_at = (datetime.now(timezone.utc) - timedelta(hours=1)).isoformat()
 health = dict(rows[0], openedr_event="endpoint.protection_health", openedr_observed_at=stale_at,
               openedr_health_status="degraded", openedr_health_local="ready", openedr_health_sensors="ready",
               openedr_health_forwarder="state_stale", openedr_health_ima="enforcing",
-              openedr_health_workspace="kernel_rule_mismatch", openedr_host="fixture-private")
+              openedr_health_workspace="kernel_rule_mismatch",
+              openedr_health_ima_approvals="denied_approval_present", openedr_host="fixture-private")
+
+
+def latest_health(records, timestamp_filter):
+    cutoff = datetime.fromisoformat(timestamp_filter["range"]["data.openedr_observed_at"]["lte"])
+    eligible = [item for item in records if datetime.fromisoformat(item["openedr_observed_at"]) <= cutoff]
+    return sorted(eligible, key=lambda item: datetime.fromisoformat(item["openedr_observed_at"]), reverse=True)[:1]
 
 
 def fixture():
@@ -29,10 +36,8 @@ def fixture():
                 {"data.openedr_observed_at": {"order": "desc", "unmapped_type": "date"}},
                 {"timestamp": {"order": "desc", "unmapped_type": "date"}},
             ]
-            latest = datetime.fromisoformat(filters[3]["range"]["data.openedr_observed_at"]["lte"])
-            eligible = [(datetime.fromisoformat(item["openedr_observed_at"]), item) for item in index.health]
-            records = [item for stamp, item in sorted(eligible, key=lambda pair: pair[0], reverse=True)
-                       if stamp <= latest][:query["size"]]
+            assert "data.openedr_health_ima_approvals" in query["_source"]
+            records = latest_health(index.health, filters[3])
         else:
             assert len(filters) == 2
             assert query["sort"] == [{"timestamp": {"order": "desc", "unmapped_type": "date"}}]
@@ -52,11 +57,18 @@ def fixture():
                              {"term": {"data.openedr_event": "endpoint.protection_health"}}]
         group = query["aggs"]["agents"]
         assert group["filters"]["filters"] == {agent_id: {"term": {"agent.id": agent_id}} for agent_id in ids}
-        assert group["aggs"]["latest"]["top_hits"]["size"] == 1
-        assert "data.openedr_host" not in group["aggs"]["latest"]["top_hits"]["_source"]
+        top_hits = group["aggs"]["latest"]["top_hits"]
+        assert top_hits["size"] == 1
+        assert "data.openedr_host" not in top_hits["_source"]
+        assert "data.openedr_health_ima_approvals" in top_hits["_source"]
+        assert top_hits["sort"] == [
+            {"data.openedr_observed_at": {"order": "desc", "unmapped_type": "date"}},
+            {"timestamp": {"order": "desc", "unmapped_type": "date"}},
+        ]
         buckets = {}
+        eligible = latest_health(index.health, scope[2])
         for agent_id in ids:
-            hits = [{"_source": {"agent": {"id": index.agent}, "data": item}} for item in index.health[:1]
+            hits = [{"_source": {"agent": {"id": index.agent}, "data": item}} for item in eligible
                     if agent_id == "007"]
             buckets[agent_id] = {"latest": {"hits": {"hits": hits}}}
         return {"aggregations": {"agents": {"buckets": buckets}}}
@@ -76,10 +88,12 @@ if __name__ == "__main__":
     assert [agent["agentId"] for agent in report["agents"]] == ["008", "007"]
     assert [agent["healthFreshness"] for agent in report["agents"]] == ["unknown", "stale"]
     assert [agent["workspaceProtection"] for agent in report["agents"]] == ["unknown", "kernel_rule_mismatch"]
+    assert [agent["nativeApprovals"] for agent in report["agents"]] == ["unknown", "denied_approval_present"]
     assert "fixture-private" not in json.dumps(report)
     report = index.agent_summary("007", 100)
     assert report["agentHealth"] == "degraded" and report["forwarder"] == "state_stale"
     assert report["healthFreshness"] == "stale" and report["reportedAt"] == stale_at
+    assert report["nativeApprovals"] == "denied_approval_present"
     assert report["gaps"] == report["duplicates"] == report["observations"] == 1
     assert report["telemetry"] == "incomplete" and "fixture-private" not in json.dumps(report)
     index.health = [dict(health, openedr_health_ima="fixture-private")]
@@ -87,13 +101,23 @@ if __name__ == "__main__":
     assert index.agent_summary("007", 1)["workspaceProtection"] == "kernel_rule_mismatch"
     index.health = [dict(health, openedr_health_workspace="fixture-private")]
     assert index.agent_summary("007", 1)["workspaceProtection"] == "unknown"
+    older_report = dict(health)
+    del older_report["openedr_health_ima_approvals"]
+    for item in (older_report, dict(health, openedr_health_ima_approvals="fixture-private")):
+        index.health = [item]
+        assert index.agent_summary("007", 1)["nativeApprovals"] == "unknown"
+        assert index.fleet_health(["007"])["agents"][0]["nativeApprovals"] == "unknown"
     now = datetime.now(timezone.utc)
-    current = dict(health, openedr_observed_at=now.isoformat(), openedr_health_local="degraded")
+    current = dict(health, openedr_observed_at=now.isoformat(), openedr_health_local="degraded",
+                   openedr_health_ima_approvals="consistent")
     future = dict(health, openedr_observed_at=(now + timedelta(hours=1)).isoformat())
     index.health = [health, future, current]
     report = index.agent_summary("007", 1)
     assert report["healthFreshness"] == "fresh" and report["reportedAt"] == current["openedr_observed_at"]
     assert report["localProtection"] == "degraded"
+    assert report["nativeApprovals"] == "consistent"
+    fleet_agent = index.fleet_health(["007"])["agents"][0]
+    assert fleet_agent["nativeApprovals"] == "consistent" and fleet_agent["healthFreshness"] == "fresh"
     index.health = [future]
     assert index.agent_summary("007", 1)["healthFreshness"] == "unknown"
     index.health = []
