@@ -1551,7 +1551,7 @@ Alpine 3.23.8 and 3.24.4 passed signed APK install, upgrade, OpenRC start and re
 
 ## Direct Wazuh ingestion and Wazah OpenSearch
 
-1. Add [the JSON localfile stanza](../integrations/wazuh/localfile.xml) to the Wazuh agent's existing `ossec_config`. Use an endpoint with an enrolled Wazuh agent and verify that the logcollector can read the protected file.
+1. Add [the JSON localfile stanza](../integrations/wazuh/localfile.xml) to the Wazuh agent's existing `ossec_config`. The Debian and Ubuntu package installs it at `/usr/share/all-os-openedr/wazuh/localfile.xml`. If the agent already monitors this path, update the existing stanza. Verify that the enrolled agent can read the protected log. The stanza allows Logcollector to catch up after a restart with a 2 MB limit on the existing file. Check earlier endpoint logs if an outage exceeds that window.
 2. Reserve Wazuh local rule IDs 110100 and 110101 and install [the rules](../integrations/wazuh/110100-openedr_rules.xml) under `/var/ossec/etc/rules/` on the manager. Test the [fixture](../integrations/wazuh/process-observed.json) with `/var/ossec/bin/wazuh-logtest`. It should match 110101 at level 3. Adjust collection and severity to the site's alert volume before rolling out broadly.
 3. Validate the Wazuh configuration and restart the services during the approved test window. Confirm a benign endpoint observation in the manager's `alerts.json`.
 4. In a Wazuh-managed indexer such as Wazah's deployment, first verify the existing Filebeat stream by finding the alert in `wazuh-alerts-4.x-*`. If the management API reads those shared indices, set its prefix to `wazuh-alerts-4.x` and grant a read-only role with document-level security scoped to the OpenEDR source.

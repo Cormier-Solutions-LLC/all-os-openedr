@@ -2,6 +2,7 @@
 
 ## 0.6.0 preview
 
+- Include the core Wazuh process input in Debian and Ubuntu packages with bounded catch-up after the Wazuh agent restarts.
 - Recover Debian signed executable policy updates interrupted between saving the checkpoint and switching the expected catalog digest.
 - Recover completed gzip-compressed Wazuh alert rotations through the OpenSearch pipeline using a separate read-only replay input and cursor.
 - Restore missing Debian workspace AppArmor profiles while offline and preserve profiles already loaded in enforce mode.

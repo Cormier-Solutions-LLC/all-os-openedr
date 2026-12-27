@@ -840,7 +840,10 @@ assert events and all(event["openedr_event"] == "process.observed" for event in 
 assert len(events) == len({event["openedr_event_id"] for event in events})
 fixture = json.loads(Path("integrations/wazuh/process-observed.json").read_text())
 assert set(events[0]) == set(fixture)
-assert ElementTree.parse("integrations/wazuh/localfile.xml").findtext("log_format") == "json"
+core_localfile = ElementTree.parse("integrations/wazuh/localfile.xml")
+assert core_localfile.findtext("log_format") == "json"
+assert core_localfile.findtext("only-future-events") == "no"
+assert core_localfile.find("only-future-events").get("max-size") == "2MB"
 assert ElementTree.parse("integrations/wazuh/110100-openedr_rules.xml").find("rule[@id='110101']") is not None
 integration = Path("integrations/wazuh")
 lifecycle_feed = ElementTree.parse(integration / "lifecycle-localfile.xml")
