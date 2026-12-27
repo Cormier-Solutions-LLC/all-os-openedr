@@ -783,9 +783,9 @@ def contain_snapshot(snapshot, options, event, report, *, delegated, streams=Non
             else:
                 script_input = getattr(options, "script_input", ())
                 script = (operand, script_input)
-                if (operand == "perl" and script_input[:1] != ("command",)
+                if (operand in ("perl", "ruby") and script_input[:1] != ("command",)
                         and os.pread(snapshot.fileno(), 5, 0).startswith((b"#!", b"\xef\xbb\xbf#!"))):
-                    # Perl can interpret a file or input stream's shebang itself.
+                    # These runtimes can interpret a file or input stream's shebang themselves.
                     recorded = script_runtime(snapshot)
                     if recorded is None or recorded[0] != operand:
                         script = None
