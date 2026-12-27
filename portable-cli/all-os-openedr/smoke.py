@@ -87,16 +87,20 @@ with tempfile.TemporaryDirectory() as token_directory, ThreadingHTTPServer(("127
             ("008", "unknown"), ("007", "stale")]
         assert [row["workspaceProtection"] for row in fleet["agents"]] == ["unknown", "kernel_rule_mismatch"]
         assert [row["nativeApprovals"] for row in fleet["agents"]] == ["unknown", "denied_approval_present"]
+        assert [row["signedStops"] for row in fleet["agents"]] == ["unknown", "pending"]
         with patch.object(
             index, "fleet_health", return_value={"schema": 1, "agents": [
-                {key: value for key, value in row.items() if key not in {"workspaceProtection", "nativeApprovals"}}
+                {key: value for key, value in row.items()
+                 if key not in {"workspaceProtection", "nativeApprovals", "signedStops"}}
                 for row in fleet["agents"]
             ]}
         ):
-            assert all(row["workspaceProtection"] == row["nativeApprovals"] == "unknown"
+            assert all(row["workspaceProtection"] == row["nativeApprovals"] == row["signedStops"] == "unknown"
                        for row in call("fleet", origin, "008,007")["agents"])
         for row in (dict(fleet["agents"][0], nativeApprovals="consistent"),
-                    dict(fleet["agents"][1], nativeApprovals="fixture-private")):
+                    dict(fleet["agents"][1], nativeApprovals="fixture-private"),
+                    dict(fleet["agents"][0], signedStops="pending"),
+                    dict(fleet["agents"][1], signedStops="fixture-private")):
             with patch.object(index, "fleet_health", return_value={"schema": 1, "agents": [row]}):
                 call("fleet", origin, row["agentId"], code=3)
         for selection in ("007,007", "007,,008", "007,all", ",".join(map(str, range(51)))):
@@ -140,13 +144,15 @@ with tempfile.TemporaryDirectory() as token_directory, ThreadingHTTPServer(("127
             call("fleet", origin, "007", code=5)
             def old_summary(*args):
                 return {key: value for key, value in empty.items()
-                        if key not in {"healthFreshness", "workspaceProtection", "nativeApprovals"}}
+                        if key not in {"healthFreshness", "workspaceProtection", "nativeApprovals", "signedStops"}}
 
             index.agent_summary = old_summary
             assert call("status", origin, "007") == empty
             index.agent_summary = lambda *args: dict(empty, workspaceProtection="kernel_rule_mismatch")
             call("status", origin, "007", code=3)
             index.agent_summary = lambda *args: dict(empty, nativeApprovals="denied_approval_present")
+            call("status", origin, "007", code=3)
+            index.agent_summary = lambda *args: dict(empty, signedStops="pending")
             call("status", origin, "007", code=3)
             index.agent_summary = lambda *args: dict(empty, healthFreshness="fresh")
             call("status", origin, "007", code=3)

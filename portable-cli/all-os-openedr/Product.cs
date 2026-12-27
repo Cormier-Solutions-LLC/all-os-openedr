@@ -65,14 +65,18 @@ internal static class Product
         return value!;
     }
 
-    static string WorkspaceProtection(JsonElement row) => row.TryGetProperty("workspaceProtection", out _)
-        ? HealthState(row, "workspaceProtection", "enforcing", "not_configured", "workspace_not_covered", "interpreter_not_covered",
-            "profile_not_enforced", "profile_unverified", "policy_unverified", "kernel_rule_mismatch")
-        : "unknown";
+    static string OptionalHealthState(JsonElement row, string key, params string[] allowed) =>
+        row.TryGetProperty(key, out _) ? HealthState(row, key, allowed) : "unknown";
 
-    static string NativeApprovals(JsonElement row) => row.TryGetProperty("nativeApprovals", out _)
-        ? HealthState(row, "nativeApprovals", "consistent", "denied_approval_present", "policy_unverified", "not_configured")
-        : "unknown";
+    static string WorkspaceProtection(JsonElement row) => OptionalHealthState(row, "workspaceProtection",
+        "enforcing", "not_configured", "workspace_not_covered", "interpreter_not_covered",
+        "profile_not_enforced", "profile_unverified", "policy_unverified", "kernel_rule_mismatch");
+
+    static string NativeApprovals(JsonElement row) => OptionalHealthState(row, "nativeApprovals",
+        "consistent", "denied_approval_present", "policy_unverified", "not_configured");
+
+    static string SignedStops(JsonElement row) => OptionalHealthState(row, "signedStops",
+        "clear", "pending", "superseded", "policy_unverified");
 
     static string? ReportedAt(JsonElement row)
     {
@@ -105,13 +109,14 @@ internal static class Product
             var localProtection = HealthState(row, "localProtection", "ready", "degraded");
             var workspaceProtection = WorkspaceProtection(row);
             var nativeApprovals = NativeApprovals(row);
+            var signedStops = SignedStops(row);
             Require(reportedAt != null || (healthFreshness == "unknown"
                 && agentHealth == "unknown" && localProtection == "unknown"
-                && workspaceProtection == "unknown" && nativeApprovals == "unknown"), InvalidEvidence);
+                && workspaceProtection == "unknown" && nativeApprovals == "unknown" && signedStops == "unknown"), InvalidEvidence);
             if (output == null)
-                reports.Add(new { agentId, reportedAt, healthFreshness, agentHealth, localProtection, workspaceProtection, nativeApprovals });
+                reports.Add(new { agentId, reportedAt, healthFreshness, agentHealth, localProtection, workspaceProtection, nativeApprovals, signedStops });
             else
-                reports.Add(new { reportedAt, healthFreshness, agentHealth, localProtection, workspaceProtection, nativeApprovals });
+                reports.Add(new { reportedAt, healthFreshness, agentHealth, localProtection, workspaceProtection, nativeApprovals, signedStops });
         }
         var report = new { schema = 1, agents = reports };
         return output == null ? report : Export(report, output);
@@ -153,6 +158,7 @@ internal static class Product
             localProtection = State("localProtection", "ready", "degraded"),
             workspaceProtection = WorkspaceProtection(root),
             nativeApprovals = NativeApprovals(root),
+            signedStops = SignedStops(root),
             sensors = State("sensors", "ready", "degraded"),
             forwarder = State("forwarder", "connected", "disconnected", "pending", "state_stale",
                 "service_inactive", "service_unavailable", "state_invalid", "state_changing", "state_unavailable"),
@@ -164,7 +170,8 @@ internal static class Product
         };
         Require(reportedAt != null || (report.healthFreshness == "unknown"
             && report.agentHealth == "unknown" && report.localProtection == "unknown"
-            && report.workspaceProtection == "unknown" && report.nativeApprovals == "unknown" && report.sensors == "unknown"
+            && report.workspaceProtection == "unknown" && report.nativeApprovals == "unknown" && report.signedStops == "unknown"
+            && report.sensors == "unknown"
             && report.forwarder == "unknown" && report.integrityPolicy == "unknown"), InvalidEvidence);
         return command == "export" ? Export(report, args[3]) : report;
     }
