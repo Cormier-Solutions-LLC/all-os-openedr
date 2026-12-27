@@ -9,6 +9,7 @@ case ${1-} in
     --startup-policy-version) printf '%s\n' 1; exit ;;
     --python-operand-version) printf '%s\n' 2; exit ;;
     --node-operand-version) printf '%s\n' 1; exit ;;
+    --ruby-console-version) printf '%s\n' 1; exit ;;
     --ruby-source-version) printf '%s\n' 1; exit ;;
     --ruby-operand-version) printf '%s\n' 1; exit ;;
     --perl-operand-version) printf '%s\n' 1; exit ;;

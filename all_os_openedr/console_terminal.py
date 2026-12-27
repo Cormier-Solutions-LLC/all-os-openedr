@@ -5,7 +5,9 @@ import errno
 import os
 import select
 import signal
+import socket
 import termios
+import threading
 import time
 import tty
 from contextlib import ExitStack, contextmanager, suppress
@@ -41,14 +43,14 @@ def terminal_dimensions(fd):
 @contextmanager
 def open_caller_terminal(input_fd, output_fd):
     if not (os.isatty(input_fd) and os.isatty(output_fd) and terminal_identity(input_fd) == terminal_identity(output_fd)):
-        raise ValueError("The Node.js console requires input and output on the same terminal")
+        raise ValueError("The contained console requires input and output on the same terminal")
     fd = os.open(os.ttyname(input_fd), os.O_RDWR | os.O_NONBLOCK | os.O_NOCTTY | os.O_CLOEXEC)
     try:
         if terminal_identity(fd) != terminal_identity(input_fd):
             raise ValueError("The console terminal changed")
         try:
             if os.tcgetpgrp(fd) != os.getpgrp():
-                raise ValueError("The Node.js console requires a foreground terminal")
+                raise ValueError("The contained console requires a foreground terminal")
         except OSError as error:
             if error.errno != errno.ENOTTY:
                 raise
@@ -70,6 +72,65 @@ def private_terminal(dimensions, publish):
         yield slave, slave, slave
     finally:
         os.close(slave)
+
+
+def copy_private_terminal(master, channel, stop):
+    """Relay bytes while the broker retains both ends of its private PTY."""
+    os.set_blocking(master, False)
+    os.set_blocking(channel, False)
+    pending = {master: bytearray(), channel: bytearray()}
+    master_open = True
+    try:
+        while not stop.is_set() and (master_open or pending[channel]):
+            readable = [fd for fd, target in ((master, channel), (channel, master))
+                        if master_open and len(pending[target]) < BUFFER_LIMIT]
+            writable = [fd for fd, data in pending.items() if data]
+            waiting, ready, _ = select.select(readable, writable, (), 0.1)
+            for fd in waiting:
+                try:
+                    data = os.read(fd, 4096)
+                except BlockingIOError:
+                    continue
+                except OSError as error:
+                    if fd != master or error.errno != errno.EIO:
+                        raise
+                    data = b""
+                if fd == master and not data:
+                    master_open = False
+                    pending[master].clear()
+                elif not data:
+                    return
+                else:
+                    pending[channel if fd == master else master].extend(data)
+            for fd in ready:
+                if pending[fd]:
+                    with suppress(BlockingIOError):
+                        del pending[fd][:os.write(fd, pending[fd])]
+    except OSError:
+        # The caller can close either stream while a write is in flight.
+        return
+
+
+@contextmanager
+def socket_terminal(dimensions, socket_fd):
+    with socket.socket(fileno=os.dup(socket_fd)) as channel:
+        if channel.family != socket.AF_UNIX or channel.type != socket.SOCK_STREAM:
+            raise ValueError("Expected a local connected console stream")
+        channel.getpeername()
+        master, slave = os.openpty()
+        stop = threading.Event()
+        worker = threading.Thread(target=copy_private_terminal, args=(master, channel.fileno(), stop))
+        try:
+            termios.tcsetwinsize(slave, dimensions)
+            worker.start()
+            yield slave, slave, slave
+        finally:
+            os.close(slave)
+            if worker.ident is not None:
+                worker.join(2)
+                stop.set()
+                worker.join()
+            os.close(master)
 
 
 class TerminalOutput:
@@ -126,7 +187,7 @@ class TerminalOutput:
         return "".join(output).encode("utf-8")
 
 
-def relay_terminal(terminal, master, *, output_limit, timeout):
+def relay_terminal(terminal, master, *, output_limit, timeout, resize=True):
     """Relay bounded bytes without exposing the caller's terminal descriptor to the sandbox."""
     def interrupt(signum, _frame):
         raise TerminalInterrupted(signum)
@@ -157,13 +218,13 @@ def relay_terminal(terminal, master, *, output_limit, timeout):
         restore.callback(termios.tcsetattr, terminal, termios.TCSANOW, attributes)
         tty.setraw(terminal, termios.TCSANOW)
         try:
-            return copy_terminal(terminal, master, output_limit, timeout, suspend)
+            return copy_terminal(terminal, master, output_limit, timeout, suspend, resize=resize)
         finally:
             with suppress(OSError):
                 os.write(terminal, b"\x1b[0m")
 
 
-def copy_terminal(terminal, master, output_limit, timeout, suspend):
+def copy_terminal(terminal, master, output_limit, timeout, suspend, *, resize=True):
     os.set_blocking(master, False)
     poll = select.poll()
     poll.register(master, 0)
@@ -180,7 +241,8 @@ def copy_terminal(terminal, master, output_limit, timeout, suspend):
         if master_open:
             current = terminal_dimensions(terminal)
             if current != dimensions:
-                termios.tcsetwinsize(master, current)
+                if resize:
+                    termios.tcsetwinsize(master, current)
                 dimensions = current
                 output.columns = current[1]
             poll.modify(master, (select.POLLIN if len(to_terminal) < BUFFER_LIMIT else 0)

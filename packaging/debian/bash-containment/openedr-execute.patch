@@ -10,7 +10,7 @@
 +#include <sys/wait.h>
 
  #if !defined (errno)
-@@ -5948,4 +5953,849 @@
+@@ -5948,4 +5953,871 @@
  /* Call execve (), handling interpreting shell scripts, and handling
     exec failures. */
 +static char *const openedr_environment[] = {"PATH=/usr/bin:/bin", "LANG=C.UTF-8", (char *) 0};
@@ -635,6 +635,8 @@
 +        return 0;
 +      if (route == OPENEDR_CONTAINED)
 +        {
++          if (index == 1 && source == 0 && isatty (STDIN_FILENO))
++            return openedr_client_launch ("--run-ruby-repl", "", identity, args + 1);
 +          if ((source == 0 || STREQ (source, "-")) && !isatty (STDIN_FILENO))
 +            return openedr_client_launch ("--run-ruby-stdin", source ? source : "", identity,
 +                                          args + index + (source != 0));
@@ -686,6 +688,20 @@
 +}
 +
 +static int
++openedr_irb (char **args)
++{
++  char identity[66] = {0};
++  int route = openedr_selection ("", -1, "--match-shell-command", identity);
++
++  if (route == OPENEDR_UNENROLLED)
++    return 0;
++  if (route == OPENEDR_CONTAINED && !privileged_mode && !restricted && args[1] == 0 && isatty (STDIN_FILENO))
++    return openedr_client_launch ("--run-ruby-repl", "", identity, args + 1);
++  fprintf (stderr, "%s\n", _("OpenEDR requires an enrolled Ruby console with no options and a terminal"));
++  return EX_NOEXEC;
++}
++
++static int
 +openedr_same_executable (const struct stat *selected, const char *path)
 +{
 +  struct stat installed;
@@ -731,6 +747,12 @@
 +  if (openedr_same_executable (&metadata, "/usr/bin/ruby3.3"))
 +    {
 +      route = trusted_runtime ? openedr_ruby_operand (selected, args) : EX_NOEXEC;
++      close (selected);
++      return route;
++    }
++  if (openedr_same_executable (&metadata, "/usr/bin/irb3.3"))
++    {
++      route = trusted_runtime ? openedr_irb (args) : EX_NOEXEC;
 +      close (selected);
 +      return route;
 +    }
@@ -860,7 +882,7 @@
 +
  int
  shell_execve (command, args, env)
-@@ -5956,4 +6797,14 @@
+@@ -5956,4 +6819,14 @@
    char sample[HASH_BANG_BUFSIZ];
    int sample_len;
 +
@@ -875,7 +897,7 @@
 +    return i;
 
    SETOSTYPE (0);		/* Some systems use for USG/POSIX semantics */
-@@ -5962,4 +6822,11 @@
+@@ -5962,4 +6844,11 @@
    CHECK_TERMSIG;
    SETOSTYPE (1);
 +

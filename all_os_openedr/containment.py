@@ -67,6 +67,18 @@ PERL_EXECUTABLE = Path("/usr/bin/perl")
 PERL_BASE = DEBIAN_AMD64_LIBRARIES / "perl-base"
 PERL_LIBCRYPT = str(DEBIAN_AMD64_LIBRARIES / "libcrypt.so.1")
 RUBY_EXECUTABLE = Path("/usr/bin/ruby3.3")
+RUBY_CONSOLE_SOURCE = b"""Process.setsid unless Process.getsid(0) == Process.pid
+# Linux TIOCSCTTY, with no permission to steal an existing terminal.
+STDIN.ioctl(0x540e, 0)
+require 'irb'
+IRB.setup(nil, argv: %w[-f --nomultiline --nosingleline --no-pager --nocolorize --simple-prompt])
+IRB.conf[:SAVE_HISTORY] = nil
+IRB.conf[:USE_AUTOCOMPLETE] = false
+IRB.conf[:IGNORE_EOF] = false
+STDOUT.sync = true
+puts '[OpenEDR] Ruby console'
+IRB::Irb.new.run
+"""
 RUBY_MODULES = (Path("/usr/lib/ruby/3.3.0"), DEBIAN_AMD64_LIBRARIES / "ruby/3.3.0")
 RUBY_LIBRARIES = tuple(str(DEBIAN_AMD64_LIBRARIES / library) for library in (
     "libruby-3.3.so.3.3", "libz.so.1", "libgmp.so.10", "libcrypt.so.1",
@@ -544,6 +556,8 @@ def sandbox(snapshot, arguments, timeout, script, on_created, *, streams=None, d
                 if script[1][1]:
                     entrypoint.append(script[1][1])
             else:
+                if script[1] == ("console",):
+                    entrypoint.append("-EUTF-8:UTF-8")
                 entrypoint.extend(("--", PROGRAM))
         elif node:
             permissions = "0444"

@@ -86,11 +86,21 @@ rawtracepoint:sys_exit
         $category = 1;
       }
     }
-    printf("%u %u %llu %u %ld %u\n", $session, pid, nsecs(monotonic), $operation, (int64)arg1, $category);
+    // Keep part of the budget available after interpreters load their libraries.
+    $read = ($operation == 2 || $operation == 257 || $operation == 437) && ($category == 1 || $category == 3);
+    $reads = @read_samples[$session];
+    if (!$read || $reads < 192) {
+      printf("%u %u %llu %u %ld %u\n", $session, pid, nsecs(monotonic), $operation, (int64)arg1, $category);
+      @samples[$session] = $count + 1;
+      if ($read) {
+        @read_samples[$session] = $reads + 1;
+      }
+    } else if ($reads == 192) {
+      printf("%u %u %llu limit 0\n", $session, pid, nsecs(monotonic));
+      @read_samples[$session] = $reads + 1;
+    }
   } else if ($count == 256) {
     printf("%u %u %llu limit 0\n", $session, pid, nsecs(monotonic));
-  }
-  if ($count <= 256) {
     @samples[$session] = $count + 1;
   }
 }
@@ -103,6 +113,7 @@ rawtracepoint:sched_process_exit
   delete(@broker_mount[$session]);
   delete(@mount_namespace[$session]);
   delete(@samples[$session]);
+  delete(@read_samples[$session]);
 }
 
 rawtracepoint:sched_process_exit
@@ -117,5 +128,6 @@ END
   clear(@broker_mount);
   clear(@mount_namespace);
   clear(@samples);
+  clear(@read_samples);
   clear(@open_flags);
 }
