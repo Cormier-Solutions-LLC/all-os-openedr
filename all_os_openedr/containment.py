@@ -536,7 +536,15 @@ def sandbox(snapshot, arguments, timeout, script, on_created, *, streams=None, d
                 entrypoint.extend((*script[1], "--", PROGRAM))
         elif ruby:
             permissions = "0444"
-            entrypoint = [str(RUBY_EXECUTABLE), "--disable=gems,rubyopt", "--", PROGRAM]
+            entrypoint = [str(RUBY_EXECUTABLE), "--disable=gems,rubyopt"]
+            if script[1] == ("command",):
+                runtime += BASH_AMD64
+                entrypoint = sealed_inline_entrypoint(entrypoint, fd, "-e", "openedr-ruby")
+            elif source_stdin:
+                if script[1][1]:
+                    entrypoint.append(script[1][1])
+            else:
+                entrypoint.extend(("--", PROGRAM))
         elif node:
             permissions = "0444"
             entrypoint = [str(NODE_EXECUTABLE), "--jitless", "--no-expose-wasm", "--no-addons",

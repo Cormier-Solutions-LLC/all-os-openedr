@@ -2738,6 +2738,7 @@ with TemporaryDirectory() as temporary:
             ("--run-node-eval", {"node_command": "eval"}, "console.log('cafÃ©');\n\n"),
             ("--run-node-module-eval", {"node_command": "eval", "node_module": True}, "import 'node:fs';\n"),
             ("--run-node-print", {"node_command": "print"}, "process.argv.slice(1)\n"),
+            ("--run-ruby-command", {"ruby_command": True}, "puts 17\n\n"),
             ("--run-perl-e", {"perl_command": "e"}, "print qq(cafÃ©)\n"),
             ("--run-perl-E", {"perl_command": "E"}, "say qq(cafÃ©)\n\n"),
         ):
@@ -2766,6 +2767,8 @@ with TemporaryDirectory() as temporary:
             ("--run-node-module-stdin", "", [], {"node_stdin": "", "node_module": True}),
             ("--run-perl-stdin", "-", ["a b", ""], {"perl_stdin": "-"}),
             ("--run-perl-stdin", "", [], {"perl_stdin": ""}),
+            ("--run-ruby-stdin", "-", ["a b", ""], {"ruby_stdin": "-"}),
+            ("--run-ruby-stdin", "", [], {"ruby_stdin": ""}),
             ("--run-bash-stdin", "/usr/bin/bash", [], {"shell_stdin": "bash", "shell_name": "/usr/bin/bash"}),
             ("--run-dash-stdin", "sh", ["a b", ""], {"shell_stdin": "dash", "shell_name": "sh"}),
         ):
@@ -3253,6 +3256,10 @@ for request in ({"download": "path"}, {"download": True, "application": "fixture
                 {"download": True, "interactive": True, "split_output": True, "perl_stdin": "", "arguments": ["extra"]},
                 {"download": True, "interactive": True, "split_output": True, "perl_stdin": "-", "perl_command": "e"},
                 {"download": True, "interactive": True, "split_output": True, "perl_command": "E", "export": True},
+                {"download": True, "interactive": True, "split_output": True, "ruby_command": 1},
+                {"download": True, "interactive": True, "split_output": True, "ruby_stdin": "", "arguments": ["extra"]},
+                {"download": True, "interactive": True, "split_output": True, "ruby_stdin": "-", "ruby_command": True},
+                {"download": True, "interactive": True, "split_output": True, "ruby_command": True, "perl_command": "e"},
                 {"download": True, "interactive": True, "split_output": True, "node_command": "print", "node_module": True},
                 {"download": True, "interactive": True, "split_output": True, "node_command": "eval", "node_module": 1},
                 {"download": True, "interactive": True, "split_output": True, "node_project": 1},
@@ -4252,6 +4259,7 @@ bash_python_operand_version=$(sh packaging/debian/bash-containment/build-local.s
 bash_node_operand_version=$(sh packaging/debian/bash-containment/build-local.sh --node-operand-version)
 bash_perl_operand_version=$(sh packaging/debian/bash-containment/build-local.sh --perl-operand-version)
 bash_ruby_operand_version=$(sh packaging/debian/bash-containment/build-local.sh --ruby-operand-version)
+bash_ruby_source_version=$(sh packaging/debian/bash-containment/build-local.sh --ruby-source-version)
 bash_perl_source_version=$(sh packaging/debian/bash-containment/build-local.sh --perl-source-version)
 bash_node_source_version=$(sh packaging/debian/bash-containment/build-local.sh --node-source-version)
 bash_python_command_version=$(sh packaging/debian/bash-containment/build-local.sh --python-command-version)
@@ -4263,7 +4271,7 @@ bash_shell_stdin_version=$(sh packaging/debian/bash-containment/build-local.sh -
 stock_shell_operand_version=$(sh packaging/debian/bash-containment/build-local.sh --stock-shell-operand-version)
 login_shell_version=$(sh packaging/debian/bash-containment/build-local.sh --login-shell-version)
 test "$(dpkg-deb --field "$package" Provides)" = \
-    "all-os-openedr-graphical-intake-selector (= $selector_version), all-os-openedr-shell-selector (= $bash_selector_version), all-os-openedr-shell-operands (= $bash_operand_version), all-os-openedr-shell-source-policy (= $bash_source_policy_version), all-os-openedr-shell-startup-policy (= $bash_startup_policy_version), all-os-openedr-shell-python-operand (= $bash_python_operand_version), all-os-openedr-shell-node-operand (= $bash_node_operand_version), all-os-openedr-shell-perl-operand (= $bash_perl_operand_version), all-os-openedr-shell-ruby-operand (= $bash_ruby_operand_version), all-os-openedr-shell-perl-source (= $bash_perl_source_version), all-os-openedr-shell-node-source (= $bash_node_source_version), all-os-openedr-shell-python-command (= $bash_python_command_version), all-os-openedr-shell-python-stdin (= $bash_python_stdin_version), all-os-openedr-shell-python-console (= $bash_python_console_version), all-os-openedr-shell-python-module (= $bash_python_module_version), all-os-openedr-shell-command (= $bash_shell_command_version), all-os-openedr-shell-stdin (= $bash_shell_stdin_version), all-os-openedr-stock-shell-operand (= $stock_shell_operand_version), all-os-openedr-login-shell (= $login_shell_version)"
+    "all-os-openedr-graphical-intake-selector (= $selector_version), all-os-openedr-shell-selector (= $bash_selector_version), all-os-openedr-shell-operands (= $bash_operand_version), all-os-openedr-shell-source-policy (= $bash_source_policy_version), all-os-openedr-shell-startup-policy (= $bash_startup_policy_version), all-os-openedr-shell-python-operand (= $bash_python_operand_version), all-os-openedr-shell-node-operand (= $bash_node_operand_version), all-os-openedr-shell-perl-operand (= $bash_perl_operand_version), all-os-openedr-shell-ruby-operand (= $bash_ruby_operand_version), all-os-openedr-shell-ruby-source (= $bash_ruby_source_version), all-os-openedr-shell-perl-source (= $bash_perl_source_version), all-os-openedr-shell-node-source (= $bash_node_source_version), all-os-openedr-shell-python-command (= $bash_python_command_version), all-os-openedr-shell-python-stdin (= $bash_python_stdin_version), all-os-openedr-shell-python-console (= $bash_python_console_version), all-os-openedr-shell-python-module (= $bash_python_module_version), all-os-openedr-shell-command (= $bash_shell_command_version), all-os-openedr-shell-stdin (= $bash_shell_stdin_version), all-os-openedr-stock-shell-operand (= $stock_shell_operand_version), all-os-openedr-login-shell (= $login_shell_version)"
 previous=
 for version in 0.1.0-nightly.20260101.gffffffffffff 0.1.0-nightly.20260101.r.9.gffffffffffff \
     0.1.0-nightly.20260101.r.10.g000000000000 0.1.0; do
