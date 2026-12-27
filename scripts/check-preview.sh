@@ -993,6 +993,19 @@ with TemporaryDirectory() as temporary:
             patch("all_os_openedr.executable.read_catalog_target", return_value=policy_catalog["target"]) as endpoint_target:
         assert load_launch_catalog(catalog_path, event, report, standalone=True) == policy_catalog["verdicts"]
         assert event["openedr_executable_catalog_sha256"] == hashlib.sha256(policy_payload).hexdigest()
+        denied_digest, trusted_digest = "b" * 64, "e" * 64
+        signed_verdicts = {**policy_catalog["verdicts"], trusted_digest: "trusted"}
+        with patch("all_os_openedr.containment.read_catalog", return_value=(
+            event["openedr_executable_catalog_sha256"], signed_verdicts,
+        )), patch("all_os_openedr.containment.read_local_blocks", return_value=("local", {trusted_digest})) as local:
+            blocked = load_launch_catalog(catalog_path, {}, report, standalone=True)
+            assert blocked[trusted_digest] == blocked[denied_digest] == "untrusted"
+            local.return_value = ("empty", set())
+            rolled_back = load_launch_catalog(catalog_path, {}, report, standalone=True)
+            assert rolled_back[trusted_digest] == "trusted" and rolled_back[denied_digest] == "untrusted"
+            local.side_effect = ValueError("invalid_local_executable_blocks")
+            assert load_launch_catalog(catalog_path, {}, report, standalone=True) is None
+            assert report.call_args.args[1:] == ("blocked", "local_blocks_unavailable")
         expected_catalog.return_value = b"0" * 64 + b"\n"
         assert load_launch_catalog(catalog_path, {}, report, standalone=True) is None
         assert load_launch_catalog(catalog_path, {}, report, target=policy_catalog["target"]) is None
@@ -1933,7 +1946,7 @@ gated_child = (
     "assert gate.recv(1) == b'\\x01'; Path(sys.argv[3]).touch()"
 )
 with TemporaryDirectory() as directory:
-    for outcome in ("approve", "reject", "monitor_exit", "catalog_changed", "catalog_unavailable"):
+    for outcome in ("approve", "reject", "monitor_exit", "catalog_changed", "catalog_unavailable", "local_blocks_changed"):
         marker = Path(directory) / outcome
         auditing = threading.Event()
         finish_audit = threading.Event()
@@ -1949,7 +1962,9 @@ with TemporaryDirectory() as directory:
         def check_startup():
             assert finish_audit.is_set()
             digest = {"catalog_changed": "replaced", "catalog_unavailable": None}.get(outcome, "admitted")
-            with patch("all_os_openedr.containment.read_launch_catalog", return_value=(digest, {})):
+            local_id = "new-local-blocks" if outcome == "local_blocks_changed" else None
+            with patch("all_os_openedr.containment.read_launch_catalog", return_value=(digest, {})), \
+                    patch("all_os_openedr.containment.read_local_blocks", return_value=(local_id, set())):
                 verify_startup_catalog("/etc/fixture-verdicts.json", "admitted", target="test-endpoint")
 
         release, gate = socket.socketpair(socket.AF_UNIX, socket.SOCK_DGRAM)
@@ -1982,7 +1997,7 @@ with TemporaryDirectory() as directory:
                         raise AssertionError("A rejected audit write released the executable")
                 elif outcome == "monitor_exit":
                     assert result.result(5) == -signal.SIGKILL and not marker.exists()
-                elif outcome.startswith("catalog_"):
+                elif outcome.startswith(("catalog_", "local_blocks_")):
                     try:
                         result.result(5)
                     except LaunchAuthorizationRejected as error:

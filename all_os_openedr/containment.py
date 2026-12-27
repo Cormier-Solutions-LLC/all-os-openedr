@@ -28,7 +28,7 @@ from .containment_control import OperatorStopped, stop_control
 from .containment_records import CREATE_EVENT, LIVE_ANCHOR_FIELDS, public_fields
 from .executable import (
     SIGNED_CATALOG, SIGNED_CATALOG_EXPECTED, file_version, inspect_descriptor, read_catalog,
-    read_catalog_payload, shared_catalog_target,
+    read_catalog_payload, read_local_blocks, shared_catalog_target,
 )
 from .file_provenance import visible_text
 from .ima_policy import IMA_ATTRIBUTE, IMA_SHA256_PREFIX, select_filesystem
@@ -770,15 +770,28 @@ def load_launch_catalog(path, event, report, *, target=None, standalone=False):
         report(event, "blocked", "catalog_unavailable")
         return None
     event["openedr_executable_catalog_sha256"] = catalog_id
-    return verdicts
+    try:
+        local_id, blocked = read_local_blocks()
+    except (OSError, ValueError):
+        report(event, "blocked", "local_blocks_unavailable")
+        return None
+    if local_id is not None:
+        event["openedr_executable_local_blocks_sha256"] = local_id
+    return verdicts | dict.fromkeys(blocked, "untrusted")
 
 
-def verify_startup_catalog(path, expected, *, target=None, standalone=False):
+def verify_startup_catalog(path, expected, *, local_expected=None, target=None, standalone=False):
     current, _ = read_launch_catalog(path, target=target, standalone=standalone)
     if current is None:
         raise LaunchAuthorizationRejected("catalog_unavailable")
     if current != expected:
         raise LaunchAuthorizationRejected("catalog_changed")
+    try:
+        local_id, _ = read_local_blocks()
+    except (OSError, ValueError) as error:
+        raise LaunchAuthorizationRejected("local_blocks_unavailable") from error
+    if local_id != local_expected:
+        raise LaunchAuthorizationRejected("local_blocks_changed")
 
 
 def check_verdict(event, verdicts, report, *, path=None):
@@ -878,6 +891,7 @@ def contain_snapshot(snapshot, options, event, report, *, delegated, streams=Non
 
         def check_startup():
             verify_startup_catalog(options.catalog, event["openedr_executable_catalog_sha256"],
+                                   local_expected=event.get("openedr_executable_local_blocks_sha256"),
                                    target=getattr(options, "catalog_target", None), standalone=not delegated)
             check_launch_policy = getattr(options, "check_launch_policy", None)
             if check_launch_policy is not None:
@@ -1034,6 +1048,7 @@ def launch(options, event, *, delegated=False, reporter=None, streams=None, docu
                 report(event, "approved", "catalog_trusted")
                 try:
                     verify_startup_catalog(options.catalog, event["openedr_executable_catalog_sha256"],
+                                           local_expected=event.get("openedr_executable_local_blocks_sha256"),
                                            target=getattr(options, "catalog_target", None), standalone=True)
                 except LaunchAuthorizationRejected as error:
                     report({**event, "openedr_event_id": uuid.uuid4().hex}, "blocked", str(error))

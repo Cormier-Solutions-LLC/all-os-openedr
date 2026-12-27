@@ -225,6 +225,18 @@ The updater verifies the exact bytes and serializes approved writes. It saves th
 
 If the active file becomes unavailable or publication is interrupted, run `sudo all-os-openedr-executable-policy recover` to publish the last verified local checkpoint. This operation runs offline and records its revision and digest. An older or repeated signed revision is still rejected while the active file is missing. Endpoints upgraded from earlier versions create their first checkpoint when they apply their next higher signed revision. If an older installation loses its active file before it has a checkpoint, restore its last verified active catalog from the endpoint's trusted backup before applying a new revision.
 
+#### Block a measured executable from the offline console
+
+Use the SHA-256 from the containment record or `all-os-openedr-response local-launch-info`. Stop any existing instance separately with `local-stop`, then add a block for future managed launches.
+
+```sh
+sudo all-os-openedr-executable-policy local-block --sha256 "$digest"
+sudo all-os-openedr-executable-policy local-blocks
+sudo all-os-openedr-executable-policy local-unblock --sha256 "$digest"
+```
+
+Both broker sockets and the standalone launcher enforce the block, including when a catalog trusts that exact digest. It persists across reboots in `/etc/all-os-openedr-local-blocks.sha256`. Removing a local block restores normal catalog evaluation, including any signed denial. The commands require root and record changes in `/var/log/all-os-openedr-policy/changes.jsonl`. The launch audit includes the local block list fingerprint when a list is installed. This console action covers managed launches. Native execution outside the launchers remains subject to the endpoint's configured kernel policy.
+
 On Debian, enable `sudo systemctl enable all-os-openedr-policy-recovery.service` to retry a pending signed checkpoint at boot. The service runs after local filesystems are available and skips a revision that is already active with matching metadata. If the enrolled execution volume fails to mount or the expected digest and checkpoint disagree, new managed launches stay blocked. Check `journalctl -u all-os-openedr-policy-recovery.service -b` and the policy receipt. Once the volume is available, run `sudo systemctl start all-os-openedr-policy-recovery.service` to retry. If the public digest and checkpoint disagree, inspect the last verified revision before explicitly running `recover` or applying a newer signed policy.
 
 The command writes applied or rejected receipts to `/var/log/all-os-openedr-policy/changes.jsonl`. Create the log with `sudo all-os-openedr-executable-policy status --record` before enabling the packaged [Wazuh localfile stanza](../integrations/wazuh/policy-localfile.xml). Reload the [Wazuh rules](../integrations/wazuh/110100-openedr_rules.xml) on the manager. Rule `110129` records policy receipts and `110130` alerts on rejected updates. Apply the current OpenSearch template to new dedicated indices or add its policy fields to the active index.
