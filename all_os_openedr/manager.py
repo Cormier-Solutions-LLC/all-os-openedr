@@ -269,6 +269,18 @@ class Index:
         }
 
 
+def read_authorizations(path):
+    # A request header is bounded at 64 KiB, so two usable tokens fit under this limit.
+    limit = 128 * 1024
+    with path.open("rb") as stream:
+        contents = stream.read(limit + 1)
+    tokens = tuple(line.strip() for line in contents.strip().split(b"\n"))
+    if (len(contents) > limit or len(tokens) not in (1, 2) or len(set(tokens)) != len(tokens)
+            or any(len(token) < 32 or any(byte < 33 or byte > 126 for byte in token) for token in tokens)):
+        raise ValueError("Provide one or two distinct ASCII management tokens of at least 32 characters")
+    return tuple(b"Bearer " + token for token in tokens)
+
+
 class Manager(BaseHTTPRequestHandler):
     timeout = 5
 
@@ -299,12 +311,16 @@ class Manager(BaseHTTPRequestHandler):
             self.reply(404)
             return
         ready = self.path == "/readyz"
-        if not ready:
-            provided = self.headers.get("Authorization", "").encode("utf-8")
-            if not hmac.compare_digest(provided, self.server.authorization):
-                self.reply(401)
-                return
         try:
+            authorizations = read_authorizations(self.server.token_path)
+            if not ready:
+                provided = self.headers.get("Authorization", "").encode("utf-8")
+                authorized = False
+                for expected in authorizations:
+                    authorized |= hmac.compare_digest(provided, expected)
+                if not authorized:
+                    self.reply(401)
+                    return
             if summary is not None:
                 payload = self.server.index.agent_summary(summary[1], int(summary[2]))
             elif fleet is not None:
@@ -329,12 +345,11 @@ class Manager(BaseHTTPRequestHandler):
 
 
 def main():
-    token = Path(os.environ["MANAGER_TOKEN_FILE"]).read_bytes().strip()
-    if len(token) < 32 or any(byte < 33 or byte > 126 for byte in token):
-        raise ValueError("Provide an ASCII management token of at least 32 characters")
+    token_path = Path(os.environ["MANAGER_TOKEN_FILE"])
+    read_authorizations(token_path)
     index = Index()
     with ThreadingHTTPServer(("0.0.0.0", 8080), Manager) as server:
-        server.authorization = b"Bearer " + token
+        server.token_path = token_path
         server.index = index
         server.serve_forever()
 

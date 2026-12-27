@@ -1,7 +1,8 @@
 name: Fleet
 
 # The manager chart as a Fleet bundle: checked on branch pushes, then main
-# publishes the manager image to GHCR and hands the beta bundle to fleet/beta;
+# publishes the manager image to GHCR and hands the beta bundle to fleet/beta
+# when its GitRepo has been verified to target local-proxmox.
 # release/** does the same for fleet/production. Both wait for this
 # revision's preview checks to pass.
 # pull_request runs fail to start in this repository, so working branches are
@@ -85,9 +86,11 @@ jobs:
           reference=$(docker inspect --format '{{index .RepoDigests 0}}' "$tag")
           echo "digest=${reference#*@}" >> "$GITHUB_OUTPUT"
       - name: Render the bundle
+        if: env.DEPLOY_ENV == 'production' || vars.BETA_FLEET_CLUSTER == 'local-proxmox'
         env: { DIGEST: "${{ steps.image.outputs.digest }}" }
         run: bash scripts/render-fleet.sh "$DEPLOY_ENV" "$DIGEST" "$RUNNER_TEMP/fleet-bundle"
       - name: Push the bundle for Fleet
+        if: env.DEPLOY_ENV == 'production' || vars.BETA_FLEET_CLUSTER == 'local-proxmox'
         env: { GH_TOKEN: "${{ github.token }}" }
         run: |
           set -Eeuo pipefail
@@ -120,3 +123,6 @@ jobs:
           git push -q --force "https://x-access-token:${GH_TOKEN}@github.com/${GITHUB_REPOSITORY}.git" "HEAD:refs/heads/$FLEET_BRANCH"
           printf '## Handed to Fleet\n\n- Source: `%s`\n- Image: `%s@%s`\n- Branch: `%s`\n' \
             "$GITHUB_SHA" "$IMAGE_REPOSITORY" "${{ steps.image.outputs.digest }}" "$FLEET_BRANCH" >> "$GITHUB_STEP_SUMMARY"
+      - name: Report beta handoff status
+        if: env.DEPLOY_ENV == 'beta' && vars.BETA_FLEET_CLUSTER != 'local-proxmox'
+        run: echo 'Published the image. Beta handoff waits for a verified local-proxmox GitRepo target.' >> "$GITHUB_STEP_SUMMARY"

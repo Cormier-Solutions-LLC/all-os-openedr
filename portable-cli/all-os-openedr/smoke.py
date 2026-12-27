@@ -68,8 +68,9 @@ from check_summary import fixture, rows
 sys.path.insert(0, str(Path(__file__).resolve().parents[2]))
 from all_os_openedr.manager import Manager
 secret = "fixture-read-only-manager-token-12345"
-with ThreadingHTTPServer(("127.0.0.1", 0), Manager) as server:
-    server.authorization = ("Bearer " + secret).encode()
+with tempfile.TemporaryDirectory() as token_directory, ThreadingHTTPServer(("127.0.0.1", 0), Manager) as server:
+    server.token_path = Path(token_directory) / "token"
+    server.token_path.write_text(secret, encoding="ascii")
     server.index = index = fixture()
     index.search = lambda size: rows[:size]
     thread = Thread(target=server.serve_forever, daemon=True)

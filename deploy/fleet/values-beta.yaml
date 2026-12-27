@@ -1,4 +1,4 @@
-# Beta (local-hyperv, Fleet branch fleet/beta). Only replicas differ from
+# Beta on local-proxmox (Fleet branch fleet/beta). Only replicas differ from
 # production; the OpenSearch URL, credentials and CA come from the Secret.
 replicaCount: 2
 opensearchSecret: openedr-opensearch   # keys: url, username, password, ca.crt

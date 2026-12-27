@@ -8,7 +8,8 @@ opensearchUrl: ""
 opensearchIndexPrefix: openedr-alerts-v1
 # Required Secret keys are username, password and ca.crt.
 opensearchSecret: ""
-# Required Secret key is token. Use at least 32 random ASCII characters.
+# Required Secret key is token. Use one random ASCII token of at least 32 characters.
+# During rotation, store the old and new tokens on separate lines in the same key.
 managementSecret: ""
 resources:
   requests:
