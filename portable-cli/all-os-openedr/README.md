@@ -46,7 +46,7 @@ installed agent version. A successful empty query cannot establish agent identit
 Fleet reads protection health for 1 to 50 distinct comma-separated Wazuh agent
 IDs from your inventory. Keep leading zeros. Each result includes the supplied
 agent ID, observation time, freshness, last known overall and local health, workspace protection, and signed native approval status. Fleet and per-agent reports show `nativeApprovals` as `denied_approval_present` when a registered approval matches a blocked executable digest. Older managers and observations report `unknown` for unavailable protection fields.
-The `signedStops` field reports whether the endpoint still has a live-stop request for the active signed revision. An agent with no eligible report is returned with unknown health and freshness.
+The `signedStops` field describes stop requests for the active signed revision. The `localStops` field describes saved emergency stops for local executable blocks. Older managers or agents without this field report `unknown`. Review the report's freshness when using either state.
 
 The fleet command includes the requested IDs. For a private file, fleet-export
 keeps the same row order and health fields and omits the IDs. Keep the input
