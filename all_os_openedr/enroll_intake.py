@@ -205,8 +205,8 @@ def has_unmanaged_applications(applications):
     return any("intake_document" not in app for app in applications.values())
 
 
-def set_file_grants(policy, uid, *, document, export):
-    for key, granted in (("document", document), ("export", export)):
+def set_download_grants(policy, uid, **grants):
+    for key, granted in grants.items():
         setting = f"download_{key}_uids"
         uids = set(policy.get(setting, ()))
         uids.discard(uid)
@@ -616,7 +616,7 @@ def withdraw(account):
             policy[f"download_{key}"] = scoped_grants
         else:
             policy.pop(f"download_{key}", None)
-    set_file_grants(policy, uid, document=False, export=False)
+    set_download_grants(policy, uid, document=False, export=False, shell_tools=False)
     for viewer in applications.values():
         viewer["uids"] = [allowed for allowed in viewer["uids"] if allowed != uid]
     write_launch_policy(policy, broker, group, previous=contents)
@@ -995,7 +995,7 @@ def install_workspace_apparmor(folders, *, include_node=False, include_perl=Fals
             "workspaces": len(set(folders)), "node": include_node, "perl": include_perl, "ruby": include_ruby}
 
 
-def download_files(account, *, document, export):
+def update_download_grants(account, **grants):
     contents, policy = stored_policy()
     filesystem, _, catalog, applications, downloads = parse_policy(policy)
     uids = sorted(set(downloads["uids"]))
@@ -1003,14 +1003,14 @@ def download_files(account, *, document, export):
     if (filesystem is None or has_unmanaged_applications(applications) or len(uids) != len(downloads["uids"])
             or not managed_catalog(catalog, downloads) or policy.get("download_intakes") != managed_intakes(uids)
             or uid not in uids or uid in downloads.get("pending_uids", ())):
-        raise ValueError("Activate the selected account in a managed intake enrollment before setting file grants")
+        raise ValueError("Activate the selected account in a managed intake enrollment before setting download grants")
     broker, group = broker_ids(accounts_for_uids(uids))
     published_file(POLICY_PATH, 0o640, gid=broker.pw_gid, read_group=group)
     previous = policy.copy()
-    set_file_grants(policy, uid, document=document, export=export)
+    set_download_grants(policy, uid, **grants)
     if previous != policy:
         write_launch_policy(policy, broker, group, previous=contents)
-    print(json.dumps({"status": "ready", "user": account.pw_name, "document": document, "export": export}))
+    print(json.dumps({"status": "ready", "user": account.pw_name, **grants}))
 
 
 def require_ready_brokers():
@@ -1295,6 +1295,9 @@ def main():
     files.add_argument("user")
     for option in DOWNLOAD_FILE_OPTIONS:
         files.add_argument(f"--{option}", action="store_true", help=f"grant selected file {option} for contained downloads")
+    tools = commands.add_parser("download-shell-tools", help="Grant cat, sort, and wc inside contained shell scripts")
+    tools.add_argument("user")
+    tools.add_argument("--disable", action="store_true", help="withdraw the shell tool grant")
     desktop = commands.add_parser("desktop-downloads", help="Enable automatic desktop containment in one folder")
     desktop.add_argument("user")
     desktop.add_argument("folder")
@@ -1404,7 +1407,9 @@ def main():
                 else:
                     print(render_profile(names, args.allow_executable, args.protect_tree, libraries=args.allow_library))
             elif args.command == "download-files":
-                download_files(account, document=args.document, export=args.export)
+                update_download_grants(account, document=args.document, export=args.export)
+            elif args.command == "download-shell-tools":
+                update_download_grants(account, shell_tools=not args.disable)
             elif args.command == "desktop-downloads":
                 configure_ordinary_folder(account, args.folder, allow_python=args.allow_python, allow_ruby=args.allow_ruby)
             else:

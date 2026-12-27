@@ -59,6 +59,7 @@ BASH_AMD64 = (
     ("/usr/lib/x86_64-linux-gnu/libtinfo.so.6", "/lib/x86_64-linux-gnu/libtinfo.so.6"),
 )
 BASE_RUNTIME_NAMES = {Path(source).name for source, _ in (*GLIBC_AMD64, *BASH_AMD64)}
+SHELL_TOOLS = tuple(Path("/usr/bin") / name for name in ("cat", "sort", "wc"))
 PYTHON_EXECUTABLE = Path("/usr/bin/python3.13")
 PYTHON_STDLIB = Path("/usr/lib/python3.13")
 PYTHON_LIBRARIES = (
@@ -375,6 +376,21 @@ def runtime_library_bindings(libraries):
     return bindings
 
 
+def shell_tool_bindings():
+    bindings = []
+    for path in SHELL_TOOLS:
+        trusted_file(path)
+        mode = path.stat().st_mode
+        if (path.resolve(strict=True) != path or not stat.S_ISREG(mode) or not mode & 0o111
+                or mode & 0o6000 or "security.capability" in os.listxattr(path)):
+            raise ValueError("Shell tools require canonical Debian executables without extra privileges")
+        with path.open("rb") as executable:
+            if executable.read(4) != b"\x7fELF":
+                raise ValueError("Shell tools require Debian ELF executables")
+        bindings.extend(("--ro-bind", str(path), str(path)))
+    return bindings
+
+
 def python_runtime_bindings():
     for path in (PYTHON_EXECUTABLE, PYTHON_STDLIB):
         if path.resolve(strict=True) != path:
@@ -461,7 +477,7 @@ def sealed_inline_entrypoint(entrypoint, fd, switch, name):
 
 
 def sandbox(snapshot, arguments, timeout, script, on_created, *, streams=None, document=None, export=None, cancelled=None,
-            libraries=(), display=None, x11=False, check_startup=None):
+            libraries=(), display=None, x11=False, check_startup=None, shell_tools=False):
     bindings = []
     python = script is not None and script[0] == "python3.13"
     perl = script is not None and script[0] == "perl"
@@ -593,7 +609,13 @@ def sandbox(snapshot, arguments, timeout, script, on_created, *, streams=None, d
             shell, options = script
             permissions = "0444"
             runtime += (("/usr/bin/dash", "/bin/dash"),)
-            shell_setup = ["--setenv", "PATH", "/bin", "--symlink", "dash", "/bin/sh"]
+            if shell_tools:
+                try:
+                    bindings.extend(shell_tool_bindings())
+                except (OSError, ValueError, RuntimeError):
+                    return LAUNCH_FAILED, "shell_tools_unavailable", None
+            shell_setup = ["--setenv", "PATH", "/bin:/usr/bin" if shell_tools else "/bin",
+                           "--symlink", "dash", "/bin/sh"]
             startup = []
             command_source = options == ("command",)
             if shell == "bash" or command_source or source_stdin:
@@ -847,6 +869,9 @@ def contain_snapshot(snapshot, options, event, report, *, delegated, streams=Non
         if script[0] in ("perl", "ruby") and not getattr(options, f"allow_{script[0]}", False):
             report(event, "blocked", "interpreter_not_allowed")
             return LAUNCH_FAILED
+    shell_tools = script is not None and script[0] in ("dash", "bash") and getattr(options, "allow_shell_tools", False)
+    if shell_tools:
+        event["openedr_containment_shell_tools"] = True
     creation = {}
     live_anchor = None
 
@@ -903,7 +928,7 @@ def contain_snapshot(snapshot, options, event, report, *, delegated, streams=Non
                                               streams=streams, document=document, export=export,
                                               cancelled=check_cancelled if control is not None else cancelled,
                                               libraries=libraries, display=display, x11=x11,
-                                              check_startup=check_startup)
+                                              check_startup=check_startup, shell_tools=shell_tools)
         except OperatorStopped:
             report(event, "blocked", "operator_stopped", **creation, openedr_containment_exit_code=LAUNCH_FAILED)
             control.acknowledge()
@@ -1107,6 +1132,7 @@ def main():
     parser.add_argument("--allow-node", action="store_true", help="allow contained Debian Node.js scripts")
     parser.add_argument("--allow-ruby", action="store_true", help="allow contained Debian Ruby scripts")
     parser.add_argument("--allow-perl", action="store_true", help="allow contained Debian base Perl scripts")
+    parser.add_argument("--allow-shell-tools", action="store_true", help="allow cat, sort, and wc inside contained shell scripts")
     parser.add_argument("program", type=Path)
     parser.add_argument("arguments", nargs=argparse.REMAINDER)
     options = parser.parse_args()
