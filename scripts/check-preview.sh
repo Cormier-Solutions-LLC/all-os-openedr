@@ -60,7 +60,7 @@ from all_os_openedr.executable_policy import policy_event, update_catalog
 from all_os_openedr.file_provenance import DFID_NAME, FID, INFO_HEADER, METADATA, NEW_DFID_NAME, OLD_DFID_NAME, ON_DIRECTORY, OVERFLOW, RENAME, FileProvenance, decode_events, mounted_filesystem_uuid
 from all_os_openedr.ima_audit import parse_failure as parse_ima_failure
 from all_os_openedr.ima_policy import IMA_ATTRIBUTE, IMA_SHA256_PREFIX, approve as ima_approve, policy_rules, revoke as ima_revoke, select_filesystem
-from all_os_openedr.launch_broker import DOCUMENT_LENGTH, DOCUMENT_LIMIT, INTAKE_SOCKET_PATH, MAX_MESSAGE, PEER, parse_policy, print_output, probe_broker, read_local_file, read_export, receive_snapshot, receive_message, receive_pipes, save_export, sealed_snapshot, send_descriptors, send_message, service, validate_reply, verify_node_project_members
+from all_os_openedr.launch_broker import DOCUMENT_LENGTH, DOCUMENT_LIMIT, INTAKE_SOCKET_PATH, MAX_MESSAGE, PEER, parse_policy, print_output, probe_broker, read_local_file, read_export, receive_snapshot, receive_message, receive_pipes, save_export, sealed_snapshot, send_descriptors, send_message, service, validate_reply, verify_project_members
 from all_os_openedr.nested_display import validate_host_display, wait_for_display
 from all_os_openedr.manager import ACTIVITY_ROUTE, CONTAINMENT_ROUTE, PROCESSES_ROUTE, Index
 from all_os_openedr.network_trace import MAX_ACCOUNT_EVENTS_PER_SECOND, MAX_ACTOR_EVENTS_PER_SECOND, ObservationBudget
@@ -3271,6 +3271,8 @@ for request in ({"download": "path"}, {"download": True, "application": "fixture
                 {"download": True, "interactive": True, "split_output": True, "node_command": "print", "node_module": True},
                 {"download": True, "interactive": True, "split_output": True, "node_command": "eval", "node_module": 1},
                 {"download": True, "interactive": True, "split_output": True, "node_project": 1},
+                {"download": True, "interactive": True, "split_output": True, "ruby_project": True},
+                {"download": True, "interactive": True, "split_output": True, "ruby_project": True, "ruby_stdin": "-"},
                 {"download": True, "interactive": True, "split_output": True, "node_project": True, "node_stdin": "-"},
                 {"download": True, "interactive": True, "node_repl": True, "rows": False, "columns": 80},
                 {"download": True, "interactive": True, "node_repl": True, "rows": 24, "columns": 80, "arguments": []},
@@ -3401,11 +3403,11 @@ with TemporaryDirectory() as directory:
             client, broker = socket.socketpair()
             with client, broker:
                 send_descriptors(client, b"F", *members)
-                verify_node_project_members(broker, descriptor, directory, os.getuid(), name, identity, files)
+                verify_project_members(broker, descriptor, directory, os.getuid(), name, identity, files)
                 altered = {**files, "local.mjs": b"export const value = 9;\n"}
                 send_descriptors(client, b"F", *members)
                 try:
-                    verify_node_project_members(broker, descriptor, directory, os.getuid(), name, identity, altered)
+                    verify_project_members(broker, descriptor, directory, os.getuid(), name, identity, altered)
                 except ValueError:
                     pass
                 else:
@@ -3439,6 +3441,53 @@ with TemporaryDirectory() as directory:
         sources.close()
         os.close(descriptor)
         os.chdir(previous)
+
+with TemporaryDirectory() as directory:
+    root = Path(directory)
+    entry = root / "main.rb"
+    entry.write_bytes(b"require_relative 'lib/helper'\n")
+    (root / "lib").mkdir()
+    helper = root / "lib/helper.rb"
+    helper.write_bytes(b"VALUE = 42\n")
+    (root / ".local.rb").write_bytes(b"hidden fixture")
+    (root / "secret.txt").write_bytes(b"unselected fixture")
+    descriptor = os.open(root, os.O_PATH | os.O_DIRECTORY | os.O_CLOEXEC)
+    try:
+        identity = file_identity(entry.stat())
+        with ExitStack() as sources:
+            archive, members = capture_project(root, descriptor, entry.name, identity, sources, runtime="ruby")
+            with sealed_snapshot("ruby-project", (archive,)) as snapshot:
+                name, files = read_project(snapshot, runtime="ruby")
+                assert name == "main.rb" and set(files) == {"main.rb", "lib/helper.rb"}
+                try:
+                    read_project(snapshot)
+                except ValueError:
+                    pass
+                else:
+                    raise AssertionError("Accepted a Ruby archive as a Node.js project")
+                client, broker = socket.socketpair()
+                with client, broker:
+                    send_descriptors(client, b"F", *members)
+                    verify_project_members(broker, descriptor, directory, os.getuid(), name, identity, files)
+                options = SimpleNamespace(catalog=None, script_operand="ruby", script_input=("project", name, files))
+                dependency_digest = hashlib.sha256(files["lib/helper.rb"]).hexdigest()
+                with patch("all_os_openedr.containment.load_launch_catalog", return_value={dependency_digest: "untrusted"}), \
+                        patch("all_os_openedr.containment.contain_snapshot") as contain, \
+                        patch("all_os_openedr.containment.emit") as report:
+                    assert launch_download(snapshot, options, {}, reporter=report) == LAUNCH_FAILED
+                    contain.assert_not_called()
+                    assert report.call_args.args[1:] == ("blocked", "catalog_denied")
+                    assert report.call_args.kwargs["openedr_ruby_project_denied_member"] == "lib/helper.rb"
+                files["main.rb"] = b"#!/usr/bin/ruby -rfoo\n"
+                with patch("all_os_openedr.containment.load_launch_catalog", return_value={}), \
+                        patch("all_os_openedr.containment.contain_snapshot") as contain, \
+                        patch("all_os_openedr.containment.emit") as report:
+                    assert launch_download(snapshot, options, {}, reporter=report) == LAUNCH_FAILED
+                    contain.assert_not_called()
+                    assert report.call_args.args[1:] == ("blocked", "unsupported_program")
+    finally:
+        os.close(descriptor)
+
 
 intake_path = f"{policy['filesystem']}/downloads/alex/test"
 intake_request = {"download": True, "intake_path": intake_path}

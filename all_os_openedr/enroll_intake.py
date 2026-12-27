@@ -597,7 +597,8 @@ def withdraw(account):
     if not remaining:
         policy.pop("download_native", None)
     intake = policy["download_intakes"].pop(str(uid))
-    for key in ("download_graphical_folders", "download_workspace_folders", "download_node_project_folders"):
+    for key in ("download_graphical_folders", "download_workspace_folders",
+                "download_node_project_folders", "download_ruby_project_folders"):
         if key in policy:
             policy[key].pop(str(uid), None)
             if not policy[key]:
@@ -622,7 +623,7 @@ def withdraw(account):
 
 
 def configure_ordinary_folder(account, folder, *, allow_python=False, allow_node=None, allow_node_project=None,
-                              allow_perl=None, allow_ruby=None, workspace=False, remove=False):
+                              allow_perl=None, allow_ruby=None, allow_ruby_project=None, workspace=False, remove=False):
     broker, group = broker_ids([account])
     published_file(POLICY_PATH, 0o640, gid=broker.pw_gid, read_group=group)
     contents, policy = stored_policy()
@@ -689,6 +690,8 @@ def configure_ordinary_folder(account, folder, *, allow_python=False, allow_node
             policy["download_node_uids"] = sorted(node_grants)
         else:
             policy.pop("download_node_uids", None)
+    if allow_ruby_project is True:
+        allow_ruby = True
     optional_grants = {}
     update_optional = False
     for runtime, allowed, verify_runtime in (("perl", allow_perl, perl_runtime_bindings),
@@ -709,23 +712,30 @@ def configure_ordinary_folder(account, folder, *, allow_python=False, allow_node
             policy[key] = sorted(current_grants)
         else:
             policy.pop(key, None)
-    projects = policy.get("download_node_project_folders", {})
-    old_projects = projects.get(uid, [])
-    paths = list(old_projects)
-    if allow_node is False:
-        paths.clear()
-    elif (remove or allow_node_project is False) and folder in paths:
-        paths.remove(folder)
-    elif allow_node_project is True and folder not in paths:
-        paths.append(folder)
-    if paths:
-        projects[uid] = paths
-    else:
-        projects.pop(uid, None)
-    if projects:
-        policy["download_node_project_folders"] = projects
-    else:
-        policy.pop("download_node_project_folders", None)
+    update_projects = False
+    enrolled_projects = {}
+    for runtime, allowed, allow_project in (("node", allow_node, allow_node_project),
+                                            ("ruby", allow_ruby, allow_ruby_project)):
+        key = f"download_{runtime}_project_folders"
+        projects = policy.get(key, {})
+        old_paths = projects.get(uid, [])
+        paths = list(old_paths)
+        if allowed is False:
+            paths.clear()
+        elif (remove or allow_project is False) and folder in paths:
+            paths.remove(folder)
+        elif allow_project is True and folder not in paths:
+            paths.append(folder)
+        if paths:
+            projects[uid] = paths
+        else:
+            projects.pop(uid, None)
+        if projects:
+            policy[key] = projects
+        else:
+            policy.pop(key, None)
+        update_projects |= old_paths != paths
+        enrolled_projects[runtime] = folder in paths
     enforce = not remove
     if enforce:
         launch_policy_contents(policy)
@@ -735,15 +745,16 @@ def configure_ordinary_folder(account, folder, *, allow_python=False, allow_node
         install_workspace_apparmor(workspace_folders, include_node="node" in runtimes, include_perl="perl" in runtimes,
                                    include_ruby="ruby" in runtimes,
                                    preserve_folders=True)
-    if before != folders.get(uid) or enable_python or update_node or update_optional or paths != old_projects:
+    if before != folders.get(uid) or enable_python or update_node or update_optional or update_projects:
         write_launch_policy(policy, broker, group, previous=contents)
     elif enforce:
         # Repair the terminal scope if an earlier attempt saved the policy and stopped before publishing it.
         publish_terminal_scope(policy)
     print(json.dumps({"status": "removed" if remove else "ready", "workspace" if workspace else "desktop_downloads": folder,
                       "download_python": enable_python or account.pw_uid in grants,
-                      "download_node": account.pw_uid in node_grants, "node_project": folder in paths,
-                      "download_perl": optional_grants["perl"], "download_ruby": optional_grants["ruby"]}))
+                      "download_node": account.pw_uid in node_grants, "node_project": enrolled_projects["node"],
+                      "download_perl": optional_grants["perl"], "download_ruby": optional_grants["ruby"],
+                      "ruby_project": enrolled_projects["ruby"]}))
 
 
 def use_signed_catalog():
@@ -1203,6 +1214,10 @@ def main():
                               help="allow automatic Node.js project snapshots from this workspace root")
     scope_action.add_argument("--deny-node-project", dest="allow_node_project", action="store_false",
                               help="withdraw Node.js project snapshot permission for this workspace")
+    scope_action.add_argument("--allow-ruby-project", action="store_true", default=None,
+                              help="allow Ruby source snapshots from this workspace root")
+    scope_action.add_argument("--deny-ruby-project", dest="allow_ruby_project", action="store_false",
+                              help="withdraw Ruby project snapshot permission for this workspace")
     scope_action.add_argument("--allow-perl", action="store_true", default=None,
                               help="allow sandboxed base Perl for this enrolled account")
     scope_action.add_argument("--deny-perl", dest="allow_perl", action="store_false",
@@ -1292,7 +1307,8 @@ def main():
                 configure_ordinary_folder(account, args.folder, allow_python=args.allow_python, allow_ruby=args.allow_ruby)
             else:
                 configure_ordinary_folder(account, args.folder, allow_python=args.allow_python, allow_node=args.allow_node,
-                                          allow_node_project=args.allow_node_project, allow_perl=args.allow_perl, allow_ruby=args.allow_ruby,
+                                          allow_node_project=args.allow_node_project, allow_perl=args.allow_perl,
+                                          allow_ruby=args.allow_ruby, allow_ruby_project=args.allow_ruby_project,
                                           workspace=True, remove=args.remove)
     except KeyboardInterrupt:
         parser.exit(130, "all-os-openedr-enroll-intake: interrupted\n")
