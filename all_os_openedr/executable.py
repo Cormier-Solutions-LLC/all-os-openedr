@@ -24,6 +24,7 @@ POLICY_SIGNER = re.compile(r"[a-zA-Z0-9][a-zA-Z0-9_.@-]{0,63}")
 MAX_POLICY_REVISION = (1 << 53) - 1
 SIGNED_CATALOG = Path("/etc/all-os-openedr-executable-verdicts.json")
 LOCAL_BLOCKS = Path("/etc/all-os-openedr-local-blocks.sha256")
+LOCAL_BLOCKS_REQUIRED = LOCAL_BLOCKS.with_suffix(".required")
 SIGNED_CATALOG_TARGET = SIGNED_CATALOG.with_suffix(".target")
 SIGNED_CATALOG_EXPECTED = SIGNED_CATALOG.with_suffix(".expected")
 SIGNED_CATALOG_ENROLLMENT = Path("/etc/all-os-openedr/executable-policy.json")
@@ -85,8 +86,12 @@ def read_catalog_record(path):
 def read_local_blocks():
     try:
         contents = read_catalog_payload(LOCAL_BLOCKS)
-    except FileNotFoundError:
-        return None, set()
+    except FileNotFoundError as error:
+        try:
+            LOCAL_BLOCKS_REQUIRED.lstat()
+        except FileNotFoundError:
+            return None, set()
+        raise ValueError("required_local_executable_blocks_missing") from error
     digests = contents.decode("ascii").splitlines()
     if any(not SHA256.fullmatch(digest) for digest in digests) or len(set(digests)) != len(digests):
         raise ValueError("invalid_local_executable_blocks")

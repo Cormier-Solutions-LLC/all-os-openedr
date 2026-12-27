@@ -17,7 +17,8 @@ from pathlib import Path
 
 from .apparmor_policy import trusted_file
 from .executable import (
-    LOCAL_BLOCKS, MAX_CATALOG_SIZE, POLICY_TARGET, SHA256, SIGNED_CATALOG, SIGNED_CATALOG_ENROLLMENT, SIGNED_CATALOG_EXPECTED,
+    LOCAL_BLOCKS, LOCAL_BLOCKS_REQUIRED, MAX_CATALOG_SIZE, POLICY_TARGET, SHA256, SIGNED_CATALOG,
+    SIGNED_CATALOG_ENROLLMENT, SIGNED_CATALOG_EXPECTED,
     SIGNED_CATALOG_TARGET,
     file_version, parse_catalog, read_catalog_payload, read_catalog_record, read_catalog_target, read_local_blocks,
     unique_fields,
@@ -291,7 +292,7 @@ def reconcile_local_blocks(blocked):
 def update_local_blocks(action, digest, log):
     if not SHA256.fullmatch(digest):
         raise Rejected("Expected a lowercase SHA-256 digest")
-    _, blocked = read_local_blocks()
+    local_id, blocked = read_local_blocks()
     changed = (digest in blocked) != (action == "local-block")
     if changed:
         if action == "local-block":
@@ -301,6 +302,12 @@ def update_local_blocks(action, digest, log):
         payload = "".join(digest + "\n" for digest in sorted(blocked)).encode("ascii")
         if len(payload) > MAX_CATALOG_SIZE:
             raise Rejected("Local executable block list is full")
+    if (changed or local_id is not None) and not os.path.lexists(LOCAL_BLOCKS_REQUIRED):
+        # Persist the requirement before replacing the list so a missing file
+        # during or after publication cannot be treated as an empty policy.
+        update_catalog(b"required\n", destination=LOCAL_BLOCKS_REQUIRED)
+        sync_directory(LOCAL_BLOCKS_REQUIRED.parent)
+    if changed:
         update_catalog(payload, destination=LOCAL_BLOCKS)
         sync_directory(LOCAL_BLOCKS.parent)
     revoked = None
