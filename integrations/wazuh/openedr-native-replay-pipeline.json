@@ -1,12 +1,14 @@
 {
-  "description": "Assign a stable shared Wazuh document ID to a normalized OpenEDR event",
+  "description": "Deduplicate byte-identical native Wazuh alerts from OpenEDR",
   "processors": [
     {
-      "script": {
+      "fingerprint": {
         "tag": "openedr-native-replay-v1",
-        "lang": "painless",
-        "if": "ctx.data instanceof Map && ctx.agent instanceof Map && ctx.data.openedr_source == 'all-os-openedr' && (ctx.data.openedr_schema == 1 || ctx.data.openedr_schema == '1')",
-        "source": "def agent = ctx.agent.id; def event = ctx.data.openedr_event_id; if (agent instanceof String && agent.length() > 0 && agent.length() <= 16 && event instanceof String && event.length() > 0 && event.length() <= 96) ctx._id = 'openedr-v1-' + agent.length() + '-' + agent + '-' + event;"
+        "fields": ["agent.id", "message"],
+        "hash_method": "SHA-256@2.16.0",
+        "target_field": "_id",
+        "if": "ctx.message instanceof String && ctx.data instanceof Map && ctx.agent instanceof Map && ctx.data.openedr_source == 'all-os-openedr' && (ctx.data.openedr_schema == 1 || ctx.data.openedr_schema == '1') && ctx.agent.id instanceof String && ctx.agent.id.length() > 0 && ctx.agent.id.length() <= 16 && ctx.data.openedr_event_id instanceof String && ctx.data.openedr_event_id.length() > 0 && ctx.data.openedr_event_id.length() <= 96",
+        "ignore_failure": true
       }
     }
   ]
