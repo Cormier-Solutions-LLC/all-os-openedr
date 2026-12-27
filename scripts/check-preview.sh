@@ -3869,7 +3869,8 @@ with TemporaryDirectory() as temporary:
         def run_viewer(options, event, *, reporter, **io):
             assert options.require_trusted
             assert options.arguments == viewer["arguments"]
-            assert os.pread(io["document"], DOCUMENT_LIMIT, 0) == b"Selected document"
+            assert len(io["documents"]) == 1
+            assert os.pread(io["documents"][0], DOCUMENT_LIMIT, 0) == b"Selected document"
             assert "export" not in io
             assert options.timeout == (120 if "display" in io else 30)
             if "display" in io:
@@ -3888,6 +3889,10 @@ with TemporaryDirectory() as temporary:
                 (document_request, True, viewer_policy, "delegated_launch"),
                 (document_request, False, viewer_policy, "invalid_request"),
                 ({"application": "viewer", "document": True}, False, viewer_policy, "intake_document_not_allowed"),
+                ({**document_request, "document_count": 2}, True, viewer_policy, "invalid_request"),
+                ({"application": "viewer", "document_count": 2}, False, viewer_policy, "invalid_request"),
+                ({"application": "viewer", "document": True, "document_count": 3}, False, viewer_policy, "invalid_request"),
+                ({"application": "viewer", "document": True, "document_count": 2.0}, False, viewer_policy, "invalid_request"),
                 ({**document_request, "viewer_ready": True}, True, viewer_policy, "invalid_request"),
                 ({**document_request, "graphical": True, "viewer_ready": False}, True, viewer_policy, "invalid_request"),
                 ({**document_request, "graphical": True, "viewer_session_seconds": 120}, True, viewer_policy, "invalid_request"),
