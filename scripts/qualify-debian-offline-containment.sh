@@ -78,10 +78,11 @@ cleanup() {
         if [ -n "$fixture" ]; then
             runuser -u "$account" -- rm -f -- "$fixture/canary" "$fixture/mutation" "$fixture/mutation.renamed" "$fixture/mutation.created"
             runuser -u "$account" -- rm -f -- "$fixture/mutation.saved" "$fixture/mutation.staged"
+            runuser -u "$account" -- rm -f -- "$fixture/mutation.mapped"
             runuser -u "$account" -- rmdir -- "$fixture"
         fi
     done
-    rm -f -- "$work/canary.c" "$work/canary" "$work/observe-timeout.py" "$work/baseline" "$work/expected" \
+    rm -f -- "$work/canary.c" "$work/canary" "$work/observe-timeout.py" "$work/baseline" "$work/expected" "$work/mapped" \
         "$work/unknown.json" "$work/denied.json" "$work/approved.json" \
         "$work/unknown.log" "$work/timeout.log" "$work/denied.log" "$work/approved.log" "$work/unavailable.log" "$work/backend.log"
     rmdir -- "$work"
@@ -99,11 +100,13 @@ local_mutation="$local_fixture/mutation"
 share_mutation="$share_fixture/mutation"
 printf 'original\n' > "$work/baseline"
 printf 'original\napproved\n' > "$work/expected"
-chmod 0644 "$work/baseline" "$work/expected"
+printf 'Original\n' > "$work/mapped"
+chmod 0644 "$work/baseline" "$work/expected" "$work/mapped"
 for target in "$local_file" "$share_file" "$local_mutation" "$share_mutation"; do
     runuser -u "$account" -- sh -c 'cat > "$1"' sh "$target" < "$work/baseline"
 done
 for target in "$local_mutation" "$share_mutation"; do
+    runuser -u "$account" -- sh -c 'cat > "$1"' sh "$target.mapped" < "$work/baseline"
     runuser -u "$account" -- sh -c 'cat > "$1"' sh "$target.saved" < "$work/baseline"
     runuser -u "$account" -- sh -c 'cat > "$1"' sh "$target.staged" < "$work/expected"
 done
@@ -124,6 +127,7 @@ cat > "$work/canary.c" <<'C'
 #include <stdio.h>
 #include <stdlib.h>
 #include <string.h>
+#include <sys/mman.h>
 #include <sys/prctl.h>
 #include <sys/socket.h>
 #include <sys/stat.h>
@@ -192,6 +196,33 @@ static int check_atomic_save(const char *path, int approved)
     return approved ? result == 0 : rejected(result);
 }
 
+static int check_shared_mapping(const char *path, int approved)
+{
+    char mapped[PATH_MAX];
+    int length = snprintf(mapped, sizeof(mapped), "%s.mapped", path);
+    if (length < 0 || (size_t)length >= sizeof(mapped))
+        return 0;
+
+    int fd = open(mapped, O_RDWR);
+    if (fd < 0)
+        return !approved && rejected(fd);
+
+    char *bytes = mmap(NULL, 1, PROT_READ | PROT_WRITE, MAP_SHARED, fd, 0);
+    if (bytes == MAP_FAILED) {
+        int denied = rejected(-1);
+        close(fd);
+        return !approved && denied;
+    }
+    int persisted = 0;
+    if (approved) {
+        bytes[0] = 'O';
+        persisted = msync(bytes, 1, MS_SYNC) == 0 && fsync(fd) == 0;
+    }
+    int unmapped = munmap(bytes, 1);
+    int closed = close(fd);
+    return persisted && unmapped == 0 && closed == 0;
+}
+
 static int isolated(const char *local, const char *share, pid_t peer, const char *local_mutation,
                     const char *share_mutation)
 {
@@ -209,7 +240,8 @@ static int isolated(const char *local, const char *share, pid_t peer, const char
     }
     if (!check_mutations(local_mutation, 0) || !check_mutations(share_mutation, 0) ||
         !check_creation(local_mutation, 0) || !check_creation(share_mutation, 0) ||
-        !check_atomic_save(local_mutation, 0) || !check_atomic_save(share_mutation, 0))
+        !check_atomic_save(local_mutation, 0) || !check_atomic_save(share_mutation, 0) ||
+        !check_shared_mapping(local_mutation, 0) || !check_shared_mapping(share_mutation, 0))
         return 0;
     if (kill(peer, 0) != -1 || errno != ESRCH)
         return 0;
@@ -235,7 +267,8 @@ int main(int argc, char **argv)
         return !(append(argv[2]) == 1 && append(argv[3]) == 1 &&
                  check_mutations(argv[5], 1) && check_mutations(argv[6], 1) &&
                  check_creation(argv[5], 1) && check_creation(argv[6], 1) &&
-                 check_atomic_save(argv[5], 1) && check_atomic_save(argv[6], 1));
+                 check_atomic_save(argv[5], 1) && check_atomic_save(argv[6], 1) &&
+                 check_shared_mapping(argv[5], 1) && check_shared_mapping(argv[6], 1));
     }
     if (!isolated(argv[2], argv[3], peer, argv[5], argv[6]))
         return 1;
@@ -353,6 +386,7 @@ compare_mutations() {
         runuser -u "$account" -- test ! -e "$path.created"
         runuser -u "$account" -- cmp -- "$work/baseline" "$path.saved"
         runuser -u "$account" -- cmp -- "$work/expected" "$path.staged"
+        runuser -u "$account" -- cmp -- "$work/baseline" "$path.mapped"
     done
     if [ -n "$backing_fixture" ]; then
         cmp -- "$work/baseline" "$backing_fixture/mutation"
@@ -360,6 +394,7 @@ compare_mutations() {
         test ! -e "$backing_fixture/mutation.created"
         cmp -- "$work/baseline" "$backing_fixture/mutation.saved"
         cmp -- "$work/expected" "$backing_fixture/mutation.staged"
+        cmp -- "$work/baseline" "$backing_fixture/mutation.mapped"
     fi
 }
 
@@ -396,6 +431,7 @@ for path in "$local_mutation" "$share_mutation"; do
     runuser -u "$account" -- cmp -- "$work/baseline" "$path.created"
     runuser -u "$account" -- test ! -e "$path.staged"
     runuser -u "$account" -- cmp -- "$work/expected" "$path.saved"
+    runuser -u "$account" -- cmp -- "$work/mapped" "$path.mapped"
 done
 if [ -n "$backing_fixture" ]; then
     test ! -e "$backing_fixture/mutation"
@@ -403,6 +439,7 @@ if [ -n "$backing_fixture" ]; then
     cmp -- "$work/baseline" "$backing_fixture/mutation.created"
     test ! -e "$backing_fixture/mutation.staged"
     cmp -- "$work/expected" "$backing_fixture/mutation.saved"
+    cmp -- "$work/mapped" "$backing_fixture/mutation.mapped"
     echo "The server backing files agreed with the mounted share after every verdict."
 fi
 
@@ -448,4 +485,5 @@ echo "The contained app and child could not truncate, rename, or delete either p
 echo "The approved control truncated, renamed, and deleted the same canaries on both filesystems."
 echo "The contained app and child could not create new files in either protected directory. The approved control could."
 echo "The contained app and child could not replace protected files with an atomic save. The approved control could."
+echo "The contained app and child could not open a writable shared mapping on either filesystem. The approved control persisted a mapped write on both."
 echo "The launcher set NoNewPrivileges for the approved app, the contained app, and its child."
