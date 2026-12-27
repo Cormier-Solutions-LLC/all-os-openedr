@@ -5190,10 +5190,13 @@ with tempfile.TemporaryDirectory() as directory:
     launch_policy = Path(directory) / "launch.json"
     launch_policy.touch()
     saved_policy = Path(directory) / "all-os-openedr-workspace"
+    checkpoint = Path(directory) / "workspace-checkpoint"
     saved_policy.write_text(ruby_profile + "\n")
     with (patch.object(enrollment, "POLICY_PATH", launch_policy),
           patch.object(enrollment, "WORKSPACE_POLICY", saved_policy),
-          patch.object(enrollment, "trusted_file"), patch.object(enrollment, "published_file"),
+          patch.object(enrollment, "WORKSPACE_CHECKPOINT", checkpoint),
+          patch.object(enrollment, "save_workspace_checkpoint") as save,
+          patch.object(enrollment, "trusted_file"), patch.object(enrollment, "published_file") as publish,
           patch.object(enrollment, "stored_policy", return_value=(b"", {})),
           patch.object(enrollment, "parse_policy", return_value=(None, None, None, {}, {"folders": {"1000": ["/home/alex/Apps"]}})),
           patch.object(enrollment, "workspace_apparmor_scope", return_value=(["/home/alex/Apps/Child"], {"ruby"})),
@@ -5204,6 +5207,9 @@ with tempfile.TemporaryDirectory() as directory:
         assert [call.args for call in load.call_args_list] == [
             ("--skip-kernel-load", saved_policy.read_bytes()), ("--add", saved_policy.read_bytes()),
         ]
+        saved = saved_policy.read_bytes()
+        save.assert_called_once_with(saved)
+        checkpoint.write_bytes(saved)
         stock_label = "all-os-openedr-workspace-stock (enforce)"
         active.return_value = enrollment.workspace_profile_labels() - {stock_label}
         missing_policy = ("\n\n".join(ruby_profile.split("\n\n")[:2]) + "\n").encode()
@@ -5238,6 +5244,17 @@ with tempfile.TemporaryDirectory() as directory:
             else:
                 raise AssertionError("Recovery accepted an unexpected profile mode or modified workspace policy")
         load.assert_not_called()
+        active.return_value = set()
+        saved_policy.unlink()
+        load.reset_mock()
+        publish.reset_mock()
+        enrollment.restore_workspace_apparmor()
+        assert publish.call_args_list == [call(checkpoint, 0o600), call(saved_policy, 0o644, contents=saved)]
+        assert [item.args for item in load.call_args_list] == [("--skip-kernel-load", saved), ("--add", saved)]
+        override.touch()
+        publish.reset_mock()
+        enrollment.restore_workspace_apparmor()
+        publish.assert_not_called()
 
 with tempfile.TemporaryDirectory() as directory:
     launch_policy = Path(directory) / "launch.json"
