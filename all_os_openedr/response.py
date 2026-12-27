@@ -25,7 +25,7 @@ from datetime import datetime, timezone
 from pathlib import Path, PurePosixPath
 
 from .apparmor_policy import trusted_file
-from .containment_control import CONTROL_DIRECTORY, INFO, INFO_LIMIT, STOP, STOPPED, peer_uid
+from .containment_control import CONTROL_DIRECTORY, INFO, INFO_LIMIT, STOP, STOPPED, peer_uid, read_control_record
 from .executable import SHA256, file_version, inspect_descriptor
 from .file_provenance import actor_snapshot
 from .ima_policy import open_candidate, select_filesystem
@@ -752,22 +752,7 @@ def apply_containment_stop(request, *, allowed=False):
 
 
 def inspect_containment_launch(launch_id):
-    broker_uid = pwd.getpwnam("openedr-broker").pw_uid
-    with socket.socket(socket.AF_UNIX, socket.SOCK_STREAM) as channel:
-        channel.settimeout(2)
-        try:
-            channel.connect(str(CONTROL_DIRECTORY / launch_id))
-        except (FileNotFoundError, ConnectionRefusedError):
-            raise ValueError("launch_not_running") from None
-        require(broker_uid != 0 and peer_uid(channel) == broker_uid, "unexpected_containment_broker")
-        channel.sendall(INFO)
-        with channel.makefile("rb") as stream:
-            payload = stream.readline(INFO_LIMIT + 1)
-    require(0 < len(payload) <= INFO_LIMIT and payload.endswith(b"\n"), "launch_details_unavailable")
-    try:
-        info = json.loads(payload)
-    except (ValueError, RecursionError):
-        raise ValueError("invalid_launch_details") from None
+    info = read_control_record(launch_id, INFO, INFO_LIMIT)
     fields(info, {"launch_id", "requester_uid", "application", "sha256", "verdict",
                   "interpreter", "python_module", "sandbox_pid"}, "invalid_launch_details")
     require(info["launch_id"] == launch_id and matches(SHA256, info["sha256"])

@@ -510,6 +510,8 @@ With both lifecycle and containment audit collection enabled, use `--timeline` t
 sudo all-os-openedr-containment-evidence LAUNCH_ID --timeline
 ```
 
+For a still-running brokered launch, add `--live` to authenticate the local containment broker and recover its acknowledged sandbox creation record. This allows the timeline to use retained lifecycle and Audit events after the creation record rotates out of the local launch log. The response reports `anchor_source: live_broker` and marks the result partial when it recovers a missing anchor. The command refuses conflicting creation records and keeps the normal evidence limits and redaction. It requires root and works while Wazuh is offline. For ended launches, the ordinary timeline uses the remaining retained records.
+
 #### Use the launcher with a kernel-protected execution volume
 
 Apply the [IMA volume policy](#kernel-execution-approval-on-a-managed-volume) before deploying this service. Read the chosen ext4 volume's UUID with `findmnt -nr -o UUID --mountpoint /srv/openedr-exec`. Put that value in the launcher command and require the mount in the unit. The example replaces the service's previous launch command.

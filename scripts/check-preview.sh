@@ -42,6 +42,7 @@ from all_os_openedr.apparmor_policy import (
 )
 from all_os_openedr.agent import PLUGINS
 from all_os_openedr.console_terminal import TerminalOutput, valid_dimensions
+from all_os_openedr.containment_records import LIVE_ANCHOR_FIELDS, public_fields
 from all_os_openedr.application_protocols import FTPRequests, HTTPRequests, PATH_LIMIT
 from all_os_openedr.audit_rules import config_target, executable, login_uid, render_config_rules, render_rules
 from all_os_openedr.containment import AuditUnavailable, IMMUTABLE_SEALS, LAUNCH_FAILED, has_volume_approval, launch, launch_download, namespace_status, run_backend, sandbox_identity, script_runtime
@@ -2183,6 +2184,43 @@ with patch.object(containment_lookup, "retained_records", side_effect=[
     assert local_tree["status"] == "observed" and local_tree["partial"] and not local_tree["truncated"]
     assert [node["openedr_process_id"] for node in local_tree["processes"]] == [root_id, child_id, grandchild_id]
     assert len(local_tree["events"]) == 1 and "openedr_executable_path" not in local_tree["events"][0]
+
+live_anchor = public_fields({**local_anchor, "openedr_event_id": "8" * 32,
+                             "openedr_containment_audit_session": 17}, LIVE_ANCHOR_FIELDS)
+with patch.object(containment_lookup, "read_control_record", return_value=live_anchor):
+    assert containment_lookup.read_live_anchor(launch_id) == live_anchor
+    try:
+        containment_lookup.read_live_anchor("f" * 32)
+    except ValueError:
+        pass
+    else:
+        raise AssertionError("Accepted a live anchor for a different launch")
+live_activity = {**endpoint, "openedr_source": "all-os-openedr", "openedr_event": "executable.sandbox_activity",
+                 "openedr_uid": 999, "openedr_pid": 302, "openedr_containment_audit_session": 17,
+                 "openedr_containment_activity_file_access": "write", "openedr_containment_activity_result": "failed"}
+
+
+def live_records(path, matches, limit, **_kwargs):
+    if path == containment_lookup.LIFECYCLE_LOG:
+        return [event for event in local_events if matches(event)][:limit], False
+    foreign_activity = {**live_activity, "openedr_containment_audit_session": 18}
+    return [event for event in (live_activity, foreign_activity) if matches(event)][:limit], False
+
+
+with patch.object(containment_lookup, "retained_records", side_effect=live_records), \
+        patch.object(containment_lookup, "read_launches", return_value=([], False)) as launches:
+    restored = containment_lookup.lookup_timeline(launch_id, live_anchor=live_anchor)
+    assert restored["anchor_source"] == "live_broker" and restored["partial"] and restored["audit_status"] == "observed"
+    assert restored["process_tree_status"] == "observed" and restored["root_process_id"] == root_id
+    assert sum(row["openedr_event"] == "executable.sandbox_activity" for row in restored["timeline"]) == 1
+    assert restored["launch"][0]["openedr_event_id"] == live_anchor["openedr_event_id"]
+    assert "openedr_executable_path" not in restored["launch"][0]
+    launches.return_value = ([live_anchor], False)
+    retained = containment_lookup.lookup_timeline(launch_id, live_anchor=live_anchor)
+    assert retained["anchor_source"] == "retained" and not retained["partial"]
+    launches.return_value = ([{**live_anchor, "openedr_containment_audit_session": 18}], False)
+    refused = containment_lookup.lookup_timeline(launch_id, live_anchor=live_anchor)
+    assert refused["status"] == "ambiguous_launch" and not refused["timeline"]
 
 old_lifetime, new_lifetime = "a" * 64, "b" * 64
 birth = {"openedr_event": "process.fork", "openedr_pid": 71}
