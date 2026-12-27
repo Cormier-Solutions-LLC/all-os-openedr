@@ -2106,7 +2106,16 @@ def client_main(args=None, *, input_enabled=True, expected_document=None, report
                 selection = directory, stream.fileno()
             connection = stack.enter_context(socket.socket(socket.AF_UNIX, socket.SOCK_STREAM))
             connection.settimeout(3)
-            connection.connect(INTAKE_SOCKET_PATH if intake_path is not None or intake_document is not None else SOCKET_PATH)
+            protected_intake = intake_path is not None or intake_document is not None
+            broker_name = "protected intake" if protected_intake else "local launch"
+            try:
+                connection.connect(INTAKE_SOCKET_PATH if protected_intake else SOCKET_PATH)
+            except PermissionError:
+                print(f"OpenEDR {broker_name} broker access denied", file=sys.stderr)
+                return LAUNCH_FAILED
+            except OSError:
+                print(f"OpenEDR {broker_name} broker unavailable", file=sys.stderr)
+                return LAUNCH_FAILED
             request = {"download": True} if options.download is not None else {"application": options.application}
             if intake_path is not None:
                 request["intake_path"] = intake_path

@@ -15,6 +15,8 @@ import subprocess
 
 
 UNITS = ("wazuh-agent.service", "wazuh-manager.service")
+LAUNCH_SOCKET = "all-os-openedr-launch.socket"
+INTAKE_SOCKET = "all-os-openedr-intake.socket"
 POLICY = Path("/etc/all-os-openedr-launch.json")
 BASH = "/usr/bin/all-os-openedr-bash"
 STOCK_BASH = "/usr/bin/bash"
@@ -74,7 +76,7 @@ def mount_details(path):
 @contextmanager
 def host_process(as_user):
     with subprocess.Popen(
-        (*as_user, STOCK_BASH, "-c", 'printf "%s\\n" "$$"; exec /usr/bin/sleep 90'),
+        (*as_user, STOCK_BASH, "-c", 'printf "%s\\n" "$$"; exec /usr/bin/sleep 180'),
         stdout=subprocess.PIPE, stderr=subprocess.DEVNULL, start_new_session=True,
     ) as process:
         try:
@@ -109,7 +111,7 @@ def write_file(as_user, path, contents, *, executable=False):
         run(*as_user, "/usr/bin/chmod", "0700", str(path), check=True)
 
 
-def qualify(account, workspace, local, share):
+def qualify(account, workspace, local, share, *, socket_recovery=False):
     if os.geteuid() != 0 or not Path("/etc/debian_version").read_text().startswith("13."):
         raise ValueError("Run as root on the disposable Debian 13 test endpoint")
     offline()
@@ -184,11 +186,16 @@ def qualify(account, workspace, local, share):
         expected = [f"{actor} {operation} denied" for actor in ("parent", "child")
                     for operation in ("local read", "local write", "share read", "share write",
                                       "loopback connection", "host process check")]
-        for route, program, _ in launches:
+        def check_launch(route, program, *, unavailable=None):
             result = run(*as_user, BASH, "--noprofile", "--norc", "-c", '"$@"', "openedr-test",
                          str(program), *operands, stdin=subprocess.DEVNULL, text=True)
-            if (result.returncode != 37 or result.stdout.splitlines() != expected
-                    or "isolated catalog_unknown " not in result.stderr):
+            if unavailable:
+                matched = (result.returncode == 125 and not result.stdout
+                           and result.stderr.splitlines() == [f"OpenEDR {unavailable} broker unavailable"])
+            else:
+                matched = (result.returncode == 37 and result.stdout.splitlines() == expected
+                           and "isolated catalog_unknown " in result.stderr)
+            if not matched:
                 raise RuntimeError(f"{route} failed with exit {result.returncode}\n"
                                    f"{result.stdout}\n{result.stderr}")
             run(*as_user, STOCK_BASH, "-c", 'kill -0 "$1"', "control", str(pid), check=True)
@@ -198,7 +205,33 @@ def qualify(account, workspace, local, share):
                         for path in canaries]
             if observed != initial:
                 raise RuntimeError(f"{route} changed protected files")
-            print(f"{route}: denied file reads and writes, loopback access, and the host process check on ext4 and {protocol}.")
+            if unavailable:
+                print(f"{route}: {unavailable} broker unavailable; script did not run on ext4 and {protocol}.")
+            else:
+                print(f"{route}: denied file reads and writes, loopback access, and the host process check on ext4 and {protocol}.")
+
+        for route, program, _ in launches:
+            check_launch(route, program)
+        if socket_recovery:
+            for unit in (LAUNCH_SOCKET, INTAKE_SOCKET):
+                run("systemctl", "is-active", "--quiet", unit, check=True)
+            for unit, folder, broker in ((LAUNCH_SOCKET, ordinary, "local launch"),
+                                         (INTAKE_SOCKET, protected, "protected intake")):
+                offline()
+                try:
+                    run("systemctl", "stop", unit, check=True)
+                    state = run("systemctl", "show", "-p", "ActiveState", "--value", unit, check=True, text=True)
+                    if state.stdout.strip() != "inactive":
+                        raise RuntimeError(f"{unit} did not stop on the test endpoint")
+                    for route, program, _ in launches:
+                        check_launch(route, program, unavailable=broker if program.parent == folder else None)
+                finally:
+                    run("systemctl", "start", unit, check=True)
+                run("systemctl", "is-active", "--quiet", unit, check=True)
+                for route, program, _ in launches:
+                    if program.parent == folder:
+                        check_launch(route + " after recovery", program)
+            print(f"Independent launch socket outages and recovery passed on ext4 and {protocol} with Wazuh offline.")
     offline()
     print(f"Both direct text launch routes passed on ext4 and {protocol} with Wazuh offline.")
     print(f"Both direct Bash shebang launch routes passed on ext4 and {protocol} with Wazuh offline.")
@@ -207,10 +240,11 @@ def qualify(account, workspace, local, share):
 def main():
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument("account")
+    parser.add_argument("--socket-recovery", action="store_true", help="stop and restore each launch socket on the disposable endpoint")
     for name in ("workspace", "local", "share"):
         parser.add_argument(name, type=lambda value: Path(value).resolve(strict=True))
     args = parser.parse_args()
-    qualify(args.account, args.workspace, args.local, args.share)
+    qualify(args.account, args.workspace, args.local, args.share, socket_recovery=args.socket_recovery)
 
 
 if __name__ == "__main__":
