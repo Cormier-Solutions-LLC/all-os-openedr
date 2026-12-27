@@ -2,6 +2,7 @@
 
 ## 0.6.0 preview
 
+- Recover completed gzip-compressed Wazuh alert rotations through the OpenSearch pipeline using a separate read-only replay input and cursor.
 - Restore missing Debian workspace AppArmor profiles while offline and preserve profiles already loaded in enforce mode.
 - Read historical agent health and export bounded, redacted event counts with the [portable CLI](portable-cli/all-os-openedr/README.md).
 
