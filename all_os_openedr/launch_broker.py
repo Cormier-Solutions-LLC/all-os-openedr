@@ -630,19 +630,20 @@ def desktop_download_route(header, fd):
     return INTAKE_NOT_ENROLLED
 
 
-def plain_shell_program(stream, prefix):
-    if not prefix or prefix.startswith((b"#!", b"\x7fELF")):
-        return False
-    if not os.access(f"/proc/self/fd/{stream.fileno()}", os.X_OK, effective_ids=True):
-        return False
-    contents = prefix + stream.read(STDIN_SOURCE_LIMIT + 1 - len(prefix))
-    if len(contents) > STDIN_SOURCE_LIMIT:
+def valid_shell_text(contents):
+    if not contents or len(contents) > STDIN_SOURCE_LIMIT or contents.startswith((b"#!", b"\x7fELF")):
         return False
     try:
         text = contents.decode("utf-8")
     except UnicodeError:
         return False
     return all(character.isprintable() or character in "\t\r\n" for character in text)
+
+
+def plain_shell_program(stream, prefix):
+    if not os.access(f"/proc/self/fd/{stream.fileno()}", os.X_OK, effective_ids=True):
+        return False
+    return valid_shell_text(prefix + stream.read(STDIN_SOURCE_LIMIT + 1 - len(prefix)))
 
 
 def ordinary_folder(folders, path):
@@ -947,6 +948,8 @@ def run_shell_selection(path, identity, arguments, *, operand_option=None):
                f"--download={path}", *(f"--argument={argument}" for argument in arguments)]
     if operand_option is not None:
         options.append(operand_option)
+    elif route == 0:
+        options.append("--intake-shell")
     return client_main(options)
 
 
@@ -1323,6 +1326,7 @@ def service(connection, *, intake_only=False, audit_sink=None):
         return
     download = "download" in request
     intake_path = request.get("intake_path")
+    intake_shell = request.get("intake_shell", False)
     intake_viewer = intake_only and "intake_document" in request
     intake_document = request.get("intake_document")
     document_selection = request.get("document_selection")
@@ -1403,10 +1407,12 @@ def service(connection, *, intake_only=False, audit_sink=None):
                  and FILE_IDENTITY.fullmatch(document_selection))
     elif intake_only:
         valid = (request.keys() <= {"download", "intake_path", "arguments", "terminal_selection", "split_output", "x11",
-                                    *SCRIPT_OPERANDS, *IO_OPTIONS}
+                                    "intake_shell", *SCRIPT_OPERANDS, *IO_OPTIONS}
                  and request.get("download") is True and isinstance(intake_path, str)
                  and ("terminal_selection" not in request or request.get("interactive") is True
-                      and isinstance(identity, str) and FILE_IDENTITY.fullmatch(identity)))
+                      and isinstance(identity, str) and FILE_IDENTITY.fullmatch(identity))
+                 and ("intake_shell" not in request or intake_shell is True and identity is not None
+                      and split_output is True and operand_field is None))
     elif download:
         valid = (request.keys() <= {"download", "arguments", "split_output", "terminal_selection", "ordinary_kind", "x11",
                                     *SCRIPT_OPERANDS, *IO_OPTIONS}
@@ -1575,7 +1581,15 @@ def service(connection, *, intake_only=False, audit_sink=None):
             launch_io["document"] = selected.fileno()
         elif intake_only:
             try:
-                snapshot = stack.enter_context(intake_snapshot(filesystem, volume, intake, intake_path, uid, identity=identity))
+                snapshot = stack.enter_context(intake_snapshot(
+                    filesystem, volume, intake, intake_path, uid, identity=identity, require_executable=intake_shell,
+                ))
+                if intake_shell:
+                    fd = snapshot.fileno()
+                    if not os.pread(fd, 4, 0).startswith((b"#!", b"\x7fELF")):
+                        if not valid_shell_text(os.pread(fd, STDIN_SOURCE_LIMIT + 1, 0)):
+                            raise ValueError("Unsupported protected shell text")
+                        options.script_operand = "bash"
             except (OSError, ValueError, RuntimeError, subprocess.SubprocessError):
                 block("invalid_download_intake")
                 return
@@ -1997,6 +2011,7 @@ def client_main(args=None, *, input_enabled=True, expected_document=None, report
     download_source.add_argument("--ordinary-script", action="store_true",
                                  help="require an executable script from an account's managed folder")
     parser.add_argument("--terminal-selection", help=argparse.SUPPRESS)
+    parser.add_argument("--intake-shell", action="store_true", help=argparse.SUPPRESS)
     parser.add_argument("--split-output", action="store_true", help=argparse.SUPPRESS)
     operand_options = parser.add_mutually_exclusive_group()
     for field in SCRIPT_OPERANDS:
@@ -2028,6 +2043,9 @@ def client_main(args=None, *, input_enabled=True, expected_document=None, report
     if options.operand_field and (not options.split_output or options.terminal_selection is None
                                  or not (options.ordinary_script or options.intake_only)):
         parser.error("Invalid script operand selection")
+    if options.intake_shell and (not options.intake_only or not options.split_output
+                                 or options.terminal_selection is None or options.operand_field is not None):
+        parser.error("Invalid protected shell selection")
     if options.terminal_selection is not None and (not FILE_IDENTITY.fullmatch(options.terminal_selection)
             or not (options.intake_only and options.interactive or options.ordinary_download or options.ordinary_script)):
         parser.error("Invalid managed file selection")
@@ -2088,6 +2106,8 @@ def client_main(args=None, *, input_enabled=True, expected_document=None, report
             request = {"download": True} if options.download is not None else {"application": options.application}
             if intake_path is not None:
                 request["intake_path"] = intake_path
+                if options.intake_shell:
+                    request["intake_shell"] = True
             if intake_document is not None:
                 request["intake_document"] = str(intake_document)
                 request["document_selection"] = document_selection

@@ -146,12 +146,15 @@ def intake_source(filesystem, volume, intake, requested, uid):
 
 
 @contextmanager
-def intake_snapshot(filesystem, volume, intake, requested, uid, *, identity=None, limit=MAX_EXECUTABLE_SIZE):
+def intake_snapshot(filesystem, volume, intake, requested, uid, *, identity=None, limit=MAX_EXECUTABLE_SIZE,
+                    require_executable=False):
     fd = os.memfd_create("openedr-intake", os.MFD_CLOEXEC | os.MFD_ALLOW_SEALING | MEMFD_NOEXEC)
     with os.fdopen(fd, "w+b") as snapshot:
         with intake_source(filesystem, volume, intake, requested, uid) as (source, before):
             if identity is not None and identity != file_identity(before):
                 raise ValueError("The selected intake file changed before it was opened")
+            if require_executable and not before.st_mode & stat.S_IXUSR:
+                raise ValueError("The selected intake file must be executable by its owner")
             if before.st_size > limit:
                 raise ValueError("The selected intake file exceeds its size limit")
             remaining = before.st_size
