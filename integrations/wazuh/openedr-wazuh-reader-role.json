@@ -1,0 +1,10 @@
+{
+  "cluster_permissions": [],
+  "index_permissions": [
+    {
+      "index_patterns": ["wazuh-alerts-4.x-*"],
+      "allowed_actions": ["indices:data/read/search*"],
+      "dls": "{\"term\":{\"data.openedr_source\":\"all-os-openedr\"}}"
+    }
+  ]
+}
