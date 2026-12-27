@@ -840,6 +840,32 @@ events = [json.loads(line) for line in Path(sys.argv[1]).read_text().splitlines(
 assert events and all(event["openedr_event"] == "process.observed" for event in events)
 assert len(events) == len({event["openedr_event_id"] for event in events})
 fixture = json.loads(Path("integrations/wazuh/process-observed.json").read_text())
+from runpy import run_path
+
+verify_alert = run_path("scripts/verify-wazuh-alert.py")["verify"]
+alert = {
+    "agent": {"id": "002"}, "rule": {"id": "110101"}, "data": fixture,
+    "timestamp": "2026-11-26T00:00:15.432+0000", "private": "fixture-private",
+}
+reader = Mock()
+reader.execute.return_value = [alert]
+verified_alert = verify_alert(reader, "002", fixture["openedr_event_id"], "110101")
+assert verified_alert == {
+    "agentId": "002", "eventId": fixture["openedr_event_id"], "ruleId": "110101",
+    "event": "process.observed", "observedAt": fixture["openedr_observed_at"], "alertedAt": alert["timestamp"],
+}
+assert reader.execute.call_args.args[0]["query"]["bool"]["filter"] == [
+    {"term": {"data.openedr_source": "all-os-openedr"}}, {"term": {"agent.id": "002"}},
+    {"term": {"data.openedr_event_id": fixture["openedr_event_id"]}}, {"term": {"rule.id": "110101"}},
+]
+try:
+    verify_alert(reader, "002", fixture["openedr_event_id"], "110122")
+except ValueError:
+    pass
+else:
+    raise AssertionError("Verify accepted an alert for a different rule")
+reader.execute.return_value = []
+assert verify_alert(reader, "002", fixture["openedr_event_id"], "110101") is None
 assert set(events[0]) == set(fixture)
 core_localfile = ElementTree.parse("integrations/wazuh/localfile.xml")
 assert core_localfile.findtext("log_format") == "json"

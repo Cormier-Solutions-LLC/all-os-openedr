@@ -1614,6 +1614,15 @@ Install [the shared Wazuh reader role](../integrations/wazuh/openedr-wazuh-reade
 
 With the native Wazuh template installed, run the role qualification command below with `--shared-wazuh`. It uses temporary alert and archive indices and a disposable reader credential. It verifies an unfiltered search excludes unrelated alerts in the same index, and confirms the reader cannot search archives or write alerts. It removes the test resources afterward. Verify the deployed identity and the endpoint-to-index delivery separately before enabling the manager against a live indexer.
 
+To verify native delivery, take the agent ID, OpenEDR event ID, and expected rule ID from the endpoint and manager evidence. Use the same OpenSearch URL, trusted CA and scoped reader credentials as the manager.
+
+```sh
+python3 scripts/verify-wazuh-alert.py --agent-id "$WAZUH_AGENT_ID" \
+  --event-id "$OPENEDR_EVENT_ID" --rule-id "$WAZUH_RULE_ID"
+```
+
+The command searches the shared alert indices and prints only the matched IDs, event type, and endpoint and manager timestamps. Exit status `1` means there was no exact match. Exit status `2` means the input, indexer connection or returned record could not be verified.
+
 ### Dedicated OpenSearch indices
 
 Apply the following request bodies with a cluster operator identity. Map the roles to separate operator-managed identities. Use the writer only for Logstash and the reader only for alert search.
