@@ -10,7 +10,7 @@
 +#include <sys/wait.h>
 
  #if !defined (errno)
-@@ -5948,4 +5953,871 @@
+@@ -5948,4 +5953,924 @@
  /* Call execve (), handling interpreting shell scripts, and handling
     exec failures. */
 +static char *const openedr_environment[] = {"PATH=/usr/bin:/bin", "LANG=C.UTF-8", (char *) 0};
@@ -687,6 +687,52 @@
 +  return openedr_client_launch ("--run-ruby-operand", source, identity, args + index + 1);
 +}
 +
++/* Explicit Zsh inputs must reach the broker before the interpreter reads them. */
++static int
++openedr_zsh_operand (int interpreter, char **args)
++{
++  char identity[66] = {0};
++  const char *source = args[1];
++  int index = 1, selected, duplicate, route;
++
++  if (source && STREQ (source, "--"))
++    source = args[++index];
++  if (privileged_mode || restricted || source == 0 ||
++      STREQ (source, "-") || (index == 1 && source[0] == '-'))
++    {
++      route = openedr_selection ("", -1, "--match-shell-command", identity);
++      if (route == OPENEDR_UNENROLLED)
++        return 0;
++      if (route == OPENEDR_CONTAINED && !privileged_mode && !restricted &&
++          index == 1 && source && args[2] == 0 && STREQ (source, "--version"))
++        {
++          char *query[] = {args[0], "-f", "--version", (char *) 0};
++          execveat (interpreter, "", query, openedr_environment, AT_EMPTY_PATH);
++        }
++      fprintf (stderr, "%s\n", _("OpenEDR refused the unsupported enrolled Zsh invocation"));
++      return EX_NOEXEC;
++    }
++
++  selected = open (source, O_PATH | O_CLOEXEC);
++  if (selected >= 0 && selected < 3)
++    {
++      duplicate = fcntl (selected, F_DUPFD_CLOEXEC, 3);
++      close (selected);
++      selected = duplicate;
++    }
++  route = openedr_selection (source, selected, "--match-zsh-operand", identity);
++  if (selected >= 0)
++    close (selected);
++  if (route == OPENEDR_UNENROLLED)
++    return 0;
++  if (route != OPENEDR_CONTAINED)
++    {
++      fprintf (stderr, "%s\n", _("OpenEDR could not verify a Zsh script in the managed launch scope"));
++      return EX_NOEXEC;
++    }
++  return openedr_client_launch ("--run-zsh-operand", source, identity, args + index + 1);
++}
++
 +static int
 +openedr_irb (char **args)
 +{
@@ -747,6 +793,13 @@
 +  if (openedr_same_executable (&metadata, "/usr/bin/ruby3.3"))
 +    {
 +      route = trusted_runtime ? openedr_ruby_operand (selected, args) : EX_NOEXEC;
++      close (selected);
++      return route;
++    }
++  if (openedr_same_executable (&metadata, "/usr/bin/zsh") ||
++      openedr_same_executable (&metadata, "/usr/bin/zsh5"))
++    {
++      route = trusted_runtime ? openedr_zsh_operand (selected, args) : EX_NOEXEC;
 +      close (selected);
 +      return route;
 +    }
@@ -882,7 +935,7 @@
 +
  int
  shell_execve (command, args, env)
-@@ -5956,4 +6819,14 @@
+@@ -5956,4 +6872,14 @@
    char sample[HASH_BANG_BUFSIZ];
    int sample_len;
 +
@@ -897,7 +950,7 @@
 +    return i;
 
    SETOSTYPE (0);		/* Some systems use for USG/POSIX semantics */
-@@ -5962,4 +6844,11 @@
+@@ -5962,4 +6897,11 @@
    CHECK_TERMSIG;
    SETOSTYPE (1);
 +

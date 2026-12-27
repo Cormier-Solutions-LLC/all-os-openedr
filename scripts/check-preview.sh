@@ -184,6 +184,25 @@ for content, accepted in (
             assert status == LAUNCH_FAILED
             assert report.call_args.args[1:] == ("blocked", "unsupported_interpreter")
             run.assert_not_called()
+for content, accepted in (
+    (b"print -r -- fixture\n", True),
+    (b"#!/usr/bin/zsh -u\nprint -r -- fixture\n", True),
+    (b"#!/usr/bin/zsh -c\nprint -r -- fixture\n", False),
+    (b"#!/bin/bash\nexit 17\n", False),
+):
+    options = SimpleNamespace(catalog=None, script_operand="zsh", arguments=(), timeout=30, allow_zsh=True)
+    with sealed_snapshot("zsh-operand-preview", (content,)) as snapshot, \
+            patch("all_os_openedr.containment.load_launch_catalog", return_value={}), \
+            patch("all_os_openedr.containment.sandbox", return_value=(17, "complete", 419)) as run, \
+            patch("all_os_openedr.containment.emit") as report:
+        status = launch_download(snapshot, options, {}, reporter=report)
+        if accepted:
+            assert status == 17
+            assert run.call_args.args[3] == ("zsh", ())
+        else:
+            assert status == LAUNCH_FAILED
+            assert report.call_args.args[1:] == ("blocked", "unsupported_interpreter")
+            run.assert_not_called()
 with TemporaryDirectory() as temporary:
     candidate = Path(temporary) / "candidate"
     content = b"#!/bin/sh\nexit 0\n"
@@ -4769,6 +4788,7 @@ bash_python_operand_version=$(sh packaging/debian/bash-containment/build-local.s
 bash_node_operand_version=$(sh packaging/debian/bash-containment/build-local.sh --node-operand-version)
 bash_perl_operand_version=$(sh packaging/debian/bash-containment/build-local.sh --perl-operand-version)
 bash_ruby_operand_version=$(sh packaging/debian/bash-containment/build-local.sh --ruby-operand-version)
+bash_zsh_operand_version=$(sh packaging/debian/bash-containment/build-local.sh --zsh-operand-version)
 bash_ruby_source_version=$(sh packaging/debian/bash-containment/build-local.sh --ruby-source-version)
 bash_ruby_console_version=$(sh packaging/debian/bash-containment/build-local.sh --ruby-console-version)
 bash_perl_source_version=$(sh packaging/debian/bash-containment/build-local.sh --perl-source-version)
@@ -4782,7 +4802,7 @@ bash_shell_stdin_version=$(sh packaging/debian/bash-containment/build-local.sh -
 stock_shell_operand_version=$(sh packaging/debian/bash-containment/build-local.sh --stock-shell-operand-version)
 login_shell_version=$(sh packaging/debian/bash-containment/build-local.sh --login-shell-version)
 test "$(dpkg-deb --field "$package" Provides)" = \
-    "all-os-openedr-graphical-intake-selector (= $selector_version), all-os-openedr-shell-selector (= $bash_selector_version), all-os-openedr-shell-operands (= $bash_operand_version), all-os-openedr-shell-source-policy (= $bash_source_policy_version), all-os-openedr-shell-startup-policy (= $bash_startup_policy_version), all-os-openedr-shell-python-operand (= $bash_python_operand_version), all-os-openedr-shell-node-operand (= $bash_node_operand_version), all-os-openedr-shell-perl-operand (= $bash_perl_operand_version), all-os-openedr-shell-ruby-operand (= $bash_ruby_operand_version), all-os-openedr-shell-ruby-source (= $bash_ruby_source_version), all-os-openedr-shell-ruby-console (= $bash_ruby_console_version), all-os-openedr-shell-perl-source (= $bash_perl_source_version), all-os-openedr-shell-node-source (= $bash_node_source_version), all-os-openedr-shell-python-command (= $bash_python_command_version), all-os-openedr-shell-python-stdin (= $bash_python_stdin_version), all-os-openedr-shell-python-console (= $bash_python_console_version), all-os-openedr-shell-python-module (= $bash_python_module_version), all-os-openedr-shell-command (= $bash_shell_command_version), all-os-openedr-shell-stdin (= $bash_shell_stdin_version), all-os-openedr-stock-shell-operand (= $stock_shell_operand_version), all-os-openedr-login-shell (= $login_shell_version)"
+    "all-os-openedr-graphical-intake-selector (= $selector_version), all-os-openedr-shell-selector (= $bash_selector_version), all-os-openedr-shell-operands (= $bash_operand_version), all-os-openedr-shell-source-policy (= $bash_source_policy_version), all-os-openedr-shell-startup-policy (= $bash_startup_policy_version), all-os-openedr-shell-python-operand (= $bash_python_operand_version), all-os-openedr-shell-node-operand (= $bash_node_operand_version), all-os-openedr-shell-perl-operand (= $bash_perl_operand_version), all-os-openedr-shell-ruby-operand (= $bash_ruby_operand_version), all-os-openedr-shell-zsh-operand (= $bash_zsh_operand_version), all-os-openedr-shell-ruby-source (= $bash_ruby_source_version), all-os-openedr-shell-ruby-console (= $bash_ruby_console_version), all-os-openedr-shell-perl-source (= $bash_perl_source_version), all-os-openedr-shell-node-source (= $bash_node_source_version), all-os-openedr-shell-python-command (= $bash_python_command_version), all-os-openedr-shell-python-stdin (= $bash_python_stdin_version), all-os-openedr-shell-python-console (= $bash_python_console_version), all-os-openedr-shell-python-module (= $bash_python_module_version), all-os-openedr-shell-command (= $bash_shell_command_version), all-os-openedr-shell-stdin (= $bash_shell_stdin_version), all-os-openedr-stock-shell-operand (= $stock_shell_operand_version), all-os-openedr-login-shell (= $login_shell_version)"
 previous=
 for version in 0.1.0-nightly.20260101.gffffffffffff 0.1.0-nightly.20260101.r.9.gffffffffffff \
     0.1.0-nightly.20260101.r.10.g000000000000 0.1.0; do

@@ -876,13 +876,13 @@ def contain_snapshot(snapshot, options, event, report, *, delegated, streams=Non
             else:
                 script_input = getattr(options, "script_input", ())
                 script = (operand, script_input)
-                if (operand in ("perl", "ruby") and script_input[:1] != ("command",)
+                if (operand in ("perl", "ruby", "zsh") and script_input[:1] != ("command",)
                         and os.pread(snapshot.fileno(), 5, 0).startswith((b"#!", b"\xef\xbb\xbf#!"))):
-                    # These runtimes can interpret a file or input stream's shebang themselves.
+                    # Check the declared interpreter against the selected runtime.
                     recorded = script_runtime(snapshot)
                     if recorded is None or recorded[0] != operand:
                         script = None
-                    elif not script_input:
+                    elif not script_input and operand != "zsh":
                         script = recorded
         if script is None:
             report(event, "blocked", "unsupported_interpreter")

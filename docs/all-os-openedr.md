@@ -945,6 +945,12 @@ The grant also covers executable Zsh scripts in the account's protected intake. 
 
 Use `--deny-zsh` with the same enrollment command to withdraw the runtime permission. For an administrator-staged broker application, set `"zsh": true`. For a standalone managed service, pass `--allow-zsh` to `all-os-openedr-launch`. The verdict and isolation checks work with Wazuh offline.
 
+#### Contain explicit Zsh file launches
+
+Install the matching Debian core and Bash packages. From enrolled OpenEDR Bash, run `zsh FILE ARG` or `zsh -- FILE ARG` with the Zsh grant enabled. Select a file in an enrolled workspace, managed Downloads, or the protected intake. The file can be ordinary source without a shebang or execute bit. The broker checks the sealed bytes against the local catalog, passes arguments literally, and delivers standard input to the script.
+
+An explicit file launch treats a supported Zsh shebang as a comment. The enrolled Bash route refuses other shebang interpreters, files outside managed locations, and Zsh command, stdin-source, and interactive execution modes. `zsh --version` remains available from enrolled Bash. Unenrolled accounts retain their normal Zsh invocation.
+
 #### Deny stock interpreter reads in enrolled workspaces
 
 On Debian 13 amd64 with AppArmor enabled at boot, workspace enrollment installs a generated profile before the broker registers an added path, including the first. Before enrolling, check for site profiles that already attach to the Debian Bash, Dash, Python 3.13, or optional interpreter binaries. The profile denies these interpreters file reads under enrolled paths, including data or configuration opened by a script running from another directory. Run scripts in those folders through All OS OpenEDR Bash or Nautilus to use the local catalog and containment. AppArmor suppresses routine read denial messages to bound log traffic. Broker verdicts remain in the local event log.
