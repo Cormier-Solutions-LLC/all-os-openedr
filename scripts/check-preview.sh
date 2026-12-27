@@ -652,11 +652,44 @@ with TemporaryDirectory() as temporary:
     with (patch("all_os_openedr.nfs_policy.os.geteuid", return_value=0),
           patch("all_os_openedr.nfs_policy.installed_fragment", return_value=(installed_restore, "krb5p", (writer,))),
           patch("all_os_openedr.nfs_policy.nfs_command", side_effect=["", before_restore, "", after_restore]) as nfs):
-        assert apply_export_policy(nfs_path, fragment, restore=True) == 1
+        assert apply_export_policy(nfs_path, fragment, mode="restore") == 1
         assert nfs.call_args_list[2].args == (
             "/usr/sbin/exportfs", "-i", "-o", "sec=krb5p,rw,sync,root_squash,mountpoint,no_subtree_check",
             f"[2001:db8::4]/126:{nfs_path}",
         )
+    before_revoke = before_restore.replace(frozen_table_options, table_options)
+    reordered = "\n".join((
+        f"{nfs_path} {reader}({frozen_table_options})",
+        f"{nfs_path} {writer}({table_options})", other_export,
+    ))
+    demote_reader = (
+        "/usr/sbin/exportfs", "-i", "-o", "sec=krb5p,ro,sync,root_squash,mountpoint,no_subtree_check",
+        f"[2001:db8::]/124:{nfs_path}",
+    )
+    retain_writer = (
+        "/usr/sbin/exportfs", "-i", "-o", "sec=krb5p,rw,sync,root_squash,mountpoint,no_subtree_check",
+        f"[2001:db8::4]/126:{nfs_path}",
+    )
+    with (patch("all_os_openedr.nfs_policy.os.geteuid", return_value=0),
+          patch("all_os_openedr.nfs_policy.installed_fragment", return_value=(installed_restore, "krb5p", (writer,))),
+          patch("all_os_openedr.nfs_policy.nfs_command") as nfs):
+        nfs.side_effect = ["", before_revoke, "", reordered, "", after_restore]
+        assert apply_export_policy(nfs_path, fragment, mode="revoke") == 1
+        assert nfs.call_args_list[2].args == demote_reader
+        assert nfs.call_args_list[4].args == retain_writer
+        nfs.reset_mock(side_effect=True)
+        nfs.side_effect = ["", reordered, "", after_restore]
+        assert apply_export_policy(nfs_path, fragment, mode="revoke") == 0
+        assert nfs.call_args_list[2].args == retain_writer
+        nfs.reset_mock(side_effect=True)
+        nfs.side_effect = ["", before_restore]
+        try:
+            apply_export_policy(nfs_path, fragment, mode="revoke")
+        except ValueError as error:
+            assert "cannot promote" in str(error)
+            assert nfs.call_count == 2
+        else:
+            raise AssertionError("NFS write revocation promoted a read-only client")
     limited = render_export(nfs_path, ["192.0.2.0/28", "192.0.2.5", "2001:db8::/126"], security="krb5p",
                             write_clients=["192.0.2.4/30", "2001:db8::1", "2001:db8::1/128"])
     assert limited.split()[1:] == [
@@ -2676,12 +2709,12 @@ with TemporaryDirectory() as temporary:
             assert client_main(node_command) == LAUNCH_FAILED
             assert client_main(perl_command) == LAUNCH_FAILED
         for mode, selection, source in (
-            ("--run-python-command", {"python_command": True}, "print('café')\nprint('line two')"),
-            ("--run-node-eval", {"node_command": "eval"}, "console.log('café');\n\n"),
+            ("--run-python-command", {"python_command": True}, "print('cafÃ©')\nprint('line two')"),
+            ("--run-node-eval", {"node_command": "eval"}, "console.log('cafÃ©');\n\n"),
             ("--run-node-module-eval", {"node_command": "eval", "node_module": True}, "import 'node:fs';\n"),
             ("--run-node-print", {"node_command": "print"}, "process.argv.slice(1)\n"),
-            ("--run-perl-e", {"perl_command": "e"}, "print qq(café)\n"),
-            ("--run-perl-E", {"perl_command": "E"}, "say qq(café)\n\n"),
+            ("--run-perl-e", {"perl_command": "e"}, "print qq(cafÃ©)\n"),
+            ("--run-perl-E", {"perl_command": "E"}, "say qq(cafÃ©)\n\n"),
         ):
             with launch_client_socket() as client_socket, \
                     patch("all_os_openedr.launch_broker.send_message") as send, \
@@ -3069,8 +3102,8 @@ with client, display:
     wait_for_display(client)
     assert display.recv(12) == struct.pack("=3I", 1, 12 << 16, 2)
 with redirect_stdout(StringIO()) as rendered:
-    print_output("café\t\x1b]0;title\x07\r\n")
-assert rendered.getvalue() == "café\t?]0;title??\n"
+    print_output("cafÃ©\t\x1b]0;title\x07\r\n")
+assert rendered.getvalue() == "cafÃ©\t?]0;title??\n"
 peer, worker = socket.socketpair()
 with peer, worker:
     send_message(peer, {"application": "fixture", "uid": 1000})
@@ -3237,7 +3270,7 @@ for request in ({"download": "path"}, {"download": True, "application": "fixture
                 {"download": True, "python": True}, {"application": "fixture", "python": True},
                 {"application": "fixture", "arguments": ["override"]},
                 *({"download": True, "arguments": value} for value in
-                  (None, "literal", [1], ["a\0b"], ["\udcff"], ["é" * 129], [""] * 17))):
+                  (None, "literal", [1], ["a\0b"], ["\udcff"], ["Ã©" * 129], [""] * 17))):
     peer, worker = socket.socketpair()
     with peer, worker:
         send_message(peer, request)
@@ -3443,7 +3476,7 @@ with patch("all_os_openedr.launch_broker.PEER", SimpleNamespace(size=struct.calc
             service(worker)
             assert receive_message(peer, 1)["reason"] == "invalid_download"
             run_download.assert_not_called()
-    arguments = ["--mode=batch", "words with spaces", "", "café", "$(literal)"]
+    arguments = ["--mode=batch", "words with spaces", "", "cafÃ©", "$(literal)"]
     for protected in (False, True):
         peer, worker = socket.socketpair()
         def receive_download(*args, **kwargs):
@@ -3630,7 +3663,7 @@ for key in ("document", "export"):
 peer, worker = socket.socketpair()
 with peer, worker:
     try:
-        send_message(peer, {"download": True, "arguments": ["é" * 128] * 16})
+        send_message(peer, {"download": True, "arguments": ["Ã©" * 128] * 16})
     except ValueError:
         pass
     else:

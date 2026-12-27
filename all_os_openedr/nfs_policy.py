@@ -1,4 +1,4 @@
-"""Render a protected Linux NFS export, freeze writes, or restore its reviewed writer policy."""
+"""Render a protected Linux NFS export or apply a reviewed write policy."""
 
 import argparse
 import os
@@ -83,7 +83,7 @@ def export_client_rules(fields):
     return rules
 
 
-def installed_fragment(path, fragment, *, restore=False):
+def installed_fragment(path, fragment, *, mode="freeze"):
     if (fragment.parent != EXPORTS_DIRECTORY
             or not re.fullmatch(r"[A-Za-z0-9_-][A-Za-z0-9_.-]*\.exports", fragment.name)
             or EXPORTS_DIRECTORY.resolve(strict=True) != EXPORTS_DIRECTORY):
@@ -110,15 +110,14 @@ def installed_fragment(path, fragment, *, restore=False):
         if not all(options in (base | {"ro"}, base | {"rw"}) for options in clients.values()):
             continue
         writers = tuple(client for client, options in clients.items() if "rw" in options)
-        if restore:
-            if not writers:
-                raise ValueError("The installed restore fragment must identify at least one approved writer")
-            if readers_shadow_writers(clients):
-                raise ValueError("The installed fragment places an overlapping read-only network before its writer")
-        elif writers:
+        if mode == "restore" and not writers:
+            raise ValueError("The installed restore fragment must identify at least one approved writer")
+        if mode == "freeze" and writers:
             break
+        if readers_shadow_writers(clients):
+            raise ValueError("The installed fragment places an overlapping read-only network before its writer")
         return clients, security, writers
-    expected = "writer policy" if restore else "read-only policy"
+    expected = "read-only policy" if mode == "freeze" else "writer policy"
     raise ValueError(f"Expected a generated {expected} fragment with one security flavor")
 
 
@@ -162,11 +161,16 @@ def export_target(client, path):
     return f"{address}{slash}{prefix}:{path}"
 
 
-def apply_export_policy(path, fragment, *, restore=False):
+def update_export_clients(path, security, access, clients):
+    options = ",".join((f"sec={security}", access, *COMMON_OPTIONS))
+    nfs_command("/usr/sbin/exportfs", "-i", "-o", options, *(export_target(client, path) for client in clients))
+
+
+def apply_export_policy(path, fragment, *, mode="freeze"):
     if os.geteuid() != 0:
         raise PermissionError("Run as root on the NFS server")
     nfs_command("/usr/bin/mountpoint", "-q", "--", str(path))
-    installed, security, writers = installed_fragment(path, fragment, restore=restore)
+    installed, security, writers = installed_fragment(path, fragment, mode=mode)
     active, unrelated = live_exports(path)
     if active.keys() != installed.keys():
         raise ValueError("The installed fragment must name exactly the currently exported client selectors")
@@ -176,24 +180,45 @@ def apply_export_policy(path, fragment, *, restore=False):
         raise ValueError("The live export has a different security flavor or options outside the generated profile")
 
     desired = {client: options | TABLE_DEFAULTS for client, options in installed.items()}
-    if restore and any("rw" in options and "ro" in desired[client] for client, options in active.items()):
-        raise ValueError("Freeze the export before restoring a policy that removes existing write access")
-    if active != desired or (restore and readers_shadow_writers(active)):
-        # exportfs -i writes the addressed entries before the rest of the live table.
-        # During restore, address the approved writers together so networks retain the
-        # generated writer-first precedence while all other clients remain read-only.
-        targets = writers if restore else installed
-        access = "rw" if restore else "ro"
-        options = ",".join((f"sec={security}", access, *COMMON_OPTIONS))
-        nfs_command("/usr/sbin/exportfs", "-i", "-o", options, *(export_target(client, path) for client in targets))
+    demoted = tuple(client for client in active if "rw" in active[client] and "ro" in desired[client])
+    if mode == "revoke":
+        if any("ro" in active[client] for client in writers):
+            raise ValueError("Write revocation cannot promote a read-only client selector")
+        writer_networks = [ip_network(client) for client in writers if "/" in client]
+        for client in desired:
+            if "/" not in client or "rw" in desired[client]:
+                continue
+            reader = ip_network(client)
+            if any(reader.version == writer.version and reader.subnet_of(writer) for writer in writer_networks):
+                raise ValueError("A retained writer network covers an entire read-only network")
+        if demoted:
+            if readers_shadow_writers(active):
+                raise ValueError("Resolve the existing NFS client precedence before revoking writers")
+            update_export_clients(path, security, "ro", demoted)
+            active, other_exports = live_exports(path)
+            if active != desired or unrelated != other_exports:
+                raise ValueError("The live export table did not confirm the requested demotions")
+        # exportfs prepends addressed entries. After restricting access, restore
+        # writer-first order if an overlapping reader now precedes a writer.
+        if readers_shadow_writers(active):
+            update_export_clients(path, security, "rw", writers)
+    elif mode == "restore":
+        if demoted:
+            raise ValueError("Freeze the export before restoring a policy that removes existing write access")
+        if active != desired or readers_shadow_writers(active):
+            update_export_clients(path, security, "rw", writers)
+    elif active != desired:
+        update_export_clients(path, security, "ro", installed)
     current, other_exports = live_exports(path)
-    if current != desired or (restore and readers_shadow_writers(current)):
+    if current != desired or readers_shadow_writers(current):
         raise ValueError("The live export table did not confirm the installed policy and client precedence")
     if unrelated != other_exports:
         raise ValueError("Other live export entries changed during activation")
-    if installed_fragment(path, fragment, restore=restore) != (installed, security, writers):
+    if installed_fragment(path, fragment, mode=mode) != (installed, security, writers):
         raise ValueError("The installed export fragment changed during activation")
-    return len(writers) if restore else len(installed)
+    if mode == "revoke":
+        return len(demoted)
+    return len(writers) if mode == "restore" else len(installed)
 
 
 def main():
@@ -212,15 +237,23 @@ def main():
                              help="apply a reviewed, installed freeze to this existing export only")
     writer_mode.add_argument("--restore-writes", type=Path, metavar="FRAGMENT",
                              help="restore the writers in a reviewed, installed fragment for this export only")
+    writer_mode.add_argument("--revoke-writes", type=Path, metavar="FRAGMENT",
+                             help="apply reviewed read-only changes to selected clients of this export")
     options = parser.parse_args()
     try:
-        fragment = options.activate_freeze or options.restore_writes
+        fragment = options.activate_freeze or options.restore_writes or options.revoke_writes
         if fragment is not None:
             if options.allow_client or options.security is not None:
-                raise ValueError("Activation and restore use the client selectors and security flavor in the installed fragment")
-            restore = options.restore_writes is not None
-            count = apply_export_policy(options.directory, fragment, restore=restore)
-            if restore:
+                raise ValueError("Policy changes use the client selectors and security flavor in the installed fragment")
+            mode = "freeze"
+            if options.restore_writes is not None:
+                mode = "restore"
+            elif options.revoke_writes is not None:
+                mode = "revoke"
+            count = apply_export_policy(options.directory, fragment, mode=mode)
+            if mode == "revoke":
+                print(f"Verified write revocation on {options.directory}. {count} client selectors changed to read-only.")
+            elif mode == "restore":
                 print(f"Verified restored writes for {count} approved client selectors on {options.directory}.")
             else:
                 print(f"Verified a read-only export for {count} client selectors on {options.directory}.")
