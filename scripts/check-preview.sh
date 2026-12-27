@@ -4912,19 +4912,39 @@ with patch.object(policy, "local_enrollment", return_value=(target, None)), \
         patch.object(policy, "read_checkpoint", return_value=(None, None)), \
         patch.object(policy, "current_catalog", return_value=(None, old)), patch.object(policy, "check_sensor_target"), \
         patch.object(policy, "update_catalog") as write, patch.object(policy, "sync_directory") as sync, \
-        patch.object(policy, "activate_catalog", return_value=0) as activate:
+        patch.object(policy, "activate_catalog", return_value=0) as activate, \
+        patch.object(policy, "require_signed_launch_policy") as launch_policy, \
+        patch.object(policy, "report_signed_stops", return_value=1) as stop, \
+        patch.object(policy, "emit") as receipt:
     order = Mock()
-    for name, method in (("write", write), ("sync", sync), ("activate", activate)):
+    for name, method in (("write", write), ("sync", sync), ("activate", activate),
+                         ("launch_policy", launch_policy), ("stop", stop)):
         order.attach_mock(method, name)
     assert policy.apply(None, None, None) == 0
     digest = hashlib.sha256(payload).hexdigest()
-    assert order.method_calls == [
+    publication = [
         call.write(payload, destination=policy.CHECKPOINT),
         call.sync(policy.CHECKPOINT.parent),
         call.write((digest + "\n").encode("ascii"), destination=policy.SIGNED_CATALOG_EXPECTED),
         call.sync(policy.SIGNED_CATALOG_EXPECTED.parent),
         call.activate(payload, target, new, digest, None, ima_scope=None),
     ]
+    assert order.method_calls == publication
+    with patch.object(policy, "read_input", side_effect=[payload, b"signature"] * 3):
+        order.reset_mock()
+        assert policy.apply(None, None, None, stop_running=True) == 1
+        assert order.method_calls == [call.launch_policy(target), *publication, call.stop()]
+
+        order.reset_mock()
+        activate.return_value = 2
+        assert policy.apply(None, None, None, stop_running=True) == 2
+        assert order.method_calls == [call.launch_policy(target), *publication]
+
+        order.reset_mock()
+        launch_policy.side_effect = policy.Rejected("wrong broker catalog")
+        assert policy.apply(None, None, None, stop_running=True) == 1
+        assert order.method_calls == [call.launch_policy(target)]
+        assert receipt.call_args.args[0]["openedr_policy_reason"] == "wrong broker catalog"
 
 with (patch.object(policy, "local_enrollment", return_value=(target, None)),
       patch.object(policy, "read_checkpoint", return_value=(payload, new)),
