@@ -1,7 +1,6 @@
 """Check enrolled execution protection, kernel sensors, and Wazuh connectivity."""
 
 import argparse
-import hashlib
 import json
 import os
 import pwd
@@ -183,13 +182,7 @@ def signed_approval_policy():
     target, scope = executable_policy.local_enrollment()
     if scope is None:
         return None
-    active_digest, active = executable_policy.current_catalog(target)
-    checkpoint, _ = executable_policy.read_checkpoint(target)
-    expected = executable_policy.read_catalog_payload(executable_policy.SIGNED_CATALOG_EXPECTED)
-    if (active.get("schema") != 2 or checkpoint is None or active_digest != hashlib.sha256(checkpoint).hexdigest()
-            or expected != (active_digest + "\n").encode("ascii")
-            or executable_policy.check_sensor_target(target) != target):
-        raise ValueError("The signed policy is not fully active")
+    active_digest, active = executable_policy.active_signed_catalog(target)
     local_digest, local_blocks = executable_policy.read_local_blocks()
     denied = {digest for digest, verdict in active["verdicts"].items() if verdict == "untrusted"}
     return scope, active_digest, local_digest, denied | local_blocks
