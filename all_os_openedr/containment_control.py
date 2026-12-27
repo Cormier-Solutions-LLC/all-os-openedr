@@ -1,8 +1,10 @@
 """Local inspection and cancellation shared by the console and containment broker."""
 
 import json
+import os
 import re
 import socket
+import stat
 import struct
 from contextlib import contextmanager, suppress
 from pathlib import Path
@@ -29,6 +31,14 @@ def peer_uid(channel):
     return PEER_CREDENTIALS.unpack(
         channel.getsockopt(socket.SOL_SOCKET, socket.SO_PEERCRED, PEER_CREDENTIALS.size)
     )[1]
+
+
+def private_control_directory(metadata, uid):
+    return uid != 0 and metadata.st_uid == uid and stat.S_ISDIR(metadata.st_mode) and not metadata.st_mode & 0o077
+
+
+def private_control_socket(metadata, uid):
+    return uid != 0 and metadata.st_uid == uid and stat.S_ISSOCK(metadata.st_mode) and not metadata.st_mode & 0o077
 
 
 def read_control_record(launch_id, command, limit):
@@ -114,7 +124,16 @@ class StopControl:
 @contextmanager
 def stop_control(launch_id, describe, live_anchor, digests):
     path = CONTROL_DIRECTORY / launch_id
-    with socket.socket(socket.AF_UNIX, socket.SOCK_STREAM) as listener:
+    uid = os.geteuid()
+    try:
+        private = private_control_directory(CONTROL_DIRECTORY.lstat(), uid)
+        listener = socket.socket(socket.AF_UNIX, socket.SOCK_STREAM) if private else None
+    except OSError:
+        listener = None
+    if listener is None:
+        yield None
+        return
+    with listener:
         try:
             listener.bind(str(path))
         except OSError:
@@ -126,6 +145,13 @@ def stop_control(launch_id, describe, live_anchor, digests):
                 listener.listen(1)
                 listener.setblocking(False)
             except OSError:
+                yield None
+                return
+            try:
+                private = private_control_socket(path.lstat(), uid)
+            except OSError:
+                private = False
+            if not private:
                 yield None
                 return
             yield control

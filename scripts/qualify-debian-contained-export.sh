@@ -4,6 +4,7 @@ set -eu
 
 share_outbox=0
 backend_recovery=0
+control_recovery=0
 catalog_recovery=0
 catalog_startup_recovery=0
 catalog_export_recovery=0
@@ -13,6 +14,7 @@ while :; do
     case "${1:-}" in
         --share-outbox) share_outbox=1; shift ;;
         --backend-recovery) backend_recovery=1; shift ;;
+        --control-recovery) control_recovery=1; shift ;;
         --catalog-recovery) catalog_recovery=1; shift ;;
         --catalog-startup-recovery) catalog_startup_recovery=1; shift ;;
         --catalog-export-recovery) catalog_export_recovery=1; shift ;;
@@ -22,7 +24,7 @@ while :; do
     esac
 done
 if [ "$#" -ne 3 ] || [ "$(id -u)" -ne 0 ]; then
-    echo "Usage: sudo sh $0 [--share-outbox] [--backend-recovery] [--catalog-recovery] [--catalog-startup-recovery] [--catalog-export-recovery] [--audit-recovery] [--audit-startup-recovery] ENROLLED_USER LOCAL_DIRECTORY SHARE_DIRECTORY" >&2
+    echo "Usage: sudo sh $0 [--share-outbox] [--backend-recovery] [--control-recovery] [--catalog-recovery] [--catalog-startup-recovery] [--catalog-export-recovery] [--audit-recovery] [--audit-startup-recovery] ENROLLED_USER LOCAL_DIRECTORY SHARE_DIRECTORY" >&2
     exit 2
 fi
 . /etc/os-release
@@ -133,7 +135,7 @@ cleanup() {
     rm -rf -- "$work"
 }
 trap cleanup EXIT
-if [ "$backend_recovery$catalog_recovery$catalog_startup_recovery$catalog_export_recovery$audit_recovery$audit_startup_recovery" != 000000 ]; then
+if [ "$backend_recovery$control_recovery$catalog_recovery$catalog_startup_recovery$catalog_export_recovery$audit_recovery$audit_startup_recovery" != 0000000 ]; then
     trap 'exit 129' HUP
     trap 'exit 130' INT
     trap 'exit 143' TERM
@@ -351,6 +353,11 @@ fi
 
 if [ "$audit_recovery" -eq 1 ]; then
     exercise_dependency_outage 'InaccessiblePaths=/run/all-os-openedr-launch-records.sock' audit_unavailable audit_unavailable
+fi
+
+if [ "$control_recovery" -eq 1 ]; then
+    exercise_dependency_outage 'InaccessiblePaths=/run/all-os-openedr-containment-control' control_unavailable control_unavailable
+    echo 'Restored both containment routes after the local control directory outage.'
 fi
 
 if [ "$audit_startup_recovery" -eq 1 ]; then
