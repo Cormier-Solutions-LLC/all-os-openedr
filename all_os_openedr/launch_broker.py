@@ -33,7 +33,7 @@ from .apparmor_policy import trusted_file
 from .containment_records import EXPORT_DENIED_EVENT
 from .console_terminal import (
     TERMINAL_READY, TerminalInterrupted, open_caller_terminal, private_terminal, relay_terminal, terminal_dimensions,
-    valid_dimensions,
+    socket_terminal, valid_dimensions,
 )
 from .containment import (
     AuditUnavailable, EXPORT_NAME, IMMUTABLE_SEALS, LAUNCH_FAILED, MEMFD_NOEXEC, PYTHON_EXECUTABLE, emit, launch,
@@ -1162,10 +1162,20 @@ def run_pty_console(runtime):
                                       "rows": rows, "columns": columns})
             connection.settimeout(LAUNCH_TIMEOUT + 10)
             if connection.recv(1, socket.MSG_PEEK) == TERMINAL_READY:
-                with receive_descriptors(connection, TERMINAL_READY, 1) as (master,):
-                    if not relay_terminal(terminal, master, output_limit=OUTPUT_LIMIT, timeout=CONSOLE_TIMEOUT + 15):
-                        print(f"{name} console exceeded the output limit", file=sys.stderr)
-                        return LAUNCH_FAILED
+                if runtime == "ruby":
+                    connection.recv(1)
+                    local, remote = socket.socketpair()
+                    with local, remote:
+                        send_descriptors(connection, TERMINAL_READY, remote.fileno())
+                        remote.close()
+                        relayed = relay_terminal(terminal, local.fileno(), output_limit=OUTPUT_LIMIT,
+                                                 timeout=CONSOLE_TIMEOUT + 15, resize=False)
+                else:
+                    with receive_descriptors(connection, TERMINAL_READY, 1) as (master,):
+                        relayed = relay_terminal(terminal, master, output_limit=OUTPUT_LIMIT, timeout=CONSOLE_TIMEOUT + 15)
+                if not relayed:
+                    print(f"{name} console exceeded the output limit", file=sys.stderr)
+                    return LAUNCH_FAILED
             reply = receive_message(connection, LAUNCH_TIMEOUT + 10)
             validate_reply(reply, False)
     except TerminalInterrupted as error:
@@ -1586,10 +1596,18 @@ def service(connection, *, intake_only=False, audit_sink=None):
     except OSError:
         block("audit_unavailable")
         return
-    if terminal_console:
+    if ruby_console:
+        @contextmanager
+        def ruby_console_streams():
+            connection.settimeout(3)
+            connection.sendall(TERMINAL_READY)
+            with receive_descriptors(connection, TERMINAL_READY, 1) as (channel,), \
+                    socket_terminal((request["rows"], request["columns"]), channel) as streams:
+                yield streams
+        options.console_streams = ruby_console_streams
+    elif node_console:
         options.console_streams = lambda: private_terminal(
             (request["rows"], request["columns"]), lambda master: send_descriptors(connection, TERMINAL_READY, master),
-            raw=not ruby_console,
         )
     if request.get("viewer_ready"):
         def announce_ready():
