@@ -40,6 +40,7 @@ BUBBLEWRAP = "/usr/bin/bwrap"
 PROGRAM = "/run/openedr/program"
 PROJECT_DIRECTORY = "/run/openedr/project"
 DOCUMENT = "/run/openedr/document"
+REFERENCE_DOCUMENT = "/run/openedr/reference"
 EXPORT_DIRECTORY = "/run/openedr"
 EXPORT_NAME = "export"
 EXPORT = f"{EXPORT_DIRECTORY}/{EXPORT_NAME}"
@@ -477,7 +478,7 @@ def sealed_inline_entrypoint(entrypoint, fd, switch, name):
     return ["/bin/bash", "--noprofile", "--norc", "-c", bootstrap, name, str(os.fstat(fd).st_size), switch]
 
 
-def sandbox(snapshot, arguments, timeout, script, on_created, *, streams=None, document=None, export=None, cancelled=None,
+def sandbox(snapshot, arguments, timeout, script, on_created, *, streams=None, documents=(), export=None, cancelled=None,
             libraries=(), display=None, x11=False, check_startup=None, shell_tools=False):
     bindings = []
     python = script is not None and script[0] == "python3.13"
@@ -663,10 +664,10 @@ def sandbox(snapshot, arguments, timeout, script, on_created, *, streams=None, d
             streams = (fd, *outputs)
             descriptors = (status_fd, filter_fd)
             program_binding = []
-        if document is not None:
-            bindings.extend(("--perms", "0444", "--ro-bind-data", str(document), DOCUMENT))
+        for document, destination in zip(documents, (DOCUMENT, REFERENCE_DOCUMENT)):
+            bindings.extend(("--perms", "0444", "--ro-bind-data", str(document), destination))
             descriptors += (document,)
-            arguments = (*arguments, DOCUMENT)
+            arguments = (*arguments, destination)
         export_binding = []
         if export is not None:
             export_binding = ["--bind", export, EXPORT_DIRECTORY]
@@ -834,7 +835,7 @@ def check_verdict(event, verdicts, report, *, path=None):
     return True
 
 
-def contain_snapshot(snapshot, options, event, report, *, delegated, streams=None, document=None, export=None,
+def contain_snapshot(snapshot, options, event, report, *, delegated, streams=None, documents=(), export=None,
                      cancelled=None, libraries=(), display=None, member_digests=()):
     x11 = getattr(options, "x11", False)
     if x11 and (display is None or event["openedr_executable_format"] != "elf"):
@@ -926,7 +927,7 @@ def contain_snapshot(snapshot, options, event, report, *, delegated, streams=Non
 
         try:
             exit_code, outcome, pid = sandbox(snapshot, options.arguments, options.timeout, script, on_created,
-                                              streams=streams, document=document, export=export,
+                                              streams=streams, documents=documents, export=export,
                                               cancelled=check_cancelled if control is not None else cancelled,
                                               libraries=libraries, display=display, x11=x11,
                                               check_startup=check_startup, shell_tools=shell_tools)
@@ -951,7 +952,7 @@ def contain_snapshot(snapshot, options, event, report, *, delegated, streams=Non
     return exit_code
 
 
-def launch_download(snapshot, options, event, *, reporter, streams=None, document=None, export=None, cancelled=None,
+def launch_download(snapshot, options, event, *, reporter, streams=None, documents=(), export=None, cancelled=None,
                     libraries=(), display=None):
     fd = snapshot.fileno()
     if fcntl.fcntl(fd, fcntl.F_GET_SEALS) & IMMUTABLE_SEALS != IMMUTABLE_SEALS:
@@ -1006,12 +1007,12 @@ def launch_download(snapshot, options, event, *, reporter, streams=None, documen
                     f"openedr_{runtime}_project_denied_sha256": digest,
                 })
                 return LAUNCH_FAILED
-    return contain_snapshot(snapshot, options, event, reporter, delegated=True, streams=streams, document=document,
+    return contain_snapshot(snapshot, options, event, reporter, delegated=True, streams=streams, documents=documents,
                             export=export, cancelled=cancelled, libraries=libraries, display=display,
                             member_digests=member_digests)
 
 
-def launch(options, event, *, delegated=False, reporter=None, streams=None, document=None, export=None, cancelled=None,
+def launch(options, event, *, delegated=False, reporter=None, streams=None, documents=(), export=None, cancelled=None,
            libraries=(), display=None):
     report = reporter or emit
     volume_device = None
@@ -1068,7 +1069,7 @@ def launch(options, event, *, delegated=False, reporter=None, streams=None, docu
             if getattr(options, "require_trusted", False) and event["openedr_executable_verdict"] != "trusted":
                 report(event, "blocked", "viewer_not_approved")
                 return LAUNCH_FAILED
-            if (not staged and document is None and export is None and display is None
+            if (not staged and not documents and export is None and display is None
                     and event["openedr_executable_format"] == "elf"
                     and event["openedr_executable_verdict"] == "trusted"
                     and trusted_location(path, metadata)
@@ -1090,7 +1091,7 @@ def launch(options, event, *, delegated=False, reporter=None, streams=None, docu
                     report({**event, "openedr_event_id": uuid.uuid4().hex}, "blocked", "native_exec_failed")
                     return LAUNCH_FAILED
             return contain_snapshot(snapshot, options, event, report, delegated=delegated, streams=streams,
-                                    document=document, export=export, cancelled=cancelled, libraries=libraries,
+                                    documents=documents, export=export, cancelled=cancelled, libraries=libraries,
                                     display=display)
 
 

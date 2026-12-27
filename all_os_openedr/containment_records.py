@@ -11,6 +11,7 @@ CONTAINMENT_FIELDS = EVENT_FIELDS + (
     "openedr_containment_pid_namespace", "openedr_containment_decision",
     "openedr_containment_reason", "openedr_containment_exit_code", "openedr_containment_audit_session",
     "openedr_containment_shell_tools",
+    "openedr_containment_document_count",
 )
 LIVE_ANCHOR_FIELDS = CONTAINMENT_FIELDS + (
     "openedr_containment_monitor_pid", "openedr_containment_fork_after_ns",

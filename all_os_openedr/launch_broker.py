@@ -1492,7 +1492,7 @@ def service(connection, *, intake_only=False, audit_sink=None):
                  and FILE_IDENTITY.fullmatch(document_selection))
     elif intake_only:
         valid = (request.keys() <= {"download", "intake_path", "arguments", "terminal_selection", "split_output", "x11",
-                                    "intake_shell", *SCRIPT_OPERANDS, *IO_OPTIONS}
+                                    "intake_shell", "document_count", *SCRIPT_OPERANDS, *IO_OPTIONS}
                  and request.get("download") is True and isinstance(intake_path, str)
                  and ("terminal_selection" not in request or request.get("interactive") is True
                       and isinstance(identity, str) and FILE_IDENTITY.fullmatch(identity))
@@ -1500,17 +1500,20 @@ def service(connection, *, intake_only=False, audit_sink=None):
                       and split_output is True and operand_field is None))
     elif download:
         valid = (request.keys() <= {"download", "arguments", "split_output", "terminal_selection", "ordinary_kind", "x11",
-                                    *SCRIPT_OPERANDS, *IO_OPTIONS}
+                                    "document_count", *SCRIPT_OPERANDS, *IO_OPTIONS}
                  and request["download"] is True
                  and ("terminal_selection" not in request or operand_field is not None or ordinary_kind is not None)
                  and ("ordinary_kind" not in request or isinstance(ordinary_kind, str) and ordinary_kind in ORDINARY_ROUTES
                       and operand_field is None and isinstance(identity, str) and FILE_IDENTITY.fullmatch(identity)
                       and (request.get("interactive") is True or ordinary_kind == "elf" and request.get("graphical") is True)))
     else:
-        valid = (request.keys() <= {"application", "x11", *IO_OPTIONS} and isinstance(name, str)
+        valid = (request.keys() <= {"application", "x11", "document_count", *IO_OPTIONS} and isinstance(name, str)
                  and APPLICATION.fullmatch(name))
+    document_count = request.get("document_count", int(request.get("document") is True))
     if (not valid or not valid_arguments(request.get("arguments", []))
             or any(request.get(key, True) is not True for key in IO_OPTIONS)
+            or ("document_count" in request and (type(document_count) is not int or document_count != 2
+                                                 or request.get("document") is not True))
             or ("x11" in request and (request["x11"] is not True or request.get("graphical") is not True))
             or ("split_output" in request and (split_output is not True or request.get("interactive") is not True))
             or (operand_field is not None and (len(operand_fields) != 1 or request[operand_field] is not True
@@ -1602,6 +1605,8 @@ def service(connection, *, intake_only=False, audit_sink=None):
         if key in requested and not (app.get(key, False) or uid in app.get(f"{key}_uids", ())):
             block(f"{key}_not_allowed")
             return
+    if document_count:
+        event["openedr_containment_document_count"] = document_count
     timeout = LAUNCH_TIMEOUT
     if "graphical" in requested:
         if download:
@@ -1683,7 +1688,7 @@ def service(connection, *, intake_only=False, audit_sink=None):
             except (OSError, ValueError, RuntimeError, subprocess.SubprocessError):
                 block("invalid_document")
                 return
-            launch_io["document"] = selected.fileno()
+            launch_io["documents"] = (selected.fileno(),)
         elif intake_only:
             try:
                 snapshot = stack.enter_context(intake_snapshot(
@@ -1758,10 +1763,12 @@ def service(connection, *, intake_only=False, audit_sink=None):
                 return
         if "document" in requested and not intake_viewer:
             try:
-                document = stack.enter_context(receive_snapshot(
-                    connection, limit=DOCUMENT_LIMIT, name="openedr-document", timeout=3,
-                ))
-                launch_io["document"] = document.fileno()
+                launch_io["documents"] = tuple(
+                    stack.enter_context(receive_snapshot(
+                        connection, limit=DOCUMENT_LIMIT, name="openedr-document", timeout=3,
+                    )).fileno()
+                    for _ in range(document_count)
+                )
             except (OSError, ValueError):
                 block("invalid_document")
                 return
@@ -2143,10 +2150,13 @@ def client_main(args=None, *, input_enabled=True, expected_document=None, report
     display_mode.add_argument("--graphical", action="store_true", help="open a nested window in a local Wayland session")
     parser.add_argument("--x11", action="store_true", help="use a private X11 display with --graphical")
     document_source = parser.add_mutually_exclusive_group()
-    document_source.add_argument("--document", type=Path, help="provide a read-only copy of a selected local file")
+    document_source.add_argument("--document", type=Path, action="append", default=[],
+                                 help="provide a read-only copy of a selected local file (up to twice)")
     document_source.add_argument("--intake-document", type=Path, help="open a protected intake document with an approved viewer")
     parser.add_argument("--export", type=Path, help="save a successful export as a new file")
     options = parser.parse_args(args)
+    if len(options.document) > 2:
+        parser.error("Select at most two documents")
     if options.x11 and not options.graphical:
         parser.error("--x11 requires --graphical")
     if (options.application is None) == (options.download is None):
@@ -2179,7 +2189,7 @@ def client_main(args=None, *, input_enabled=True, expected_document=None, report
         if not valid_arguments(options.argument):
             parser.error(f"Use up to {MAX_ARGUMENTS} UTF-8 arguments of at most {MAX_ARGUMENT_BYTES} bytes each")
     try:
-        document = None
+        documents = []
         download = None
         intake_path = None
         intake_document = None
@@ -2199,9 +2209,9 @@ def client_main(args=None, *, input_enabled=True, expected_document=None, report
                 except (OSError, ValueError):
                     print("Could not read a regular program up to 32 MiB", file=sys.stderr)
                     return LAUNCH_FAILED
-        if options.document is not None:
+        if options.document:
             try:
-                document = read_local_file(options.document, DOCUMENT_LIMIT)
+                documents = [read_local_file(path, DOCUMENT_LIMIT) for path in options.document]
             except (OSError, ValueError):
                 print("Could not read a regular document up to 8 MiB", file=sys.stderr)
                 return LAUNCH_FAILED
@@ -2224,7 +2234,7 @@ def client_main(args=None, *, input_enabled=True, expected_document=None, report
                 ))
                 selection = directory, stream.fileno()
                 ruby_selection = options.operand_field == "ruby_operand" or ordinary_kind == "script"
-                if ruby_selection and document is None and options.export is None:
+                if ruby_selection and not documents and options.export is None:
                     project = capture_ruby_selection(path, directory, stream, selection_identity, stack,
                                                      direct=ordinary_kind == "script")
             connection = stack.enter_context(socket.socket(socket.AF_UNIX, socket.SOCK_STREAM))
@@ -2269,8 +2279,10 @@ def client_main(args=None, *, input_enabled=True, expected_document=None, report
                 request["x11"] = True
             if announce_viewer:
                 request["viewer_ready"] = True
-            if document is not None or intake_document is not None:
+            if documents or intake_document is not None:
                 request["document"] = True
+            if len(documents) == 2:
+                request["document_count"] = 2
             if options.export is not None:
                 request["export"] = True
             if options.argument is not None:
@@ -2287,7 +2299,7 @@ def client_main(args=None, *, input_enabled=True, expected_document=None, report
                     send_descriptors(connection, b"B", *selection)
                 if download is not None:
                     send_snapshot(connection, download, DOWNLOAD_TIMEOUT)
-                if document is not None:
+                for document in documents:
                     send_snapshot(connection, document, 3)
                 if options.graphical:
                     try:
