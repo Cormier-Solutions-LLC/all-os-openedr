@@ -5277,6 +5277,7 @@ with TemporaryDirectory() as directory, \
     assert executable.read_local_blocks() == (hashlib.sha256(b"").hexdigest(), set())
 
 with (patch.object(policy, "read_local_blocks", return_value=(None, set())) as local_blocks,
+      patch.object(policy, "read_pending_local_stops", return_value=set()),
       patch.object(policy.os.path, "lexists", side_effect=[False, True, True, True]),
       patch.object(policy, "update_catalog") as publish_local,
       patch.object(policy, "sync_directory") as sync_local,
@@ -5304,6 +5305,7 @@ with (patch.object(policy, "read_local_blocks", return_value=(None, set())) as l
     assert publish_local.call_args.args == (b"",)
 
 with (patch.object(policy, "read_local_blocks", return_value=("previous", {digest})),
+      patch.object(policy, "read_pending_local_stops", return_value=set()),
       patch.object(policy.os.path, "lexists", return_value=False),
       patch.object(policy, "update_catalog") as publish_local,
       patch.object(policy, "sync_directory"),
@@ -5312,10 +5314,37 @@ with (patch.object(policy, "read_local_blocks", return_value=("previous", {diges
     assert policy.update_local_blocks("local-block", digest, None) == 0
     publish_local.assert_called_once_with(b"required\n", destination=policy.LOCAL_BLOCKS_REQUIRED)
 
+stale_digest = "e" * 64
+with (patch.object(policy, "read_local_blocks", return_value=("previous", set())),
+      patch.object(policy, "read_pending_local_stops", return_value={stale_digest}),
+      patch.object(policy.os.path, "lexists", return_value=True),
+      patch.object(policy, "update_catalog") as publish,
+      patch.object(policy, "sync_directory"),
+      patch.object(policy, "reconcile_local_blocks"),
+      patch.object(policy, "emit")):
+    assert policy.update_local_blocks("local-block", digest, None, stop_running=True) == 0
+    payload = (digest + "\n").encode("ascii")
+    assert publish.call_args_list == [
+        call(payload, destination=policy.PENDING_LOCAL_STOPS),
+        call(payload, destination=policy.LOCAL_BLOCKS),
+    ]
+
+with (patch.object(policy, "read_pending_local_stops", return_value={digest, stale_digest}),
+      patch.object(policy, "stop_containment_digests", side_effect=[
+          {"stopped": [], "unconfirmed": ["fixture"]}, {"stopped": ["fixture"], "unconfirmed": []},
+      ]) as stop_local,
+      patch.object(policy, "write_pending_local_stops") as persist):
+    assert policy.finish_pending_local_stops({digest}) == 1
+    stop_local.assert_called_once_with({digest})
+    persist.assert_called_once_with({digest})
+    assert policy.finish_pending_local_stops({digest}) == 0
+    persist.assert_called_with(set())
+
 with (patch.object(policy.os.path, "lexists", return_value=True) as checkpoint_exists,
       patch.object(policy, "protected_directory"),
       patch.object(policy, "catalog_lock"),
       patch.object(policy, "local_blocks_lock"),
+      patch.object(policy, "read_pending_local_stops", return_value=set()),
       patch.object(policy, "read_local_blocks", return_value=("local", {"d" * 64, "e" * 64})),
       patch.object(policy, "recover", side_effect=ValueError("invalid signed checkpoint")) as signed_recovery,
       patch.object(policy, "reconcile_local_blocks", side_effect=[2, OSError("volume unavailable"), 0]) as local,

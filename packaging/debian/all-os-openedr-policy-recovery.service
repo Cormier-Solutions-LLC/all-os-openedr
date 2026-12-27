@@ -3,6 +3,7 @@ Description=Recover pending All OS OpenEDR executable policy
 After=local-fs.target
 ConditionPathExists=|/etc/all-os-openedr/executable-policy-checkpoint.json
 ConditionPathExists=|/etc/all-os-openedr-local-blocks.sha256
+ConditionPathExists=|/etc/all-os-openedr-local-blocks.pending-stops
 
 [Service]
 Type=oneshot

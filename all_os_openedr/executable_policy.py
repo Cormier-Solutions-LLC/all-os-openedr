@@ -25,7 +25,7 @@ from .executable import (
 )
 from .ima_policy import approval_scope, revoke_denied_approvals
 from .launch_broker import read_policy
-from .response import restricted_file, stop_containment_digest, stop_containment_digests, verify_ssh_signature
+from .response import restricted_file, stop_containment_digests, verify_ssh_signature
 
 
 CONFIG = SIGNED_CATALOG_ENROLLMENT
@@ -33,6 +33,7 @@ SIGNERS = CONFIG.with_name("executable-policy-signers")
 CATALOG = SIGNED_CATALOG
 CHECKPOINT = CONFIG.with_name("executable-policy-checkpoint.json")
 PENDING_STOPS = CHECKPOINT.with_name("executable-policy-pending-stops.sha256")
+PENDING_LOCAL_STOPS = LOCAL_BLOCKS.with_suffix(".pending-stops")
 LOG = Path("/var/log/all-os-openedr-policy/changes.jsonl")
 NAMESPACE = "all-os-openedr-executable-policy-v1"
 MAX_SIGNATURE = 16 * 1024
@@ -289,10 +290,50 @@ def reconcile_local_blocks(blocked):
         return revoke_denied_approvals(scope, dict.fromkeys(blocked, "untrusted"))
 
 
-def update_local_blocks(action, digest, log):
+def read_pending_local_stops():
+    try:
+        values = read_catalog_payload(PENDING_LOCAL_STOPS).decode("ascii").splitlines()
+    except FileNotFoundError:
+        return set()
+    if len(set(values)) != len(values) or any(not SHA256.fullmatch(value) for value in values):
+        raise Rejected("invalid_pending_local_stops")
+    return set(values)
+
+
+def write_pending_local_stops(digests):
+    if digests:
+        payload = "".join(value + "\n" for value in sorted(digests)).encode("ascii")
+        if len(payload) > MAX_CATALOG_SIZE:
+            raise Rejected("Local executable stop list is full")
+        update_catalog(payload, destination=PENDING_LOCAL_STOPS)
+    else:
+        PENDING_LOCAL_STOPS.unlink(missing_ok=True)
+    sync_directory(PENDING_LOCAL_STOPS.parent)
+
+
+def finish_pending_local_stops(blocked, digest=None):
+    pending = read_pending_local_stops()
+    active = pending & blocked
+    selected = active if digest is None else active & {digest}
+    result = 0
+    if selected:
+        stopped = stop_containment_digests(selected)
+        print(json.dumps(stopped if digest is None else {"sha256": digest, **stopped}))
+        if stopped["unconfirmed"]:
+            result = 1
+        else:
+            active -= selected
+    if active != pending:
+        write_pending_local_stops(active)
+    return result
+
+
+def update_local_blocks(action, digest, log, *, stop_running=False):
     if not SHA256.fullmatch(digest):
         raise Rejected("Expected a lowercase SHA-256 digest")
     local_id, blocked = read_local_blocks()
+    pending = read_pending_local_stops()
+    active_pending = pending & blocked
     changed = (digest in blocked) != (action == "local-block")
     if changed:
         if action == "local-block":
@@ -302,6 +343,12 @@ def update_local_blocks(action, digest, log):
         payload = "".join(digest + "\n" for digest in sorted(blocked)).encode("ascii")
         if len(payload) > MAX_CATALOG_SIZE:
             raise Rejected("Local executable block list is full")
+    if action == "local-block":
+        if stop_running:
+            active_pending.add(digest)
+        if active_pending != pending:
+            # Save the request first. Recovery stops only digests in the published block list.
+            write_pending_local_stops(active_pending)
     if (changed or local_id is not None) and not os.path.lexists(LOCAL_BLOCKS_REQUIRED):
         # Persist the requirement before replacing the list so a missing file
         # during or after publication cannot be treated as an empty policy.
@@ -310,6 +357,8 @@ def update_local_blocks(action, digest, log):
     if changed:
         update_catalog(payload, destination=LOCAL_BLOCKS)
         sync_directory(LOCAL_BLOCKS.parent)
+    if action == "local-unblock" and active_pending - {digest} != pending:
+        write_pending_local_stops(active_pending - {digest})
     revoked = None
     try:
         if action == "local-block":
@@ -476,12 +525,18 @@ def recover_pending(log):
     try:
         with local_blocks_lock():
             _, blocked = read_local_blocks()
-            revoked = reconcile_local_blocks(blocked)
-            if revoked:
-                emit(policy_event("applied", reason="local_blocks_reconciled", ima_revoked=revoked), log)
-    except (OSError, ValueError, RuntimeError, subprocess.SubprocessError) as error:
-        print(f"Local IMA block recovery failed: {error}", file=sys.stderr)
-        emit(policy_event("incomplete", reason="ima_reconciliation_failed"), log)
+            try:
+                revoked = reconcile_local_blocks(blocked)
+                if revoked:
+                    emit(policy_event("applied", reason="local_blocks_reconciled", ima_revoked=revoked), log)
+            except (OSError, ValueError, RuntimeError, subprocess.SubprocessError) as error:
+                print(f"Local IMA block recovery failed: {error}", file=sys.stderr)
+                emit(policy_event("incomplete", reason="ima_reconciliation_failed"), log)
+                result = 2
+            stopped = finish_pending_local_stops(blocked)
+            result = result or stopped
+    except (KeyError, OSError, ValueError, RuntimeError, subprocess.SubprocessError) as error:
+        print(f"Local executable block recovery failed: {error}", file=sys.stderr)
         result = 2
     return result
 
@@ -497,7 +552,7 @@ def main():
     recovery = commands.add_parser("recover", help="Restore the latest verified local checkpoint")
     recovery.add_argument("--if-pending", action="store_true",
                           help="Reconcile IMA without republishing an already active checkpoint")
-    commands.add_parser("recover-pending", help="Retry signed checkpoint and local IMA recovery")
+    commands.add_parser("recover-pending", help="Retry executable policy and pending stops")
     status = commands.add_parser("status", help="Report the active catalog revision and digest")
     status.add_argument("--record", action="store_true", help="Write the current state to the audit log")
     commands.add_parser("prepare-sensor", help="Initialize public signed policy metadata for an enrolled endpoint")
@@ -522,19 +577,18 @@ def main():
                 print(json.dumps(sorted(blocked)))
             else:
                 with open_log() as log, local_blocks_lock():
-                    result = update_local_blocks(args.action, args.sha256, log)
-                    if args.action == "local-block" and args.stop_running:
+                    stop_running = args.action == "local-block" and args.stop_running
+                    result = update_local_blocks(args.action, args.sha256, log, stop_running=stop_running)
+                    if stop_running:
                         try:
-                            stopped = stop_containment_digest(args.sha256)
-                            print(json.dumps(stopped))
+                            _, blocked = read_local_blocks()
+                            stopped = finish_pending_local_stops(blocked, args.sha256)
+                            result = result or stopped
                         except (KeyError, OSError, ValueError) as error:
                             print(f"Managed launch block remains active. Could not inspect live launches: {error}",
                                   file=sys.stderr)
                             result = result or 1
-                        else:
-                            if stopped["unconfirmed"]:
-                                result = result or 1
-                if result == 2:
+                if result == 2 or (result and stop_running):
                     queue_policy_recovery()
                 return result
             return 0

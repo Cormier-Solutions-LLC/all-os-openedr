@@ -217,6 +217,20 @@ def signed_stop_health():
     return "pending" if digest in pending else "superseded"
 
 
+def local_stop_health():
+    try:
+        pending = executable_policy.read_pending_local_stops()
+        if not pending:
+            return "clear"
+        state = executable_policy.read_local_blocks()
+        if (executable_policy.read_pending_local_stops() != pending
+                or executable_policy.read_local_blocks() != state):
+            return "policy_unverified"
+    except (OSError, ValueError):
+        return "policy_unverified"
+    return "pending" if state[1] & pending else "superseded"
+
+
 def workspace_health():
     try:
         _, _, _, _, downloads = read_policy()
@@ -392,6 +406,7 @@ def sample():
     native = native_health()
     approvals = approval_health()
     signed_stops = signed_stop_health()
+    local_stops = local_stop_health()
     workspace = workspace_health()
     forwarder = forwarder_health()
     sensors = sensor_health()
@@ -402,6 +417,7 @@ def sample():
         and native in {"enforcing", "not_configured"}
         and approvals in {"consistent", "not_configured"}
         and signed_stops in {"clear", "superseded"}
+        and local_stops in {"clear", "superseded"}
         and workspace in {"enforcing", "not_configured"} and sensors_ready
     )
     ready = local_ready and forwarder == "connected"
@@ -420,6 +436,7 @@ def sample():
         "openedr_health_native": native,
         "openedr_health_ima_approvals": approvals,
         "openedr_health_signed_stops": signed_stops,
+        "openedr_health_local_stops": local_stops,
         "openedr_health_workspace": workspace,
         "openedr_health_forwarder": forwarder,
         "openedr_health_sensors": "ready" if sensors_ready else "degraded",
