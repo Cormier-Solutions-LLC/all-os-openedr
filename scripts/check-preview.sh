@@ -940,8 +940,16 @@ with TemporaryDirectory() as temporary:
                             ((None, {}), "catalog_unavailable")):
         event = {"openedr_event_id": "approval", "openedr_containment_launch_id": "native-launch"}
         report = Mock()
+
+        def read_after_approval(*args, **kwargs):
+            if report.call_count == 0:
+                return approved
+            assert report.call_count == 1
+            assert report.call_args.args[1:] == ("approved", "catalog_trusted")
+            return current
+
         with (patch("all_os_openedr.containment.trusted_location", return_value=True),
-              patch("all_os_openedr.containment.read_launch_catalog", side_effect=[approved, current]) as catalog,
+              patch("all_os_openedr.containment.read_launch_catalog", side_effect=read_after_approval) as catalog,
               patch("all_os_openedr.containment.os.execve", side_effect=OSError(errno.ENOEXEC, "test")) as execute):
             assert launch(options, event, reporter=report) == LAUNCH_FAILED
         assert catalog.call_count == 2
