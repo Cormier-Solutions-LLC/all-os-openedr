@@ -25,6 +25,8 @@ HTTPS origin and one numeric Wazuh agent ID, preserving leading zeros.
 
     all-os-openedr status https://openedr.example 007 --json
     all-os-openedr fleet https://openedr.example 007,042 --json
+    all-os-openedr fleet-export https://openedr.example 007,042 health.json --json
+    all-os-openedr fleet-export https://openedr.example 007,042 health.json --json --apply
     all-os-openedr query https://openedr.example 007 50 --json
     all-os-openedr export https://openedr.example 007 50 evidence.json --json
     all-os-openedr export https://openedr.example 007 50 evidence.json --json --apply
@@ -45,6 +47,11 @@ Fleet reads protection health for 1 to 50 distinct comma-separated Wazuh agent
 IDs from your inventory. Keep leading zeros. Each result includes the supplied
 agent ID, observation time, freshness, last known overall and local health, and workspace protection. Managers without `workspaceProtection` return unknown for that field in the CLI.
 An agent with no eligible report is returned with unknown health and freshness.
+
+The fleet command includes the requested IDs. For a private file, fleet-export
+keeps the same row order and health fields and omits the IDs. Keep the input
+order separately. Even without IDs, timestamps and status may be sensitive.
+Both export commands require a new output path in a private directory.
 
 Preview reads the report without writing. Applying fetches fresh evidence,
 creates a new file and returns its SHA-256. Compare digests if the index may
@@ -74,7 +81,7 @@ and install into a new private directory. These examples use the preview
 version, with no remote tool feed or global installation.
 
     dotnet pack -c Release -o ./bin/feed
-    dotnet tool install Portfolio.Cli.all-os-openedr --version 0.2.0-preview.1 --tool-path ./bin/tools --source ./bin/feed
+    dotnet tool install Portfolio.Cli.all-os-openedr --version 0.3.0-preview.1 --tool-path ./bin/tools --source ./bin/feed
     ./bin/tools/all-os-openedr discover --json --non-interactive
     dotnet tool uninstall Portfolio.Cli.all-os-openedr --tool-path ./bin/tools
 

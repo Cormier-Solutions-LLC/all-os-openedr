@@ -13,6 +13,8 @@ internal static class Product
             ["https://openedr.example", "007"], false),
         new("fleet", "origin agent-ids", "Read protection health for 1 to 50 comma-separated agent IDs",
             ["https://openedr.example", "007,042"], false),
+        new("fleet-export", "origin agent-ids output.json", "Preview or save ordered fleet health without agent IDs",
+            ["https://openedr.example", "007,042", "health.json"], true),
         new("query", "origin agent-id limit", "Read redacted evidence for one agent (1 to 100 events)",
             ["https://openedr.example", "007", "50"], false),
         new("export", "origin agent-id limit output.json", "Preview or save a new redacted evidence file",
@@ -77,7 +79,7 @@ internal static class Product
         return stamp;
     }
 
-    static object Fleet(string origin, string selection)
+    static object Fleet(string origin, string selection, string? output = null)
     {
         Require(selection.Length <= 849, "Use 1 to 50 comma-separated numeric agent IDs.");
         var agentIds = selection.Split(',');
@@ -100,9 +102,13 @@ internal static class Product
             var workspaceProtection = WorkspaceProtection(row);
             Require(reportedAt != null || (healthFreshness == "unknown"
                 && agentHealth == "unknown" && localProtection == "unknown" && workspaceProtection == "unknown"), InvalidEvidence);
-            reports.Add(new { agentId, reportedAt, healthFreshness, agentHealth, localProtection, workspaceProtection });
+            if (output == null)
+                reports.Add(new { agentId, reportedAt, healthFreshness, agentHealth, localProtection, workspaceProtection });
+            else
+                reports.Add(new { reportedAt, healthFreshness, agentHealth, localProtection, workspaceProtection });
         }
-        return new { schema = 1, agents = reports };
+        var report = new { schema = 1, agents = reports };
+        return output == null ? report : Export(report, output);
     }
 
     static object Agent(string command, string[] args)
@@ -153,9 +159,13 @@ internal static class Product
             && report.agentHealth == "unknown" && report.localProtection == "unknown"
             && report.workspaceProtection == "unknown" && report.sensors == "unknown"
             && report.forwarder == "unknown" && report.integrityPolicy == "unknown"), InvalidEvidence);
-        if (command != "export") return report;
+        return command == "export" ? Export(report, args[3]) : report;
+    }
+
+    static object Export(object report, string output)
+    {
         var bytes = JsonSerializer.SerializeToUtf8Bytes(report);
-        if (Apply) SaveNew(args[3], bytes);
+        if (Apply) SaveNew(output, bytes);
         return new { report, sha256 = Convert.ToHexStringLower(System.Security.Cryptography.SHA256.HashData(bytes)), saved = Apply };
     }
 
@@ -190,6 +200,7 @@ internal static class Product
     {
         if (command == "events") return Recent(args[0]);
         if (command == "fleet") return Fleet(args[0], args[1]);
+        if (command == "fleet-export") return Fleet(args[0], args[1], args[2]);
         if (command is "status" or "query" or "export") return Agent(command, args);
         var summary = new TelemetrySummary();
         Require(new FileInfo(args[0]).Length <= 67108864, "Choose a redacted segment up to 64 MiB.");
