@@ -19,6 +19,7 @@ from pathlib import Path
 from . import executable_policy
 from .apparmor_policy import (
     ATD_PROFILE, CRON_PROFILE, WORKSPACE_LAUNCHERS, WORKSPACE_POLICY, WORKSPACE_STANDALONE, active_interpreter_folders, active_workspace_profiles,
+    kernel_restricts_folder_reads,
     render_atd_profile, render_cron_profile, workspace_profile_labels,
     render_scheduler_dropin, render_scheduler_pam, render_user_manager_dropin, render_user_manager_profile,
     parse_workspace_interpreters, render_workspace_interpreters, trusted_file, workspace_runtime_grants,
@@ -57,6 +58,7 @@ SFTP_ROOT = Path("/var/lib/all-os-openedr-sftp")
 SFTP_KEYS = Path("/etc/ssh/all-os-openedr-sftp.keys")
 VOLUME_MOUNT = Path("/srv/openedr/intake")
 VOLUME_STATE = Path("/var/lib/all-os-openedr-intake")
+WORKSPACE_CHECKPOINT = Path("/var/lib/all-os-openedr-workspace/policy")
 VOLUME_UNIT = Path("/etc/systemd/system/srv-openedr-intake.mount")
 VOLUME_IMAGE = "intake.ext4"
 VOLUME_IDENTITY = "identity.json"
@@ -841,17 +843,21 @@ def workspace_apparmor_mode_override():
 
 
 def restore_workspace_apparmor():
-    if not os.path.lexists(POLICY_PATH) or not os.path.lexists(WORKSPACE_POLICY) or workspace_apparmor_mode_override():
+    if not os.path.lexists(POLICY_PATH) or workspace_apparmor_mode_override():
+        return
+    restore_file = not os.path.lexists(WORKSPACE_POLICY)
+    checkpoint_exists = os.path.lexists(WORKSPACE_CHECKPOINT)
+    if restore_file and not checkpoint_exists:
         return
     active = active_workspace_profiles()
     expected = workspace_profile_labels()
     if not active <= expected:
         raise ValueError("Existing workspace AppArmor profiles need operator review before recovery")
-    if active == expected:
+    if active == expected and checkpoint_exists and not restore_file:
         return
-    trusted_file(WORKSPACE_POLICY.parent)
-    published_file(WORKSPACE_POLICY, 0o644)
-    contents = read_contents(WORKSPACE_POLICY, MAX_POLICY)
+    source = WORKSPACE_CHECKPOINT if restore_file else WORKSPACE_POLICY
+    published_file(source, 0o600 if restore_file else 0o644)
+    contents = read_contents(source, MAX_POLICY)
     if len(contents) > MAX_POLICY:
         raise ValueError("Saved workspace AppArmor policy is too large")
     saved = contents.decode("utf-8").removesuffix("\n")
@@ -868,24 +874,52 @@ def restore_workspace_apparmor():
         protected.isdisjoint((path, *path.parents)) for path in map(Path, active_folders)
     ):
         raise ValueError("The saved workspace policy does not cover the active enrollment")
+    if active == expected and not kernel_restricts_folder_reads(protected, standalone=True):
+        raise ValueError("Loaded workspace AppArmor rules differ from the saved protection")
     # The canonical policy above contains only top-level profiles separated by
     # blank lines. Load only missing profiles so recovery cannot replace an
     # already loaded profile.
     header, *sections = saved.split("\n\n")
     missing = expected - active
     restore = [section for section in sections if f"{section.split()[1]} (enforce)" in missing]
-    recovery = ("\n\n".join((header, *restore)) + "\n").encode("utf-8")
-    load_workspace_policy("--skip-kernel-load", recovery)
-    require_contents(WORKSPACE_POLICY, contents)
+    recovery = ("\n\n".join((header, *restore)) + "\n").encode("utf-8") if missing else None
+    if recovery is not None:
+        load_workspace_policy("--skip-kernel-load", recovery)
+    require_contents(source, contents)
     if workspace_apparmor_mode_override():
         return
     if active_workspace_profiles() != active:
         raise ValueError("Workspace AppArmor profiles changed during recovery")
-    load_workspace_policy("--add", recovery)
+    if restore_file:
+        published_file(WORKSPACE_POLICY, 0o644, contents=contents)
+    if recovery is not None:
+        load_workspace_policy("--add", recovery)
     health = workspace_health()
     if health != "enforcing":
         raise ValueError(f"Could not verify restored workspace AppArmor protection ({health})")
-    print(json.dumps({"status": "workspace_protection_restored"}))
+    if not checkpoint_exists:
+        save_workspace_checkpoint(contents)
+    if restore_file or recovery is not None:
+        print(json.dumps({"status": "workspace_protection_restored"}))
+
+
+def save_workspace_checkpoint(contents):
+    directory(WORKSPACE_CHECKPOINT.parent, 0, 0, 0o700)
+    published_file(WORKSPACE_CHECKPOINT, 0o600, contents=contents)
+
+
+def invalidate_workspace_checkpoint(contents):
+    if not os.path.lexists(WORKSPACE_CHECKPOINT):
+        return
+    published_file(WORKSPACE_CHECKPOINT, 0o600)
+    if read_contents(WORKSPACE_CHECKPOINT, MAX_POLICY) == contents:
+        return
+    WORKSPACE_CHECKPOINT.unlink()
+    descriptor = os.open(WORKSPACE_CHECKPOINT.parent, os.O_RDONLY | os.O_DIRECTORY | os.O_CLOEXEC)
+    try:
+        os.fsync(descriptor)
+    finally:
+        os.close(descriptor)
 
 
 def install_workspace_apparmor(folders, *, include_node=False, include_perl=False, include_ruby=False, preserve_folders=False):
@@ -922,6 +956,7 @@ def install_workspace_apparmor(folders, *, include_node=False, include_perl=Fals
         raise ValueError("Workspace AppArmor policy is too large")
     # Compile before changing kernel state. Replacement keeps the current profiles attached.
     load_workspace_policy("--skip-kernel-load", contents)
+    invalidate_workspace_checkpoint(contents)
     try:
         load_workspace_policy("--replace" if previous is not None else "--add", contents)
         if active_workspace_profiles() != enforcing:
@@ -953,6 +988,7 @@ def install_workspace_apparmor(folders, *, include_node=False, include_perl=Fals
         if active_workspace_profiles() != active:
             raise ValueError("Could not restore the prior kernel workspace AppArmor profiles")
         raise
+    save_workspace_checkpoint(contents)
     return {"status": "enforcing", "profile": str(WORKSPACE_POLICY),
             "workspaces": len(set(folders)), "node": include_node, "perl": include_perl, "ruby": include_ruby}
 

@@ -2,7 +2,8 @@
 Description=Restore verified All OS OpenEDR workspace AppArmor protection
 After=apparmor.service local-fs.target
 ConditionSecurity=apparmor
-ConditionPathExists=/etc/apparmor.d/all-os-openedr-workspace
+ConditionPathExists=|/etc/apparmor.d/all-os-openedr-workspace
+ConditionPathExists=|/var/lib/all-os-openedr-workspace/policy
 
 [Service]
 Type=oneshot
@@ -11,3 +12,4 @@ TimeoutStartSec=2min
 UMask=0077
 NoNewPrivileges=yes
 ProtectSystem=full
+ReadWritePaths=/etc/apparmor.d
