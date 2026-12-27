@@ -29,6 +29,8 @@ import uuid
 from argparse import ArgumentTypeError
 from concurrent.futures import ThreadPoolExecutor
 from contextlib import ExitStack, nullcontext, redirect_stderr, redirect_stdout
+from http.client import HTTPConnection
+from http.server import ThreadingHTTPServer
 from io import BytesIO, StringIO
 from pathlib import Path
 from tempfile import TemporaryDirectory
@@ -64,7 +66,7 @@ from all_os_openedr.ima_policy import IMA_ATTRIBUTE, IMA_SHA256_PREFIX, approve 
 from all_os_openedr.launch_broker import DOCUMENT_LENGTH, DOCUMENT_LIMIT, INTAKE_SOCKET_PATH, MAX_MESSAGE, PEER, parse_policy, print_output, probe_broker, read_local_file, read_export, receive_snapshot, receive_message, receive_pipes, save_export, sealed_snapshot, send_descriptors, send_message, service, validate_reply, verify_project_members
 from all_os_openedr.launch_broker import capture_ruby_selection
 from all_os_openedr.nested_display import validate_host_display, wait_for_display
-from all_os_openedr.manager import ACTIVITY_ROUTE, CONTAINMENT_ROUTE, PROCESSES_ROUTE, Index
+from all_os_openedr.manager import ACTIVITY_ROUTE, CONTAINMENT_ROUTE, PROCESSES_ROUTE, Index, Manager
 from all_os_openedr.network_trace import MAX_ACCOUNT_EVENTS_PER_SECOND, MAX_ACTOR_EVENTS_PER_SECOND, ObservationBudget
 from all_os_openedr.plugins import API_VERSION, Plugin, Registry
 from all_os_openedr.python_module import verify_workspace_module, workspace_module_archive
@@ -2011,6 +2013,47 @@ with TemporaryDirectory() as directory:
 launch_id = "a" * 32
 assert CONTAINMENT_ROUTE.fullmatch("/v1/containment/" + launch_id)
 assert CONTAINMENT_ROUTE.fullmatch("/v1/containment/" + launch_id + "?id=other") is None
+with TemporaryDirectory() as directory, ThreadingHTTPServer(("127.0.0.1", 0), Manager) as manager:
+    root = Path(directory)
+    manager.token_path = root / "token"
+    manager.index = SimpleNamespace(search=Mock(return_value=[]))
+    old, new = b"a" * 32, b"b" * 32
+
+    def rotate(contents):
+        pending = root / "next-token"
+        pending.write_bytes(contents)
+        pending.replace(manager.token_path)
+
+    def response(path, token=None):
+        connection = HTTPConnection("127.0.0.1", manager.server_port, timeout=3)
+        try:
+            headers = {"Authorization": "Bearer " + token.decode("ascii")} if token else {}
+            connection.request("GET", path, headers=headers)
+            reply = connection.getresponse()
+            reply.read()
+            return reply.status
+        finally:
+            connection.close()
+
+    rotate(old + b"\n")
+    runner = threading.Thread(target=manager.serve_forever)
+    runner.start()
+    try:
+        assert response("/v1/events", old) == 200 and response("/v1/events", new) == 401
+        rotate(old + b"\n" + new + b"\n")
+        assert response("/v1/events", old) == response("/v1/events", new) == response("/readyz") == 200
+        rotate(new + b"\n")
+        assert response("/v1/events", old) == 401 and response("/v1/events", new) == 200
+        for invalid in (b"short", new + b"\n" + new, new + b"\n" + old + b"\n" + b"c" * 32):
+            rotate(invalid)
+            assert response("/healthz") == 200
+            assert response("/readyz") == response("/v1/events", new) == 503
+        rotate(old + b"\n" + new)
+        assert response("/readyz") == response("/v1/events", old) == response("/v1/events", new) == 200
+    finally:
+        manager.shutdown()
+        runner.join(timeout=4)
+
 with TemporaryDirectory() as directory:
     launches = Path(directory) / "launches.jsonl"
     activity = Path(directory) / "events.jsonl"
