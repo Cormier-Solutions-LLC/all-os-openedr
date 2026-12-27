@@ -916,7 +916,7 @@ def select_shell(path, descriptor, mode):
         if identity is None or file_identity(metadata) != identity:
             route, identity = LAUNCH_FAILED, None
         elif route == INTAKE_NOT_ENROLLED:
-            if mode in {"node-operand", "perl-operand"}:
+            if mode in {"node-operand", "perl-operand", "ruby-operand"}:
                 # Keep interpreter startup and module loading inside the sandbox.
                 return LAUNCH_FAILED
             require_admin = mode in {"python-operand", "stock-shell-operand"}
@@ -1285,7 +1285,7 @@ def verify_node_project_members(connection, directory, root, uid, entry, identit
 
 
 SCRIPT_OPERANDS = {"bash_operand": "bash", "dash_operand": "dash", "python_operand": "python3.13",
-                   "node_operand": "node", "perl_operand": "perl"}
+                   "node_operand": "node", "perl_operand": "perl", "ruby_operand": "ruby"}
 
 
 def matches_document_format(snapshot, name, document_format):
@@ -1993,6 +1993,7 @@ def client_main(args=None, *, input_enabled=True, expected_document=None, report
         return run_workspace_python_module(args[1], [], digest_only=True)
     shell_checks = {"--match-shell-open": "shell", "--match-bash-operand": "operand", "--match-python-operand": "python-operand",
                     "--match-node-operand": "node-operand", "--match-perl-operand": "perl-operand",
+                    "--match-ruby-operand": "ruby-operand",
                     "--match-stock-shell-operand": "stock-shell-operand",
                     "--match-bash-source": "source", "--match-bash-startup": "startup"}
     if len(args) == 3 and args[0] in shell_checks:
@@ -2002,14 +2003,14 @@ def client_main(args=None, *, input_enabled=True, expected_document=None, report
                 return route
             if args[2] == "-1":
                 return LAUNCH_FAILED
-        if args[0] in {"--match-python-operand", "--match-node-operand", "--match-perl-operand"} and args[2] == "-1":
+        if args[2] == "-1" and shell_checks[args[0]] in {"python-operand", "node-operand", "perl-operand", "ruby-operand"}:
             # An unsuccessful file open can only establish that the account has no enrollment.
             route = match_graphical_intake(args[1], ordinary=True, terminal=True, bash_operand=True)
             return TERMINAL_UNENROLLED if route == TERMINAL_UNENROLLED else LAUNCH_FAILED
         return select_shell(args[1], args[2], shell_checks[args[0]])
     shell_runs = {"--run-shell-selection": None, "--run-bash-operand": "--bash-operand", "--run-dash-operand": "--dash-operand",
                   "--run-python-operand": "--python-operand", "--run-node-operand": "--node-operand",
-                  "--run-perl-operand": "--perl-operand"}
+                  "--run-perl-operand": "--perl-operand", "--run-ruby-operand": "--ruby-operand"}
     if len(args) >= 4 and args[0] in shell_runs and args[3] == "--":
         return run_shell_selection(args[2], args[1], args[4:], operand_option=shell_runs[args[0]])
     if len(args) in (2, 3) and args[0] == "--match-desktop-descriptor":

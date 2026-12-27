@@ -10,7 +10,7 @@
 +#include <sys/wait.h>
 
  #if !defined (errno)
-@@ -5948,4 +5953,773 @@
+@@ -5948,4 +5953,828 @@
  /* Call execve (), handling interpreting shell scripts, and handling
     exec failures. */
 +static char *const openedr_environment[] = {"PATH=/usr/bin:/bin", "LANG=C.UTF-8", (char *) 0};
@@ -615,6 +615,55 @@
 +  return openedr_client_launch ("--run-perl-operand", source, identity, args + index + 1);
 +}
 +
++/* Route explicit Ruby script files through the same descriptor contract. */
++static int
++openedr_ruby_operand (int interpreter, char **args)
++{
++  char identity[66] = {0};
++  const char *source = args[1];
++  int index = 1, selected, duplicate, route;
++
++  if (privileged_mode || restricted)
++    return openedr_selection ("", -1, "--match-ruby-operand", identity) == OPENEDR_UNENROLLED ? 0 : EX_NOEXEC;
++
++  if (source && STREQ (source, "--"))
++    source = args[++index];
++  if (source == 0 || STREQ (source, "-") || (index == 1 && source[0] == '-'))
++    {
++      route = openedr_selection ("", -1, "--match-ruby-operand", identity);
++      if (route == OPENEDR_UNENROLLED)
++        return 0;
++      if (index == 1 && source && args[2] == 0 &&
++          (STREQ (source, "-v") || STREQ (source, "--version") ||
++           STREQ (source, "-h") || STREQ (source, "--help")))
++        {
++          char *query[] = {args[0], "--disable=gems,rubyopt", (char *) source, (char *) 0};
++          execveat (interpreter, "", query, openedr_environment, AT_EMPTY_PATH);
++        }
++      fprintf (stderr, "%s\n", _("OpenEDR refused the unsupported enrolled Ruby invocation"));
++      return EX_NOEXEC;
++    }
++
++  selected = open (source, O_PATH | O_CLOEXEC);
++  if (selected >= 0 && selected < 3)
++    {
++      duplicate = fcntl (selected, F_DUPFD_CLOEXEC, 3);
++      close (selected);
++      selected = duplicate;
++    }
++  route = openedr_selection (source, selected, "--match-ruby-operand", identity);
++  if (selected >= 0)
++    close (selected);
++  if (route == OPENEDR_UNENROLLED)
++    return 0;
++  if (route != OPENEDR_CONTAINED)
++    {
++      fprintf (stderr, "%s\n", _("OpenEDR could not verify a Ruby script in the managed launch scope"));
++      return EX_NOEXEC;
++    }
++  return openedr_client_launch ("--run-ruby-operand", source, identity, args + index + 1);
++}
++
 +static int
 +openedr_same_executable (const struct stat *selected, const char *path)
 +{
@@ -655,6 +704,12 @@
 +      openedr_same_executable (&metadata, "/usr/bin/perl5.40-x86_64-linux-gnu"))
 +    {
 +      route = trusted_runtime ? openedr_perl_operand (selected, args) : EX_NOEXEC;
++      close (selected);
++      return route;
++    }
++  if (openedr_same_executable (&metadata, "/usr/bin/ruby3.3"))
++    {
++      route = trusted_runtime ? openedr_ruby_operand (selected, args) : EX_NOEXEC;
 +      close (selected);
 +      return route;
 +    }
@@ -784,7 +839,7 @@
 +
  int
  shell_execve (command, args, env)
-@@ -5956,4 +6721,14 @@
+@@ -5956,4 +6776,14 @@
    char sample[HASH_BANG_BUFSIZ];
    int sample_len;
 +
@@ -799,7 +854,7 @@
 +    return i;
 
    SETOSTYPE (0);		/* Some systems use for USG/POSIX semantics */
-@@ -5962,4 +6746,11 @@
+@@ -5962,4 +6801,11 @@
    CHECK_TERMSIG;
    SETOSTYPE (1);
 +
