@@ -96,6 +96,21 @@ with ThreadingHTTPServer(("127.0.0.1", 0), Manager) as server:
         call("query", origin, "all", "25", code=3)
         call("query", origin, "007", "101", code=3)
         with tempfile.TemporaryDirectory() as tmp:
+            health = Path(tmp) / "fleet.json"
+            command = ("fleet-export", origin, "008,007", health)
+            expected = {"schema": 1, "agents": [
+                {k: v for k, v in row.items() if k != "agentId"} for row in fleet["agents"]]}
+            preview = call(*command)
+            assert not health.exists() and not preview["saved"] and preview["report"] == expected
+            with patch.object(index, "fleet_health", return_value={"schema": 1, "agents": fleet["agents"][::-1]}):
+                call(*command, "--apply", code=3)
+                assert not health.exists()
+            saved = call(*command, "--apply")
+            assert saved == dict(preview, saved=True)
+            assert json.loads(health.read_bytes()) == expected
+            assert saved["sha256"] == hashlib.sha256(health.read_bytes()).hexdigest()
+            call(*command, "--apply", code=4)
+            assert json.loads(health.read_bytes()) == expected
             out = Path(tmp) / "evidence.json"
             export = ("export", origin, "007", "100", out)
             preview = call(*export)
