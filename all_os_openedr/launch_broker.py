@@ -48,7 +48,7 @@ from .executable import MAX_EXECUTABLE_SIZE, POLICY_TARGET, file_version
 from .file_provenance import fd_field, visible_text
 from .ima_policy import select_filesystem
 from .ima_probe import check_ima
-from .launch_records import submit
+from .launch_records import peer_uid, submit
 from .nested_display import connect_host_display, validate_host_display
 from .node_project import PROJECT_LIMIT, SCRIPT_TYPES, capture_project, read_project
 from .python_module import MODULE_LIMIT, valid_module_name, workspace_module_archive
@@ -575,10 +575,24 @@ def graphical_intake_directory(uid, policy=None, *, require_graphical=True):
     return None
 
 
+class LaunchPeerError(ValueError):
+    """The socket did not provide verified root peer credentials."""
+
+
+def require_root_launch_peer(connection):
+    try:
+        uid = peer_uid(connection)
+    except (OSError, struct.error) as error:
+        raise LaunchPeerError("OpenEDR launch broker identity check failed") from error
+    if uid != 0:
+        raise LaunchPeerError("OpenEDR launch broker identity check failed")
+
+
 def query_graphical_intake():
     with socket.socket(socket.AF_UNIX, socket.SOCK_STREAM) as connection:
         connection.settimeout(1)
         connection.connect(SOCKET_PATH)
+        require_root_launch_peer(connection)
         connection.sendall(b'{"graphical_intake":true}\n')
         reply = receive_message(connection, 1)
     if not isinstance(reply, dict) or reply.keys() != {"directory"}:
@@ -1066,6 +1080,7 @@ def run_interpreter_source(command, arguments, *, stdin_operand=None, console=Fa
         with socket.socket(socket.AF_UNIX, socket.SOCK_STREAM) as connection:
             connection.settimeout(3)
             connection.connect(SOCKET_PATH)
+            require_root_launch_peer(connection)
             send_message(connection, request)
             reply = receive_message(connection, LAUNCH_TIMEOUT + 10)
             if reply == IO_READY:
@@ -1090,6 +1105,9 @@ def run_interpreter_source(command, arguments, *, stdin_operand=None, console=Fa
         return 130
     except OutputPipeClosed:
         return 128 + signal.SIGPIPE
+    except LaunchPeerError as error:
+        print(str(error), file=sys.stderr)
+        return LAUNCH_FAILED
     except (OSError, ValueError, RuntimeError):
         print(f"{interpreter} containment service unavailable or request refused", file=sys.stderr)
         return LAUNCH_FAILED
@@ -1136,6 +1154,7 @@ def run_node_console():
             rows, columns = terminal_dimensions(terminal)
             connection.settimeout(3)
             connection.connect(SOCKET_PATH)
+            require_root_launch_peer(connection)
             send_message(connection, {"download": True, "interactive": True, "node_repl": True,
                                       "rows": rows, "columns": columns})
             connection.settimeout(LAUNCH_TIMEOUT + 10)
@@ -2110,6 +2129,10 @@ def client_main(args=None, *, input_enabled=True, expected_document=None, report
             broker_name = "protected intake" if protected_intake else "local launch"
             try:
                 connection.connect(INTAKE_SOCKET_PATH if protected_intake else SOCKET_PATH)
+                require_root_launch_peer(connection)
+            except LaunchPeerError:
+                print(f"OpenEDR {broker_name} broker identity check failed", file=sys.stderr)
+                return LAUNCH_FAILED
             except PermissionError:
                 print(f"OpenEDR {broker_name} broker access denied", file=sys.stderr)
                 return LAUNCH_FAILED

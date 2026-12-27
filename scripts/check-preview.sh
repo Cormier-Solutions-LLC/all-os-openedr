@@ -33,7 +33,7 @@ from io import BytesIO, StringIO
 from pathlib import Path
 from tempfile import TemporaryDirectory
 from types import SimpleNamespace
-from unittest.mock import Mock, call, patch
+from unittest.mock import MagicMock, Mock, call, patch
 from xml.etree import ElementTree
 
 from all_os_openedr.apparmor_policy import (
@@ -2342,6 +2342,44 @@ from all_os_openedr.launch_broker import (
     terminal_scope_excludes,
 )
 from tempfile import TemporaryDirectory
+
+
+def launch_client_socket():
+    factory = MagicMock()
+    factory.return_value.__enter__.return_value.getsockopt.return_value = PEER.pack(1, 0, 0)
+    return patch("all_os_openedr.launch_broker.socket.socket", new=factory)
+
+
+for credentials in (PEER.pack(123, 1000, 1000), b""):
+    with (launch_client_socket() as factory,
+          patch("all_os_openedr.launch_broker.open_caller_terminal"),
+          patch("all_os_openedr.launch_broker.terminal_dimensions", return_value=(24, 80)),
+          patch("all_os_openedr.launch_broker.send_message") as send,
+          patch("all_os_openedr.launch_broker.send_snapshot") as snapshot,
+          patch("all_os_openedr.launch_broker.send_descriptors") as descriptors,
+          patch("all_os_openedr.launch_broker.receive_message") as receive,
+          redirect_stdout(StringIO()) as output, redirect_stderr(StringIO())):
+        output.fileno = lambda: 1
+        connection = factory.return_value.__enter__.return_value
+        connection.getsockopt.return_value = credentials
+        requests = (
+            ["example"],
+            ["--intake-only", "--download", "/srv/selected"],
+            ["--run-bash-command", "", "printf sample", "--", "openedr-test"],
+            ["--run-node-repl", "", "", "--"],
+            ["--query-graphical-intake"],
+        )
+        for arguments in requests:
+            connection.getsockopt.reset_mock()
+            assert client_main(arguments) == LAUNCH_FAILED
+            connection.getsockopt.assert_called_once_with(socket.SOL_SOCKET, socket.SO_PEERCRED, PEER.size)
+        send.assert_not_called()
+        snapshot.assert_not_called()
+        descriptors.assert_not_called()
+        receive.assert_not_called()
+        assert output.getvalue() == ""
+
+
 with patch("all_os_openedr.launch_broker.read_policy", return_value=parse_policy({
     **intake_policy, "download_graphical": True,
 })), patch("all_os_openedr.launch_broker.os.getuid", return_value=999):
@@ -2512,7 +2550,7 @@ with TemporaryDirectory() as temporary:
                                        identity=file_identity(script.stat())) == script.read_bytes()
         with script.open("rb") as selected, patch("all_os_openedr.launch_broker.identify_terminal_selection",
                    return_value=(ORDINARY_DESKTOP_SCRIPT, file_identity(script.stat()))), \
-                patch("all_os_openedr.launch_broker.socket.socket") as client_socket, \
+                launch_client_socket() as client_socket, \
                 patch("all_os_openedr.launch_broker.send_message") as send, \
                 patch("all_os_openedr.launch_broker.receive_message", return_value={
                     "decision": "blocked", "reason": "catalog_denied", "event_id": "a" * 32, "exit_code": 126,
@@ -2538,7 +2576,7 @@ with TemporaryDirectory() as temporary:
                                             f"--terminal-selection={identity}", "--download", str(script)]) == LAUNCH_FAILED
                     assert diagnostics.getvalue() == f"OpenEDR {broker} broker {reason}\n"
                     send.assert_not_called()
-        with patch("all_os_openedr.launch_broker.socket.socket"), \
+        with launch_client_socket(), \
                 patch("all_os_openedr.launch_broker.send_snapshot"), \
                 patch("all_os_openedr.launch_broker.receive_message", return_value={"ready_for_io": True}), \
                 patch("all_os_openedr.launch_broker.exchange_pipes", return_value=False), \
@@ -2548,7 +2586,7 @@ with TemporaryDirectory() as temporary:
         document.chmod(0o600)
         with document.open("rb") as selected, patch("all_os_openedr.launch_broker.identify_terminal_selection",
                    return_value=(ORDINARY_BASH_OPERAND, file_identity(document.stat()))), \
-                patch("all_os_openedr.launch_broker.socket.socket") as client_socket, \
+                launch_client_socket() as client_socket, \
                 patch("all_os_openedr.launch_broker.send_message") as send, \
                 patch("all_os_openedr.launch_broker.receive_message", return_value={
                     "decision": "blocked", "reason": "catalog_denied", "event_id": "a" * 32, "exit_code": 126,
@@ -2612,7 +2650,7 @@ with TemporaryDirectory() as temporary:
             ("--run-perl-e", {"perl_command": "e"}, "print qq(café)\n"),
             ("--run-perl-E", {"perl_command": "E"}, "say qq(café)\n\n"),
         ):
-            with patch("all_os_openedr.launch_broker.socket.socket") as client_socket, \
+            with launch_client_socket() as client_socket, \
                     patch("all_os_openedr.launch_broker.send_message") as send, \
                     patch("all_os_openedr.launch_broker.send_snapshot") as snapshot, \
                     patch("all_os_openedr.launch_broker.exchange_pipes", return_value=True) as streams, \
@@ -2641,7 +2679,7 @@ with TemporaryDirectory() as temporary:
             ("--run-dash-stdin", "sh", ["a b", ""], {"shell_stdin": "dash", "shell_name": "sh"}),
         ):
             stdin_source = b"# coding: latin1\n# \xe9\n" if mode == "--run-python-stdin" else b"printf 'source\n'\n"
-            with patch("all_os_openedr.launch_broker.socket.socket") as client_socket, \
+            with launch_client_socket() as client_socket, \
                     patch("all_os_openedr.launch_broker.send_message") as send, \
                     patch("all_os_openedr.launch_broker.read_stdin_source", return_value=stdin_source), \
                     patch("all_os_openedr.launch_broker.send_snapshot") as snapshot, \
@@ -2656,7 +2694,7 @@ with TemporaryDirectory() as temporary:
                 assert snapshot.call_args.args[:2] == (connection, stdin_source)
                 streams.assert_called_once_with(connection, input_enabled=False, split_output=True)
         with patch("all_os_openedr.launch_broker.sys.stdin") as terminal, \
-                patch("all_os_openedr.launch_broker.socket.socket") as client_socket, \
+                launch_client_socket() as client_socket, \
                 patch("all_os_openedr.launch_broker.send_message") as send, \
                 patch("all_os_openedr.launch_broker.send_snapshot") as snapshot, \
                 patch("all_os_openedr.launch_broker.exchange_pipes", return_value=True) as streams, \
@@ -2794,7 +2832,7 @@ with TemporaryDirectory() as directory:
         run_native.assert_called_once_with(str(script), [str(script)], os.environ)
 with patch.object(sys, "argv", ["all-os-openedr-run", "--intake-only", "--download", "/srv/Download file"]), \
         patch("all_os_openedr.launch_broker.read_local_file") as source, \
-        patch("all_os_openedr.launch_broker.socket.socket") as client, \
+        launch_client_socket() as client, \
         patch("all_os_openedr.launch_broker.send_message") as send, \
         patch("all_os_openedr.launch_broker.receive_message", return_value={
             "decision": "isolated", "reason": "catalog_unknown", "event_id": "a" * 32, "exit_code": 0,
