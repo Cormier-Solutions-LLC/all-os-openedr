@@ -17,9 +17,10 @@ from pathlib import Path
 
 from .apparmor_policy import trusted_file
 from .executable import (
-    MAX_CATALOG_SIZE, POLICY_TARGET, SIGNED_CATALOG, SIGNED_CATALOG_ENROLLMENT, SIGNED_CATALOG_EXPECTED,
+    LOCAL_BLOCKS, MAX_CATALOG_SIZE, POLICY_TARGET, SHA256, SIGNED_CATALOG, SIGNED_CATALOG_ENROLLMENT, SIGNED_CATALOG_EXPECTED,
     SIGNED_CATALOG_TARGET,
-    file_version, parse_catalog, read_catalog_payload, read_catalog_record, read_catalog_target, unique_fields,
+    file_version, parse_catalog, read_catalog_payload, read_catalog_record, read_catalog_target, read_local_blocks,
+    unique_fields,
 )
 from .ima_policy import approval_scope, revoke_denied_approvals
 from .response import restricted_file, verify_ssh_signature
@@ -200,6 +201,26 @@ def catalog_lock():
         yield
 
 
+def update_local_blocks(action, digest, log):
+    if not SHA256.fullmatch(digest):
+        raise Rejected("Expected a lowercase SHA-256 digest")
+    _, blocked = read_local_blocks()
+    changed = (digest in blocked) != (action == "local-block")
+    if changed:
+        if action == "local-block":
+            blocked.add(digest)
+        else:
+            blocked.remove(digest)
+        payload = "".join(digest + "\n" for digest in sorted(blocked)).encode("ascii")
+        if len(payload) > MAX_CATALOG_SIZE:
+            raise Rejected("Local executable block list is full")
+        update_catalog(payload, destination=LOCAL_BLOCKS)
+        sync_directory(LOCAL_BLOCKS.parent)
+    event = policy_event("applied" if changed else "unchanged", reason=action.replace("-", "_"))
+    event["openedr_executable_sha256"] = digest
+    emit(event, log)
+
+
 def activate_catalog(payload, target, catalog, digest, log, *, reason=None, ima_scope=None):
     ima_revoked = None
     if ima_scope is not None:
@@ -300,12 +321,26 @@ def main():
     status = commands.add_parser("status", help="Report the active catalog revision and digest")
     status.add_argument("--record", action="store_true", help="Write the current state to the audit log")
     commands.add_parser("prepare-sensor", help="Initialize public signed policy metadata for an enrolled endpoint")
+    for action, help_text in (
+        ("local-block", "Block a measured SHA-256 at managed launch"),
+        ("local-unblock", "Remove a local managed-launch block"),
+    ):
+        commands.add_parser(action, help=help_text).add_argument("--sha256", required=True)
+    commands.add_parser("local-blocks", help="List local managed-launch blocks")
     args = parser.parse_args()
     if os.geteuid() != 0:
         parser.error("Executable policy administration requires root")
     try:
         protected_directory(CONFIG.parent)
         protected_directory(CATALOG.parent)
+        if args.action == "local-blocks":
+            _, blocked = read_local_blocks()
+            print(json.dumps(sorted(blocked)))
+            return 0
+        if args.action in ("local-block", "local-unblock"):
+            with open_log() as log, catalog_lock():
+                update_local_blocks(args.action, args.sha256, log)
+            return 0
         if args.action in ("apply", "recover"):
             with open_log() as log, catalog_lock():
                 if args.action == "apply":

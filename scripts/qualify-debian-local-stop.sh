@@ -3,12 +3,17 @@
 set -eu
 
 live=0
+blocks=0
 if [ "${1-}" = --live-timeline ]; then
     live=1
     shift
 fi
+if [ "${1-}" = --local-blocks ]; then
+    blocks=1
+    shift
+fi
 if [ "$#" -ne 4 ] || [ "$(id -u)" -ne 0 ]; then
-    echo "Usage: sudo sh $0 [--live-timeline] ENROLLED_USER LOCAL_DIR MOUNTED_SHARE_DIR SERVER_BACKING_DIR" >&2
+    echo "Usage: sudo sh $0 [--live-timeline] [--local-blocks] ENROLLED_USER LOCAL_DIR MOUNTED_SHARE_DIR SERVER_BACKING_DIR" >&2
     exit 2
 fi
 . /etc/os-release
@@ -125,7 +130,7 @@ cc -Wall -Wextra -Werror -static -o "$work/probe" "$work/probe.c"
 chmod 0755 "$work/probe"
 runuser -u "$account" -- sh -c 'cat > "$1"; chmod 0700 "$1"' sh "$protected" < "$work/probe"
 
-python3 - "$account" "$work/probe" "$protected" "$local_file" "$share_file" "$live" <<'PY'
+python3 - "$account" "$work/probe" "$protected" "$local_file" "$share_file" "$live" "$blocks" <<'PY'
 import hashlib
 import json
 import os
@@ -137,7 +142,7 @@ import uuid
 from contextlib import ExitStack
 from pathlib import Path
 
-account, ordinary, intake, local, share, live = sys.argv[1:]
+account, ordinary, intake, local, share, live, blocks = sys.argv[1:]
 launch_log = Path("/var/log/all-os-openedr-containment/launches.jsonl")
 audit_log = Path("/var/log/all-os-openedr-response/actions.jsonl")
 boot_id = Path("/proc/sys/kernel/random/boot_id").read_text().strip()
@@ -328,6 +333,44 @@ for target_index in (0, 1):
     assert receipts == ["authorized", "terminated", "rejected"], receipts
     print(f"Route {target_index + 1}: inspected both launches and stopped the selected app and child after log rotation. "
           "The other route returned status 37.")
+
+if blocks == "1":
+    policy = "/usr/bin/all-os-openedr-executable-policy"
+    block = [policy, "local-block", "--sha256", digest]
+    unblock = [policy, "local-unblock", "--sha256", digest]
+    assert digest not in json.loads(subprocess.check_output([policy, "local-blocks"], timeout=8))
+    denied = subprocess.run(["runuser", "-u", account, "--", *block], capture_output=True, timeout=8)
+    assert denied.returncode and b"requires root" in denied.stderr, denied
+    try:
+        assert json.loads(subprocess.check_output(block, timeout=8))["openedr_policy_result"] == "applied"
+        assert json.loads(subprocess.check_output(block, timeout=8))["openedr_policy_result"] == "unchanged"
+        assert digest in json.loads(subprocess.check_output([policy, "local-blocks"], timeout=8))
+        for path, options in routes:
+            denied = subprocess.run(
+                ["runuser", "-u", account, "--", "/usr/bin/all-os-openedr-run", *options,
+                 "--interactive", "--download", path, f"--argument={local}", f"--argument={share}"],
+                input=b"Y", capture_output=True, timeout=32,
+            )
+            assert denied.returncode == 125 and b"blocked catalog_denied" in denied.stderr, denied
+        catalog = Path(ordinary).with_name("standalone-policy.json")
+        try:
+            catalog.write_text(json.dumps({"schema": 1, "verdicts": {digest: "trusted"}}))
+            catalog.chmod(0o644)
+            denied = subprocess.run(["runuser", "-u", account, "--", "/usr/bin/all-os-openedr-launch",
+                                     "--catalog", str(catalog), ordinary, local, share],
+                                    input=b"Y", capture_output=True, timeout=15)
+            assert denied.returncode == 125 and b"catalog_denied" in denied.stderr, denied
+        finally:
+            catalog.unlink(missing_ok=True)
+    finally:
+        assert json.loads(subprocess.check_output(unblock, timeout=8))["openedr_policy_result"] == "applied"
+    for route in routes:
+        with ExitStack() as stack:
+            client, _, _, _ = start(stack, route)
+            _, error = client.communicate(input=b"Y", timeout=8)
+            assert client.returncode == 37, error
+    print("Root-only digest block denied both broker routes and the trusted standalone launch. "
+          "Removing the block restored containment on both brokers.")
 PY
 
 for path in "$local_file" "$share_file" "$backing_file"; do

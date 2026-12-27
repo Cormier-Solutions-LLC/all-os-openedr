@@ -1933,7 +1933,7 @@ gated_child = (
     "assert gate.recv(1) == b'\\x01'; Path(sys.argv[3]).touch()"
 )
 with TemporaryDirectory() as directory:
-    for outcome in ("approve", "reject", "monitor_exit", "catalog_changed", "catalog_unavailable"):
+    for outcome in ("approve", "reject", "monitor_exit", "catalog_changed", "catalog_unavailable", "local_blocks_changed"):
         marker = Path(directory) / outcome
         auditing = threading.Event()
         finish_audit = threading.Event()
@@ -1949,7 +1949,9 @@ with TemporaryDirectory() as directory:
         def check_startup():
             assert finish_audit.is_set()
             digest = {"catalog_changed": "replaced", "catalog_unavailable": None}.get(outcome, "admitted")
-            with patch("all_os_openedr.containment.read_launch_catalog", return_value=(digest, {})):
+            local_id = "new-local-blocks" if outcome == "local_blocks_changed" else None
+            with patch("all_os_openedr.containment.read_launch_catalog", return_value=(digest, {})), \
+                    patch("all_os_openedr.containment.read_local_blocks", return_value=(local_id, set())):
                 verify_startup_catalog("/etc/fixture-verdicts.json", "admitted", target="test-endpoint")
 
         release, gate = socket.socketpair(socket.AF_UNIX, socket.SOCK_DGRAM)
@@ -1982,7 +1984,7 @@ with TemporaryDirectory() as directory:
                         raise AssertionError("A rejected audit write released the executable")
                 elif outcome == "monitor_exit":
                     assert result.result(5) == -signal.SIGKILL and not marker.exists()
-                elif outcome.startswith("catalog_"):
+                elif outcome.startswith(("catalog_", "local_blocks_")):
                     try:
                         result.result(5)
                     except LaunchAuthorizationRejected as error:
