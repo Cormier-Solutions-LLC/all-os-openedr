@@ -10,7 +10,9 @@ from collections import defaultdict, deque
 from contextlib import ExitStack
 from pathlib import Path
 
-from .containment_records import ACTIVITY_FIELDS, CONTAINMENT_EVENTS, CONTAINMENT_FIELDS, MAX_ACTIVITY
+from .containment_records import (
+    ACTIVITY_FIELDS, CONTAINMENT_EVENTS, CONTAINMENT_FIELDS, CREATE_EVENT, DECISION_EVENT, MAX_ACTIVITY,
+)
 from .process_tree import BOOT_ID, MONOTONIC, PROCESS_FIELDS, empty_tree, positive_integer, trace_process_tree
 from .sandbox_audit import LOG as ACTIVITY_LOG, LOG_BACKUPS, LOG_MAX_BYTES
 
@@ -19,7 +21,6 @@ LIFECYCLE_LOG = Path("/var/log/private/all-os-openedr-lifecycle/events.jsonl")
 LIFECYCLE_LIMIT = 65_536
 LAUNCH_ID = re.compile(r"[0-9a-f]{32}")
 EVENT_ID = re.compile(r"(?:[0-9a-f]{32}|[0-9a-f]{64})")
-CREATE_EVENT, DECISION_EVENT = CONTAINMENT_EVENTS
 SESSION = "openedr_containment_audit_session"
 CORRELATION = ("openedr_host", "openedr_boot_id", "openedr_uid", SESSION)
 
