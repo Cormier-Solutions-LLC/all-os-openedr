@@ -3102,7 +3102,7 @@ with TemporaryDirectory() as temporary:
                 assert snapshot.call_args.args[:2] == (connection, source.encode("utf-8"))
                 streams.assert_called_once_with(connection, input_enabled=True, split_output=True)
                 client_socket.reset_mock()
-                assert client_main([mode, "", " " * (128 * 1024), "--"]) == LAUNCH_FAILED
+                assert client_main([mode, "", " " * (128 * 1024), "--", "fixture"]) == LAUNCH_FAILED
                 client_socket.assert_not_called()
         for mode, operand, arguments, selection in (
             ("--run-python-stdin", "-", ["a b", ""], {"python_stdin": "-"}),

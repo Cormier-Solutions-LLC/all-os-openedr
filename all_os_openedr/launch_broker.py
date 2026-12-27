@@ -2122,7 +2122,9 @@ def client_main(args=None, *, input_enabled=True, expected_document=None, report
         if args[0] in ("--run-node-stdin", "--run-node-module-stdin") and args[2] in ("", "-"):
             return run_interpreter_source(None, args[4:], stdin_operand=args[2], node_mode="stdin",
                                           node_module=args[0] == "--run-node-module-stdin")
-    if len(args) >= 5 and args[0] in SHELL_COMMANDS and args[1] == "" and args[3] == "--":
+    if len(args) >= 4 and args[0] in SHELL_COMMANDS and args[1] == "" and args[3] == "--":
+        if len(args) == 4:
+            return LAUNCH_FAILED
         return run_interpreter_source(args[2], args[4:], shell=SHELL_COMMANDS[args[0]])
     if len(args) >= 4 and args[0] in SHELL_STDIN and args[1] == "" and args[3] == "--":
         return run_interpreter_source(None, args[4:], stdin_operand=args[2], shell=SHELL_STDIN[args[0]])
