@@ -67,7 +67,10 @@ PERL_EXECUTABLE = Path("/usr/bin/perl")
 PERL_BASE = DEBIAN_AMD64_LIBRARIES / "perl-base"
 PERL_LIBCRYPT = str(DEBIAN_AMD64_LIBRARIES / "libcrypt.so.1")
 RUBY_EXECUTABLE = Path("/usr/bin/ruby3.3")
-RUBY_CONSOLE_SOURCE = b"""require 'irb'
+RUBY_CONSOLE_SOURCE = b"""Process.setsid unless Process.getsid(0) == Process.pid
+# Linux TIOCSCTTY, with no permission to steal an existing terminal.
+STDIN.ioctl(0x540e, 0)
+require 'irb'
 IRB.setup(nil, argv: %w[-f --nomultiline --nosingleline --no-pager --nocolorize --simple-prompt])
 IRB.conf[:SAVE_HISTORY] = nil
 IRB.conf[:USE_AUTOCOMPLETE] = false

@@ -40,6 +40,7 @@ FILE_ACCESS = {
     b"437": {b"1": "read_only", b"2": "write", b"3": "path_only"},
 }
 MAX_RECORDS = 128
+MAX_READ_RECORDS = 96
 LOG_MAX_BYTES = 16 * 1024 * 1024
 LOG_BACKUPS = 3
 MAX_DELIVERY_NS = 90 * 10**9
@@ -133,12 +134,13 @@ class ActivityBudget:
         if state is None:
             if len(self.sessions) >= MAX_SESSIONS:
                 return None
-            state = (now, 0, False)
-        first_seen, seen, reported = state
-        if outcome == "limit_reached" or seen == MAX_RECORDS:
+            state = (now, 0, 0, False)
+        first_seen, seen, reads, reported = state
+        read = record.get("openedr_containment_activity_file_access") in ("read_only", "path_only")
+        if outcome == "limit_reached" or seen == MAX_RECORDS or (read and reads == MAX_READ_RECORDS):
             if reported:
                 return None
-            self.sessions[session] = first_seen, seen, True
+            self.sessions[session] = first_seen, seen, reads, True
             return {key: value for key, value in {
                 **record, "openedr_containment_activity_result": "limit_reached",
             }.items() if key not in (
@@ -146,7 +148,7 @@ class ActivityBudget:
                 "openedr_containment_activity_errno", "openedr_containment_activity_file_access",
                 "openedr_containment_activity_socket_family",
             )}
-        self.sessions[session] = first_seen, seen + 1, reported
+        self.sessions[session] = first_seen, seen + 1, reads + read, reported
         return record
 
 

@@ -2272,6 +2272,14 @@ assert "openedr_containment_activity_operation" not in recorded[-1]
 assert access_field not in recorded[-1]
 assert family_field not in recorded[-1]
 assert budget.admit(cap) is None
+read_budget = ActivityBudget(lambda: clock[0])
+read_attempt = parse_sandbox_activity(b"17 302 1067000 257 -2 1\n", "endpoint", boot, 999)
+for _ in range(sandbox_audit.MAX_READ_RECORDS):
+    assert read_budget.admit(read_attempt) == read_attempt
+assert read_budget.admit(read_attempt)["openedr_containment_activity_result"] == "limit_reached"
+assert read_budget.admit(read_attempt) is None
+assert read_budget.admit(write_attempt) == write_attempt
+assert read_budget.admit(network) == network
 reordered = ActivityBudget(lambda: clock[0])
 assert reordered.admit(cap) == cap
 assert reordered.admit(opened) == opened and reordered.admit(network) == network
