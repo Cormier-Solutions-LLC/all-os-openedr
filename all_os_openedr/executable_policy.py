@@ -23,7 +23,8 @@ from .executable import (
     unique_fields,
 )
 from .ima_policy import approval_scope, revoke_denied_approvals
-from .response import restricted_file, stop_containment_digest, verify_ssh_signature
+from .launch_broker import read_policy
+from .response import restricted_file, stop_containment_digest, stop_containment_digests, verify_ssh_signature
 
 
 CONFIG = SIGNED_CATALOG_ENROLLMENT
@@ -99,6 +100,26 @@ def read_checkpoint(target):
     if catalog["schema"] != 2 or catalog["target"] != target:
         raise Rejected("checkpoint_target_mismatch")
     return payload, catalog
+
+
+def active_signed_catalog(target):
+    digest, catalog = current_catalog(target)
+    checkpoint, _ = read_checkpoint(target)
+    expected = read_catalog_payload(SIGNED_CATALOG_EXPECTED)
+    if (catalog.get("schema") != 2 or checkpoint is None or digest != hashlib.sha256(checkpoint).hexdigest()
+            or expected != (digest + "\n").encode("ascii") or check_sensor_target(target) != target):
+        raise Rejected("The signed policy is not fully active")
+    return digest, catalog
+
+
+def stop_signed_denials():
+    target = local_target()
+    digest, catalog = active_signed_catalog(target)
+    _, _, launch_catalog, _, downloads = read_policy()
+    if Path(launch_catalog) != CATALOG or downloads.get("catalog_target") != target:
+        raise Rejected("The launch brokers do not use this signed policy")
+    denied = {value for value, verdict in catalog["verdicts"].items() if verdict == "untrusted"}
+    return {"revision": catalog["revision"], "catalogSha256": digest, **stop_containment_digests(denied)}
 
 
 def update_catalog(payload, *, destination=None):
@@ -416,6 +437,7 @@ def main():
         if action == "local-block":
             block_command.add_argument("--stop-running", action="store_true", help="also stop matching managed launches")
     commands.add_parser("local-blocks", help="List local managed-launch blocks")
+    commands.add_parser("stop-denied-running", help="Stop managed launches denied by the active signed catalog")
     args = parser.parse_args()
     if os.geteuid() != 0:
         parser.error("Executable policy administration requires root")
@@ -448,6 +470,11 @@ def main():
                 return recover_pending(log)
         protected_directory(CONFIG.parent)
         protected_directory(CATALOG.parent)
+        if args.action == "stop-denied-running":
+            with catalog_lock():
+                stopped = stop_signed_denials()
+            print(json.dumps(stopped))
+            return 1 if stopped["unconfirmed"] else 0
         if args.action == "apply":
             with open_log() as log, catalog_lock():
                 result = apply(args.catalog, args.signature, log)

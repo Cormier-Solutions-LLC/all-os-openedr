@@ -1540,6 +1540,39 @@ with patch("all_os_openedr.response.private_directory"), \
         call({"action": "local-stop", "launch_id": bulk_ids[1]}, report=False),
         call({"action": "local-stop", "launch_id": bulk_ids[4]}, report=False),
     ]
+from all_os_openedr import executable_policy as signed_policy
+
+signed_payload = b'{"test":"checkpoint"}'
+signed_digest = hashlib.sha256(signed_payload).hexdigest()
+signed_catalog = {"schema": 2, "revision": 3, "verdicts": {bulk_digest: "untrusted", "d" * 64: "trusted"}}
+with (patch.object(signed_policy, "local_target", return_value="test-endpoint"),
+      patch.object(signed_policy, "current_catalog", return_value=(signed_digest, signed_catalog)),
+      patch.object(signed_policy, "read_checkpoint", return_value=(signed_payload, signed_catalog)),
+      patch.object(signed_policy, "read_catalog_payload", return_value=(signed_digest + "\n").encode()) as expected,
+      patch.object(signed_policy, "check_sensor_target", return_value="test-endpoint"),
+      patch.object(signed_policy, "read_policy", return_value=(
+          None, None, str(signed_policy.CATALOG), {}, {"catalog_target": "test-endpoint"})) as launched_policy,
+      patch.object(signed_policy, "stop_containment_digests", return_value={"stopped": [], "unconfirmed": []}) as stop):
+    assert signed_policy.stop_signed_denials() == {
+        "revision": 3, "catalogSha256": signed_digest, "stopped": [], "unconfirmed": [],
+    }
+    stop.assert_called_once_with({bulk_digest})
+    expected.return_value = b"unverified"
+    try:
+        signed_policy.stop_signed_denials()
+    except signed_policy.Rejected:
+        pass
+    else:
+        raise AssertionError("Accepted a signed policy with inconsistent publication metadata")
+    expected.return_value = (signed_digest + "\n").encode()
+    launched_policy.return_value = (None, None, "/etc/all-os-openedr-intake-verdicts.json", {}, {})
+    try:
+        signed_policy.stop_signed_denials()
+    except signed_policy.Rejected:
+        pass
+    else:
+        raise AssertionError("Stopped launches governed by a different catalog")
+    assert stop.call_count == 1
 process_approval = {
     **approval, "action": "terminate", "pid": 778, "uid": 1200,
     "boot_id": "a431703b-1fb1-43c3-9344-4cfac8e9ef6c", "actor_id": "d" * 64, "unit": "workload.service",

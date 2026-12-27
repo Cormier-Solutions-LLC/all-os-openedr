@@ -777,18 +777,24 @@ def inspect_containment_launch(launch_id):
 
 
 def stop_containment_digest(digest):
+    return {"sha256": digest, **stop_containment_digests({digest})}
+
+
+def stop_containment_digests(denied):
+    stopped, unconfirmed = [], []
+    if not denied:
+        return {"stopped": stopped, "unconfirmed": unconfirmed}
     private_directory(STATE)
     private_directory(LOG.parent)
     _, candidates = containment_socket_ids()
-    stopped, unconfirmed = [], []
     for launch_id in candidates:
         try:
             measured = inspect_containment_launch(launch_id)["sha256"]
-            if measured != digest:
+            if measured not in denied:
                 digests = read_control_record(launch_id, DIGESTS, DIGESTS_LIMIT)
                 require(isinstance(digests, list) and all(matches(SHA256, item) for item in digests)
                         and measured in digests, "invalid_launch_digests")
-                if digest not in digests:
+                if denied.isdisjoint(digests):
                     continue
             apply_containment_stop({"action": "local-stop", "launch_id": launch_id}, report=False)
         except (OSError, ValueError) as error:
@@ -796,7 +802,7 @@ def stop_containment_digest(digest):
                 unconfirmed.append(launch_id)
         else:
             stopped.append(launch_id)
-    return {"sha256": digest, "stopped": stopped, "unconfirmed": unconfirmed}
+    return {"stopped": stopped, "unconfirmed": unconfirmed}
 
 
 def serve(local_release, local_restore=None, *, expected_lease=None, local_stop=None,
