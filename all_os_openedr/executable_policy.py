@@ -23,6 +23,7 @@ from .executable import (
     unique_fields,
 )
 from .ima_policy import approval_scope, revoke_denied_approvals
+from .launch_broker import read_policy
 from .response import restricted_file, stop_containment_digest, stop_containment_digests, verify_ssh_signature
 
 
@@ -112,7 +113,11 @@ def active_signed_catalog(target):
 
 
 def stop_signed_denials():
-    digest, catalog = active_signed_catalog(local_target())
+    target = local_target()
+    digest, catalog = active_signed_catalog(target)
+    _, _, launch_catalog, _, downloads = read_policy()
+    if Path(launch_catalog) != CATALOG or downloads.get("catalog_target") != target:
+        raise Rejected("The launch brokers do not use this signed policy")
     denied = {value for value, verdict in catalog["verdicts"].items() if verdict == "untrusted"}
     return {"revision": catalog["revision"], "catalogSha256": digest, **stop_containment_digests(denied)}
 

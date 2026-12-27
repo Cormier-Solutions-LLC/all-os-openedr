@@ -1550,6 +1550,8 @@ with (patch.object(signed_policy, "local_target", return_value="test-endpoint"),
       patch.object(signed_policy, "read_checkpoint", return_value=(signed_payload, signed_catalog)),
       patch.object(signed_policy, "read_catalog_payload", return_value=(signed_digest + "\n").encode()) as expected,
       patch.object(signed_policy, "check_sensor_target", return_value="test-endpoint"),
+      patch.object(signed_policy, "read_policy", return_value=(
+          None, None, str(signed_policy.CATALOG), {}, {"catalog_target": "test-endpoint"})) as launched_policy,
       patch.object(signed_policy, "stop_containment_digests", return_value={"stopped": [], "unconfirmed": []}) as stop):
     assert signed_policy.stop_signed_denials() == {
         "revision": 3, "catalogSha256": signed_digest, "stopped": [], "unconfirmed": [],
@@ -1562,6 +1564,14 @@ with (patch.object(signed_policy, "local_target", return_value="test-endpoint"),
         pass
     else:
         raise AssertionError("Accepted a signed policy with inconsistent publication metadata")
+    expected.return_value = (signed_digest + "\n").encode()
+    launched_policy.return_value = (None, None, "/etc/all-os-openedr-intake-verdicts.json", {}, {})
+    try:
+        signed_policy.stop_signed_denials()
+    except signed_policy.Rejected:
+        pass
+    else:
+        raise AssertionError("Stopped launches governed by a different catalog")
     assert stop.call_count == 1
 process_approval = {
     **approval, "action": "terminate", "pid": 778, "uid": 1200,

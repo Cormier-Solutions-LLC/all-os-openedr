@@ -243,7 +243,7 @@ Both broker sockets and the standalone launcher enforce the block, including whe
 
 Add `--stop-running` to the `local-block` command to stop matching live brokered launches after saving the block. The response checks the launch digest and the measured members of a sealed Python module, Node.js project, or Ruby project. Confirmed stops are recorded in `/var/log/all-os-openedr-response/actions.jsonl`. The command prints a policy receipt and a summary with stopped and unconfirmed launch IDs. An unconfirmed operation returns a failure status and keeps the block active. A broker from an earlier version can report its launch digest, and launches whose member digests cannot be verified are reported as unconfirmed. Repeat the command to inspect and stop remaining matches. This option applies to active launches managed by the two broker sockets. For an enrolled native service process, use the separate process response procedure.
 
-After applying a signed catalog with new denials, run the following root-only response on the endpoint to stop matching managed launches. It works with Wazuh offline.
+After applying a signed catalog with new denials and configuring the brokers with `all-os-openedr-enroll-intake use-signed-catalog`, run this root-only response to stop matching managed launches. It works with Wazuh offline.
 
 ```sh
 sudo all-os-openedr-executable-policy stop-denied-running
