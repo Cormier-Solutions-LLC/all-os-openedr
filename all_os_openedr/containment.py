@@ -70,7 +70,7 @@ RUBY_EXECUTABLE = Path("/usr/bin/ruby3.3")
 RUBY_MODULES = (Path("/usr/lib/ruby/3.3.0"), DEBIAN_AMD64_LIBRARIES / "ruby/3.3.0")
 RUBY_LIBRARIES = tuple(str(DEBIAN_AMD64_LIBRARIES / library) for library in (
     "libruby-3.3.so.3.3", "libz.so.1", "libgmp.so.10", "libcrypt.so.1",
-    "libcrypto.so.3", "libssl.so.3", "libffi.so.8", "libyaml-0.so.2",
+    "libcrypto.so.3", "libssl.so.3", "libffi.so.8", "libyaml-0.so.2", "libzstd.so.1",
 ))
 NODE_EXECUTABLE = Path("/usr/bin/node")
 NODE_LIBRARIES = tuple(str(DEBIAN_AMD64_LIBRARIES / name) for name in (
