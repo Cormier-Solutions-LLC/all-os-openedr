@@ -13,6 +13,7 @@ from pathlib import Path
 
 from .mount_layout import backing_regions, export_mounts, regions_overlap
 from .nfs_exports import optional_export_table, writable_export_regions
+from .share_activation import share_activation_lock
 
 
 MUTATION_OPERATIONS = "create_file mkdirat renameat unlinkat linkat ftruncate pwrite pwrite_send pwrite_recv"
@@ -331,7 +332,8 @@ def main():
             }[options.activation]
             if any(render_fields) or options.deny_user or options.allow_client:
                 raise ValueError(f"--{action} requires only --share and reads the installed Samba configuration")
-            closed = activate_share_policy(options.share, mode=options.activation)
+            with share_activation_lock():
+                closed = activate_share_policy(options.share, mode=options.activation)
             print(f"{options.share}: installed {policy} activated; {closed} prior connections closed.")
         else:
             if not all(render_fields):
