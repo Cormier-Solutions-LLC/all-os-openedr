@@ -10,6 +10,7 @@ import stat
 import struct
 import sys
 import zipfile
+import zlib
 from pathlib import Path
 
 from .apparmor_policy import trusted_file
@@ -192,6 +193,56 @@ def verify_workspace_module(snapshot, module):
     except (zipfile.BadZipFile, UnicodeError) as error:
         raise ValueError("Invalid workspace Python archive") from error
     require_module_sources(module, files)
+    return files
+
+
+def verify_zipapp(snapshot, archive_start):
+    """Validate a standard sealed Python application archive and hash its files."""
+    fd = snapshot.fileno()
+    size = os.fstat(fd).st_size
+    if not ZIP_END.size <= size <= MODULE_LIMIT:
+        raise ValueError("Invalid Python application archive size")
+    # Bound the central directory before ZipFile allocates per-entry objects.
+    tail = os.pread(fd, min(size, ZIP_END.size + 65535), max(0, size - ZIP_END.size - 65535))
+    end = tail.rfind(b"PK\x05\x06")
+    if end < 0 or end + ZIP_END.size > len(tail):
+        raise ValueError("Missing Python application archive directory")
+    _, disk, central_disk, disk_count, count, central_size, offset, comment_size = ZIP_END.unpack_from(tail, end)
+    central_start = size - len(tail) + end - central_size
+    if (disk or central_disk or disk_count != count or not 1 <= count <= ENTRY_LIMIT
+            or not 46 * count <= central_size <= ENTRY_LIMIT * (46 + PATH_LIMIT)
+            or central_start < archive_start or central_start - offset not in (0, archive_start)
+            or end + ZIP_END.size + comment_size != len(tail)):
+        raise ValueError("Invalid Python application archive directory")
+    files = {}
+    names = set()
+    remaining = MODULE_LIMIT
+    try:
+        with zipfile.ZipFile(snapshot) as archive:
+            entries = archive.infolist()
+            if len(entries) != count:
+                raise ValueError("Python application archive entry count changed")
+            for item in entries:
+                name = item.filename.removesuffix("/")
+                mode = item.external_attr >> 16
+                if (not valid_archive_path(name) or name in names or item.orig_filename != item.filename
+                        or not archive_start <= item.header_offset < central_start
+                        or stat.S_IFMT(mode) not in (0, stat.S_IFDIR if item.is_dir() else stat.S_IFREG)
+                        or name.endswith((".pyc", ".pyo", ".so"))
+                        or item.compress_type not in (zipfile.ZIP_STORED, zipfile.ZIP_DEFLATED)
+                        or item.flag_bits & ~0x80E or item.extra or item.file_size > remaining):
+                    raise ValueError("Unsupported Python application archive entry")
+                names.add(name)
+                data = archive.read(item)
+                if len(data) != item.file_size or (item.is_dir() and data):
+                    raise ValueError("Python application archive entry size changed")
+                if not item.is_dir():
+                    remaining -= len(data)
+                    files[name] = hashlib.sha256(data).hexdigest()
+    except (zipfile.BadZipFile, UnicodeError, RuntimeError, zlib.error) as error:
+        raise ValueError("Invalid Python application archive") from error
+    if "__main__.py" not in files:
+        raise ValueError("Missing Python application archive entry point")
     return files
 
 

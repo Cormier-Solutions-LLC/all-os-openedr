@@ -35,7 +35,7 @@ from .executable import (
 from .file_provenance import visible_text
 from .ima_policy import IMA_ATTRIBUTE, IMA_SHA256_PREFIX, select_filesystem
 from .nested_display import DisplayDisconnected, connect_display, connect_x11
-from .python_module import verify_workspace_module
+from .python_module import verify_workspace_module, verify_zipapp
 
 
 BUBBLEWRAP = "/usr/bin/bwrap"
@@ -401,6 +401,18 @@ def script_runtime(snapshot):
     if runtime is None or len(options) > 1 or any(option not in SCRIPT_OPTIONS[runtime] for option in options):
         return None
     return runtime, tuple(option.decode("ascii") for option in options)
+
+
+def python_zipapp_start(snapshot, *, explicit):
+    fd = snapshot.fileno()
+    if explicit and os.pread(fd, 4, 0) == b"PK\x03\x04":
+        return 0
+    runtime = script_runtime(snapshot)
+    if runtime is not None and runtime[0] == "python3.13":
+        start = snapshot.tell()
+        if os.pread(fd, 4, start) == b"PK\x03\x04":
+            return start
+    return None
 
 
 def valid_runtime_libraries(values, *, limit=16):
@@ -1171,13 +1183,19 @@ def launch_download(snapshot, options, event, *, reporter, streams=None, documen
         evidence.pop(field, None)
     event.update(evidence)
     script_input = getattr(options, "script_input", ())
-    if getattr(options, "script_operand", None):
+    operand = getattr(options, "script_operand", None)
+    archive_start = None
+    if not script_input and (operand == "python3.13"
+                             or operand is None and evidence.get("openedr_executable_format") == "script"):
+        archive_start = python_zipapp_start(snapshot, explicit=operand is not None)
+    if operand is not None:
         module_archive = script_input[:1] in {("module",), ("project",)}
         prefix = os.pread(fd, 80, 0)
-        if options.script_operand == "java":
+        if operand == "java":
             valid_program = prefix.startswith(b"PK\x03\x04")
         else:
-            valid_program = module_archive or (evidence.get("openedr_executable_format") != "elf" and b"\0" not in prefix)
+            valid_program = (module_archive or archive_start is not None
+                             or (evidence.get("openedr_executable_format") != "elf" and b"\0" not in prefix))
         if not valid_program:
             reporter(event, "blocked", "unsupported_program")
             return LAUNCH_FAILED
@@ -1185,9 +1203,14 @@ def launch_download(snapshot, options, event, *, reporter, streams=None, documen
     if not check_verdict(event, verdicts, reporter):
         return LAUNCH_FAILED
     member_digests = set()
-    if script_input[:1] == ("module",):
+    if script_input[:1] == ("module",) or archive_start is not None:
+        policy_field = "openedr_python_module"
         try:
-            members = verify_workspace_module(snapshot, script_input[1])
+            if archive_start is None:
+                members = verify_workspace_module(snapshot, script_input[1])
+            else:
+                policy_field = "openedr_python_archive"
+                members = verify_zipapp(snapshot, archive_start)
         except (OSError, ValueError):
             reporter(event, "blocked", "invalid_download")
             return LAUNCH_FAILED
@@ -1195,8 +1218,9 @@ def launch_download(snapshot, options, event, *, reporter, streams=None, documen
             member_digests.add(digest)
             if verdicts.get(digest) == "untrusted":
                 event["openedr_executable_verdict"] = "untrusted"
-                reporter(event, "blocked", "catalog_denied", openedr_python_module_denied_member=path,
-                         openedr_python_module_denied_sha256=digest)
+                reporter(event, "blocked", "catalog_denied", **{
+                    f"{policy_field}_denied_member": path, f"{policy_field}_denied_sha256": digest,
+                })
                 return LAUNCH_FAILED
     if script_input[:1] == ("project",):
         runtime = options.script_operand
