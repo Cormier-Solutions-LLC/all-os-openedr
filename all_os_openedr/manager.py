@@ -13,6 +13,7 @@ from urllib.error import URLError
 from urllib.parse import urlencode, urlsplit
 from urllib.request import HTTPRedirectHandler, HTTPSHandler, ProxyHandler, Request, build_opener
 
+from .broker_health_states import REPORTED_BROKER_STATES
 from .containment_records import (
     ACTIVITY_FIELDS, AUDIT_BOUNDARIES, AUDIT_LOSS_START, AUDIT_LOST,
     CONTAINMENT_EVENTS, CONTAINMENT_FIELDS, DECISION_EVENT,
@@ -34,6 +35,7 @@ HEALTH_ORDER = [{"data.openedr_observed_at": {"order": "desc", "unmapped_type": 
 COMMON_FIELDS = ("openedr_source", "openedr_schema", "openedr_event")
 HEALTH_SOURCE = ["agent.id", *(f"data.{field}" for field in (
     *COMMON_FIELDS, "openedr_observed_at", "openedr_health_status", "openedr_health_local",
+    "openedr_health_broker", "openedr_health_intake",
     "openedr_health_forwarder", "openedr_health_sensors", "openedr_health_ima", "openedr_health_workspace",
     "openedr_health_ima_approvals", "openedr_health_signed_stops", "openedr_health_local_stops",
 ))]
@@ -74,11 +76,13 @@ def health_report(source, agent_id, now):
 
     def status(name, allowed=("ready", "degraded")):
         value = health.get("openedr_health_" + name)
-        return value if value in allowed else "unknown"
+        return value if isinstance(value, str) and value in allowed else "unknown"
 
     return {
         "reportedAt": observed, "healthFreshness": freshness, "agentHealth": status("status"),
         "localProtection": status("local"), "sensors": status("sensors"),
+        "launchBroker": status("broker", REPORTED_BROKER_STATES),
+        "intakeBroker": status("intake", REPORTED_BROKER_STATES),
         "nativeApprovals": status("ima_approvals", (
                     "consistent", "denied_approval_present", "policy_unverified", "not_configured")),
         "signedStops": status("signed_stops", STOP_STATES),

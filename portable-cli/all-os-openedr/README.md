@@ -48,6 +48,8 @@ IDs from your inventory. Keep leading zeros. Each result includes the supplied
 agent ID, observation time, freshness, last known overall and local health, workspace protection, and signed native approval status. Fleet and per-agent reports show `nativeApprovals` as `denied_approval_present` when a registered approval matches a blocked executable digest. Older managers and observations report `unknown` for unavailable protection fields.
 The `signedStops` field describes stop requests for the active signed revision. The `localStops` field describes saved emergency stops for local executable blocks. Older managers or agents without this field report `unknown`. Review the report's freshness when using either state.
 
+The `launchBroker` and `intakeBroker` fields report the ordinary launch and protected intake broker states from the same health sample. `filesystem_isolation_failed` identifies a failed sandbox filesystem check, `broker_unavailable` identifies an inaccessible broker socket, and `not_configured` means the broker has no enrolled configuration. Older samples show `unknown`. Use `healthFreshness` to interpret the observation. A replayed older observation does not supersede a newer one.
+
 The fleet command includes the requested IDs. For a private file, fleet-export
 keeps the same row order and health fields and omits the IDs. Keep the input
 order separately. Even without IDs, timestamps and status may be sensitive.
