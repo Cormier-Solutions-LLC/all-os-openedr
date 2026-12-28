@@ -791,7 +791,7 @@ def terminal_nonmember(uid, group):
 
 
 def match_graphical_intake(path, *, ordinary=False, scripts=False, descriptor=False, activation_path=None, terminal=False,
-                           bash_operand=False, documents=False, shell_fallback=False):
+                           bash_operand=False, documents=False, shell_fallback=False, file_manager=False):
     try:
         launch_group = grp.getgrnam("openedr-launch")
     except KeyError:
@@ -878,7 +878,8 @@ def match_graphical_intake(path, *, ordinary=False, scripts=False, descriptor=Fa
                 if route == ORDINARY_DESKTOP_SCRIPT and not scripts:
                     return INTAKE_NOT_ENROLLED
                 if terminal and route == INTAKE_NOT_ENROLLED:
-                    return LAUNCH_FAILED
+                    if not file_manager or metadata.st_mode & 0o111:
+                        return LAUNCH_FAILED
                 if route in TERMINAL_DOWNLOAD_ROUTES:
                     identity = file_identity(metadata)
                     if (metadata.st_uid != uid or metadata.st_nlink != 1 or os.fstat(root).st_uid != uid
@@ -935,10 +936,10 @@ def run_desktop_document(token, path, *, parent_pid=None):
 
 
 def terminal_route(path, resolved, *, descriptor=False, activation_path=None, bash_operand=False,
-                   shell_fallback=False):
+                   shell_fallback=False, file_manager=False):
     route = match_graphical_intake(path, ordinary=True, scripts=True, descriptor=descriptor,
                                   activation_path=activation_path, terminal=True, bash_operand=bash_operand,
-                                  shell_fallback=shell_fallback)
+                                  shell_fallback=shell_fallback, file_manager=file_manager)
     if route in TERMINAL_FILE_ROUTES:
         if resolved != Path(activation_path or path):
             alias = match_graphical_intake(str(resolved), ordinary=True, scripts=True, descriptor=True, terminal=True,
@@ -950,7 +951,8 @@ def terminal_route(path, resolved, *, descriptor=False, activation_path=None, ba
     return route
 
 
-def identify_terminal_selection(path, *, descriptor=False, activation_path=None, shell=False, bash_operand=False):
+def identify_terminal_selection(path, *, descriptor=False, activation_path=None, shell=False, bash_operand=False,
+                                file_manager=False):
     try:
         path = str(Path(path).absolute())
         if activation_path is not None:
@@ -959,7 +961,8 @@ def identify_terminal_selection(path, *, descriptor=False, activation_path=None,
             resolved, _, descriptor_fd, metadata,
         ):
             route = terminal_route(path, resolved, descriptor=descriptor, activation_path=activation_path,
-                                   bash_operand=bash_operand, shell_fallback=shell and not bash_operand)
+                                   bash_operand=bash_operand, shell_fallback=shell and not bash_operand,
+                                   file_manager=file_manager)
             if shell and route in TERMINAL_DOWNLOAD_ROUTES and (
                     not stat.S_ISREG(metadata.st_mode) or metadata.st_uid != os.getuid()
                     or not bash_operand and not metadata.st_mode & stat.S_IXUSR):
@@ -974,8 +977,9 @@ def identify_terminal_selection(path, *, descriptor=False, activation_path=None,
         return LAUNCH_FAILED, None
 
 
-def select_terminal(path, *, descriptor=False, activation_path=None):
-    route, identity = identify_terminal_selection(path, descriptor=descriptor, activation_path=activation_path)
+def select_terminal(path, *, descriptor=False, activation_path=None, file_manager=False):
+    route, identity = identify_terminal_selection(path, descriptor=descriptor, activation_path=activation_path,
+                                                  file_manager=file_manager)
     if identity is not None:
         print(identity)
     return INTAKE_NOT_ENROLLED if route == TERMINAL_UNENROLLED else route
@@ -2216,6 +2220,8 @@ def client_main(args=None, *, input_enabled=True, expected_document=None, report
         return run_desktop_document(args[1], args[2])
     if len(args) == 4 and args[0] == "--run-desktop-graphical-document":
         return run_desktop_document(args[2], args[3], parent_pid=args[1])
+    if len(args) == 2 and args[0] == "--match-file-manager-open":
+        return select_terminal(args[1], file_manager=True)
     if len(args) == 2 and args[0] == "--match-terminal-open":
         return select_terminal(args[1])
     if len(args) in (2, 3) and args[0] == "--match-terminal-descriptor":

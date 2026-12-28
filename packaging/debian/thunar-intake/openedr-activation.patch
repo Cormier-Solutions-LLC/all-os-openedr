@@ -107,7 +107,7 @@
 +  gchar *argv[] = { "/usr/bin/timeout", "--kill-after=1s", "10s",
 +                    "/usr/bin/all-os-openedr-run",
 +                    probe->indirect ? (probe->directory ? "--match-desktop-descriptor" : "--match-terminal-descriptor")
-+                                    : "--match-terminal-open",
++                                    : "--match-file-manager-open",
 +                    probe->path, probe->redirect, NULL };
 +  g_autofree gchar *reply = NULL;
 +  gint status = 0;
