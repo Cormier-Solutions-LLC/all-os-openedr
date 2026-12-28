@@ -556,6 +556,25 @@ with TemporaryDirectory() as temporary:
             else:
                 raise AssertionError("Accepted an unapproved, empty, or inherited Samba write list")
     with patch("all_os_openedr.samba_policy.samba_command") as testparm:
+        rendered = "\n".join(clients)
+        testparm.return_value = global_defaults + rendered
+        assert verify_share_policy("archive", mode="clients")["hosts deny"] == "ALL"
+        for invalid in (
+            global_defaults + "hosts allow = 192.0.2.7\n" + rendered,
+            global_defaults + "hosts deny = 192.0.2.7\n" + rendered,
+            global_defaults + rendered.replace("    hosts allow = 192.0.2.7 198.51.100.0/255.255.255.128 2001:db8::7", ""),
+            global_defaults + rendered.replace("hosts deny = ALL", "hosts deny = 192.0.2.7"),
+            global_defaults + rendered.replace("192.0.2.7", "ALL"),
+            global_defaults + rendered.replace("2001:db8::7", "2001:db8::/64"),
+        ):
+            testparm.return_value = invalid
+            try:
+                verify_share_policy("archive", mode="clients")
+            except ValueError:
+                pass
+            else:
+                raise AssertionError("Accepted invalid Samba client restrictions")
+    with patch("all_os_openedr.samba_policy.samba_command") as testparm:
         testparm.return_value = global_defaults + "\n".join(clients)
         assert verify_share_policy("archive", mode="denials")["invalid users"] == "blocked"
         for value in ("    invalid users = @blocked", "    invalid users =", ""):
