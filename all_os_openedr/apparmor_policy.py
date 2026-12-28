@@ -20,6 +20,7 @@ AA_MAY_READ = 1 << 2
 AA_MAY_APPEND = 1 << 3
 RECOVERY_TRANSITION_DENIAL = "  deny change_profile -> all-os-openedr-policy-recovery,"
 WORKSPACE_STANDALONE = "all-os-openedr-workspace-standalone"
+STANDALONE_LAUNCH_TRANSITION = f"  priority=10 /usr/bin/all-os-openedr-launch Px -> {WORKSPACE_STANDALONE},"
 WORKSPACE_LAUNCHERS = (
     ("all-os-openedr-workspace-client", "/usr/bin/all-os-openedr-run", "enforce"),
     ("all-os-openedr-workspace-desktop", "/usr/lib/all-os-openedr/all-os-openedr-desktop-download", "enforce"),
@@ -145,6 +146,7 @@ def render_workspace_interpreters(folders, *, include_node=False, include_perl=F
             raise ValueError(f"Use a literal AppArmor workspace path: {folder}")
         restrictions.append(f'  deny "{folder}/**" r,')
     if standalone:
+        lines.append(STANDALONE_LAUNCH_TRANSITION)
         lines.append(f"  deny change_profile -> {WORKSPACE_STANDALONE},")
     lines.append(RECOVERY_TRANSITION_DENIAL)
     lines.extend(restrictions)
@@ -158,8 +160,8 @@ def render_workspace_interpreters(folders, *, include_node=False, include_perl=F
             "}",
         ))
     if standalone:
-        # The system unit selects this named profile before it executes the
-        # launcher. There is no attachment to a general-purpose interpreter.
+        # A system unit or the exact packaged launcher can select this profile.
+        # Do not attach it to a general-purpose interpreter.
         lines.extend((
             "",
             f"profile {WORKSPACE_STANDALONE} flags=(enforce,attach_disconnected,mediate_deleted) {{",
@@ -178,10 +180,11 @@ def parse_workspace_interpreters(profile):
         included = {"include_node": node, "include_perl": perl, "include_ruby": ruby,
                     "include_zsh": zsh, "include_java": java, "include_fish": fish}
         current = render_workspace_interpreters(folders, **included)
+        previous_standalone = current.replace(STANDALONE_LAUNCH_TRANSITION + "\n", "", 1)
         prior = render_workspace_interpreters(folders, standalone=False, **included)
         # The oldest generated profile lacked mediation for sealed ELF snapshots.
         legacy = prior.replace(",attach_disconnected,mediate_deleted)", ",attach_disconnected)", 1)
-        formats = (current, prior, legacy)
+        formats = (current, previous_standalone, prior, legacy)
         if java and not fish:
             formats += tuple(candidate.replace(f",{DEBIAN_AMD64_LOADER[1:]}", "", 1) for candidate in formats)
         if folders and any(profile in (candidate, candidate.replace(RECOVERY_TRANSITION_DENIAL + "\n", "", 1))

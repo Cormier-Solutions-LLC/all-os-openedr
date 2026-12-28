@@ -5722,6 +5722,8 @@ assert "  /** pux," in profile.splitlines()
 assert "  priority=10 /usr/bin/all-os-openedr-run Px -> all-os-openedr-workspace-client," in profile.splitlines()
 assert "/usr/lib/all-os-openedr/all-os-openedr-launch-broker flags=(enforce,attach_disconnected,mediate_deleted)" in profile
 standalone_profile = enrollment.WORKSPACE_STANDALONE
+standalone_transition = f"  priority=10 /usr/bin/all-os-openedr-launch Px -> {standalone_profile},"
+assert profile.splitlines().count(standalone_transition) == 1
 assert f"  deny change_profile -> {standalone_profile}," in profile.splitlines()
 standalone_rules = profile.split(f"profile {standalone_profile} ", 1)[1]
 assert "  /** ix," in standalone_rules and "  deny change_profile," in standalone_rules
@@ -5743,6 +5745,16 @@ assert not any("perl" in line and line.endswith(" ix,") for line in perl_profile
 assert enrollment.parse_workspace_interpreters(profile) == (
     ["/home/alex/Apps", "/home/alex/Project ws"], False, False, False, False, False, False,
 )
+assert enrollment.parse_workspace_interpreters(profile.replace(standalone_transition + "\n", "", 1)) == (
+    ["/home/alex/Apps", "/home/alex/Project ws"], False, False, False, False, False, False,
+)
+unconfined_transition = standalone_transition.replace(" Px ", " Ux ")
+try:
+    enrollment.parse_workspace_interpreters(profile.replace(standalone_transition, unconfined_transition, 1))
+except ValueError:
+    pass
+else:
+    raise AssertionError("Unconfined standalone launcher transitions must be rejected")
 assert enrollment.RECOVERY_TRANSITION_DENIAL in profile
 assert enrollment.parse_workspace_interpreters(profile.replace(enrollment.RECOVERY_TRANSITION_DENIAL + "\n", "", 1)) == (
     ["/home/alex/Apps", "/home/alex/Project ws"], False, False, False, False, False, False,
