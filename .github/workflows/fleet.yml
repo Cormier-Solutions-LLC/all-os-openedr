@@ -1,5 +1,5 @@
 name: Fleet
-# Verified releases go directly to the production Fleet branch.
+# Promote the same image digest after its local Fleet rollout is ready.
 on:
   push:
     branches: [main, "release/**", "claude/**", "codex/**"]
@@ -23,22 +23,25 @@ jobs:
       # Helm ships on the GitHub-hosted Ubuntu image; this repo pins every action by SHA.
       - run: helm version --short && bash scripts/render-fleet.sh --check
 
-  deliver:
-    name: Publish to GHCR and hand off to Fleet
+  candidate:
+    name: Publish the manager candidate and hand off to local Fleet
     needs: [check]
-    if: github.event_name == 'push' && (github.ref == 'refs/heads/main' || startsWith(github.ref, 'refs/heads/release/')) && vars.PRODUCTION_RELEASE_HOLD != 'true'
+    if: >-
+      github.repository == 'Cormier-Solutions-LLC/all-os-openedr' &&
+      github.event_name == 'push' &&
+      github.actor_id == '7140126' && github.triggering_actor == 'cormierconsulting' &&
+      (github.ref == 'refs/heads/main' || startsWith(github.ref, 'refs/heads/release/'))
     runs-on: ubuntu-24.04
-    environment: production
     timeout-minutes: 90
-    permissions: { contents: write, packages: write, actions: read } # fleet/<env> branch, GHCR, CI status
-    # One delivery per environment at a time, whichever branch triggered it.
+    permissions: { contents: write, packages: write, actions: read }
     concurrency:
-      group: openedr-production
+      group: openedr-beta
       cancel-in-progress: false
     env:
       IMAGE_REPOSITORY: ghcr.io/cormier-solutions-llc/openedr-manager
-      DEPLOY_ENV: production
-      FLEET_BRANCH: fleet/production
+    outputs:
+      digest: ${{ steps.image.outputs.digest }}
+      beta_commit: ${{ steps.beta.outputs.bundle_commit }}
     steps:
       - name: Wait for this revision's preview checks
         env: { GH_TOKEN: "${{ github.token }}" }
@@ -74,41 +77,79 @@ jobs:
             --label "org.opencontainers.image.revision=$GITHUB_SHA" --tag "$tag" .
           docker push "$tag"
           reference=$(docker inspect --format '{{index .RepoDigests 0}}' "$tag")
-          echo "digest=${reference#*@}" >> "$GITHUB_OUTPUT"
-      - name: Render the bundle
-        env: { DIGEST: "${{ steps.image.outputs.digest }}" }
-        run: bash scripts/render-fleet.sh "$DEPLOY_ENV" "$DIGEST" "$RUNNER_TEMP/fleet-bundle"
-      - name: Push the bundle for Fleet
-        env: { GH_TOKEN: "${{ github.token }}" }
+          digest="${reference#*@}"
+          [[ "$digest" =~ ^sha256:[a-f0-9]{64}$ ]]
+          echo "digest=$digest" >> "$GITHUB_OUTPUT"
+      - name: Hand off to the verified local Fleet target
+        id: beta
+        if: vars.BETA_FLEET_CLUSTER == 'local-proxmox'
+        env:
+          GH_TOKEN: ${{ github.token }}
+          DIGEST: ${{ steps.image.outputs.digest }}
+        run: bash scripts/publish-fleet-bundle.sh beta "$DIGEST"
+      - name: Report a missing local Fleet target
+        if: vars.BETA_FLEET_CLUSTER != 'local-proxmox'
+        run: echo 'The image was published. Fleet waits for the verified local-proxmox staging target.' >> "$GITHUB_STEP_SUMMARY"
+
+  validate-local:
+    name: Verify the local manager rollout
+    needs: [candidate]
+    if: >-
+      github.repository == 'Cormier-Solutions-LLC/all-os-openedr' &&
+      github.event_name == 'push' &&
+      github.actor_id == '7140126' && github.triggering_actor == 'cormierconsulting' &&
+      vars.BETA_FLEET_CLUSTER == 'local-proxmox' &&
+      vars.BETA_FLEET_CLUSTER_UID != '' && needs.candidate.outputs.beta_commit != ''
+    runs-on:
+      group: cormier-runners
+    environment: beta
+    timeout-minutes: 14
+    permissions: { contents: read }
+    steps:
+      - uses: actions/checkout@34e114876b0b11c390a56381ad16ebd13914f8d5
+        with: { persist-credentials: false }
+      - name: Require the exact staged image and healthy replicas
+        env:
+          GH_TOKEN: ${{ github.token }}
+          BETA_KUBECONFIG: ${{ secrets.OPENEDR_BETA_KUBECONFIG }}
+          CLUSTER_UID: ${{ vars.BETA_FLEET_CLUSTER_UID }}
+          DIGEST: ${{ needs.candidate.outputs.digest }}
+          BETA_COMMIT: ${{ needs.candidate.outputs.beta_commit }}
         run: |
           set -Eeuo pipefail
-          # Never let an older run overwrite a newer revision of this branch.
-          current=$(gh api "repos/$GITHUB_REPOSITORY/git/ref/heads/$GITHUB_REF_NAME" --jq .object.sha)
-          if [[ "$current" != "$GITHUB_SHA" ]]; then
-            echo 'A newer revision exists; skipping this hand-off.' | tee -a "$GITHUB_STEP_SUMMARY"
-            exit 0
-          fi
-          # Never let an older revision (from any branch) replace what Fleet already has.
-          deployed=$(gh api "repos/$GITHUB_REPOSITORY/commits/$FLEET_BRANCH" --jq .commit.message 2>/dev/null | grep -oE '\b[0-9a-f]{40}\b' | head -1 || true)
-          if [[ -n "$deployed" && "$deployed" != "$GITHUB_SHA" ]]; then
-            status=$(gh api "repos/$GITHUB_REPOSITORY/compare/$deployed...$GITHUB_SHA" --jq .status)
-            if [[ "$status" == behind || "$status" == identical ]]; then
-              echo "$FLEET_BRANCH already has $deployed, which is newer; skipping." | tee -a "$GITHUB_STEP_SUMMARY"; exit 0
-            fi
-            if [[ "$status" == diverged ]]; then
-              theirs=$(gh api "repos/$GITHUB_REPOSITORY/commits/$deployed" --jq .commit.committer.date)
-              ours=$(gh api "repos/$GITHUB_REPOSITORY/commits/$GITHUB_SHA" --jq .commit.committer.date)
-              if [[ "$theirs" > "$ours" ]]; then
-                echo "$FLEET_BRANCH has $deployed, committed after this revision; skipping." | tee -a "$GITHUB_STEP_SUMMARY"; exit 0
-              fi
-            fi
-          fi
-          cd "$RUNNER_TEMP/fleet-bundle"
-          git init -q -b "$FLEET_BRANCH"
-          git add -A
-          git -c user.name='github-actions[bot]' -c user.email='41898282+github-actions[bot]@users.noreply.github.com' \
-            commit -q -m "$DEPLOY_ENV: openedr manager $GITHUB_SHA ($GITHUB_REF_NAME)"
-          git push -q --force "https://x-access-token:${GH_TOKEN}@github.com/${GITHUB_REPOSITORY}.git" "HEAD:refs/heads/$FLEET_BRANCH"
-          printf '## Handed to Fleet\n\n- Source: `%s`\n- Image: `%s@%s`\n- Branch: `%s`\n' \
-            "$GITHUB_SHA" "$IMAGE_REPOSITORY" "${{ steps.image.outputs.digest }}" "$FLEET_BRANCH" >> "$GITHUB_STEP_SUMMARY"
+          [[ "$(gh api "repos/$GITHUB_REPOSITORY/git/ref/heads/fleet/beta" --jq .object.sha)" == "$BETA_COMMIT" ]]
+          umask 077
+          kubeconfig=$(mktemp)
+          trap 'rm -f -- "$kubeconfig"' EXIT
+          printf '%s\n' "${BETA_KUBECONFIG:?Set OPENEDR_BETA_KUBECONFIG in the beta environment}" > "$kubeconfig"
+          unset BETA_KUBECONFIG
+          KUBECONFIG="$kubeconfig" bash scripts/verify-fleet-rollout.sh "$CLUSTER_UID" "$DIGEST"
+          [[ "$(gh api "repos/$GITHUB_REPOSITORY/git/ref/heads/fleet/beta" --jq .object.sha)" == "$BETA_COMMIT" ]]
+          printf 'Verified the local-proxmox rollout of `%s` from `%s`.\n' "$DIGEST" "$GITHUB_SHA" >> "$GITHUB_STEP_SUMMARY"
 
+  promote:
+    name: Hand the qualified digest to production Fleet
+    needs: [candidate, validate-local]
+    if: >-
+      needs.validate-local.result == 'success' &&
+      github.repository == 'Cormier-Solutions-LLC/all-os-openedr' &&
+      github.event_name == 'push' &&
+      github.actor_id == '7140126' && github.triggering_actor == 'cormierconsulting' &&
+      vars.PRODUCTION_RELEASE_HOLD != 'true'
+    runs-on:
+      group: cormier-runners
+    environment: production
+    timeout-minutes: 10
+    permissions: { contents: write }
+    concurrency:
+      group: openedr-production
+      cancel-in-progress: false
+    steps:
+      - uses: actions/checkout@34e114876b0b11c390a56381ad16ebd13914f8d5
+        with: { persist-credentials: false }
+      - name: Promote without rebuilding
+        env:
+          GH_TOKEN: ${{ github.token }}
+          DIGEST: ${{ needs.candidate.outputs.digest }}
+          BETA_COMMIT: ${{ needs.candidate.outputs.beta_commit }}
+        run: bash scripts/publish-fleet-bundle.sh production "$DIGEST" "$BETA_COMMIT"

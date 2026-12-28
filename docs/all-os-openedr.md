@@ -1834,7 +1834,18 @@ helm upgrade --install openedr ./deploy/chart --namespace openedr --create-names
   -f /path/to/site-values.yaml --wait --timeout 5m
 ```
 
-Cormier Solutions deploys the manager through Rancher Fleet. Merges to `main` publish `ghcr.io/cormier-solutions-llc/openedr-manager`. Before enabling beta delivery, verify that the Rancher GitRepo for `fleet/beta` selects only `local-proxmox`, then set the repository variable `BETA_FLEET_CLUSTER` to `local-proxmox`. The image still publishes while the beta handoff is held. `release/**` branches hand the production bundle to `fleet/production` (contabo) after the preview checks pass. `deploy/fleet/values-<env>.yaml` holds the environment values. `scripts/render-fleet.sh` renders a bundle, and `--check` lints both. Provision `openedr-opensearch` (keys `url`, `username`, `password` and `ca.crt`), `openedr-manager` (`token`) and the `openedr-registry` GHCR pull Secret in the `openedr` namespace before unpausing the GitRepo.
+### Qualify and promote the Fleet manager image
+
+An eligible maintainer push to `main` or `release/**` publishes the manager image after the exact revision passes preview checks. Fleet uses the image digest for local staging and production. Endpoint package nightlies run independently.
+
+- Verify that the `fleet/beta` GitRepo selects only `local-proxmox` and that its `openedr` namespace serves staging. Keep the recovery installation and data separate. Set `BETA_FLEET_CLUSTER` to `local-proxmox`. If it is unset, the workflow publishes the image and waits for staging to be configured.
+- From the verified local context, read the `kube-system` namespace UID with `kubectl get namespace kube-system -o jsonpath='{.metadata.uid}'`. Store it in `BETA_FLEET_CLUSTER_UID`. In the GitHub `beta` environment, store `OPENEDR_BETA_KUBECONFIG` with the local HTTPS API server, inline CA, and a scoped token. Grant the token only `get` on the `kube-system` Namespace and `get` on the `openedr-openedr` Deployment in the `openedr` namespace.
+- Restrict the `cormier-runners` group to the trusted workflow in this repository. The Linux runners need Bash, Git, GitHub CLI, kubectl, jq, and Mike Farah yq. The validation runner must be able to reach the local Kubernetes API. [GitHub runner-group access controls](https://docs.github.com/en/actions/how-tos/manage-runners/self-hosted-runners/manage-access)
+- Verify that the `fleet/production` GitRepo targets Contabo. Provision `openedr-opensearch` (keys `url`, `username`, `password` and `ca.crt`), `openedr-manager` (`token`) and the `openedr-registry` pull Secret in each deployment namespace. Use `PRODUCTION_RELEASE_HOLD=true` to hold the Contabo handoff.
+
+After local Fleet applies the staged bundle, the workflow verifies the cluster UID, the deployment's exact image digest and observed generation, and that all intended replicas are updated, ready, and available. It then hands the same image digest to `fleet/production`. A missing or failed local qualification stops promotion. Verify the serving digest and probe results on Contabo after Fleet applies the bundle. [Kubernetes deployment rollout completion](https://kubernetes.io/docs/concepts/workloads/controllers/deployment/#complete-deployment)
+
+`deploy/fleet/values-<env>.yaml` holds the environment values. `scripts/render-fleet.sh` renders a bundle, and `--check` lints both environments.
 
 `/healthz` checks the process, `/readyz` checks the mounted management token file and OpenSearch query access, and `/v1/events` requires a management bearer token. During an indexer outage or an invalid token update, the manager remains live and withdraws from the Service until readiness recovers. The preview provides read access to telemetry.
 
