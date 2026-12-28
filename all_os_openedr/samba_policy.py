@@ -158,6 +158,19 @@ def verify_share_policy(name, *, mode="freeze"):
                 selected_writers(re.split(r"[\s,]+", entries), writers)
         except argparse.ArgumentTypeError as error:
             raise ValueError(str(error)) from error
+    elif mode == "clients":
+        if sections["global"].get("hosts allow") or sections["global"].get("hosts deny"):
+            raise ValueError("Server-wide Samba host rules can override the share restrictions")
+        entries = sections[name].get("hosts allow", "")
+        if not entries or sections[name].get("hosts deny", "").casefold() != "all":
+            raise ValueError(f"Expected a share-specific Samba source allowlist and hosts deny = ALL: {name}")
+        for entry in re.split(r"[\s,]+", entries):
+            try:
+                network = ip_network(entry, strict=True)
+                if entry != client_rule(network.with_prefixlen):
+                    raise ValueError("Unexpected Samba address format")
+            except ValueError as error:
+                raise ValueError(f"Expected a literal address or rendered IPv4 network in hosts allow: {entry}") from error
     elif mode == "denials":
         entries = sections[name].get("invalid users", "").strip()
         if not entries:
@@ -247,6 +260,8 @@ def main():
                              help="reload an installed freeze and confirm that the named share's prior connections close")
     writer_mode.add_argument("--restore-writes", dest="activation", action="store_const", const="restore",
                              help="activate the installed writer policy and confirm that the named share's prior connections close")
+    writer_mode.add_argument("--activate-client-restrictions", dest="activation", action="store_const", const="clients",
+                             help="activate an installed source allowlist and confirm prior share connections close")
     writer_mode.add_argument("--activate-denials", dest="activation", action="store_const", const="denials",
                              help="activate the installed account denials and confirm that denied connections close")
     options = parser.parse_args()
@@ -257,6 +272,7 @@ def main():
                 "freeze": ("activate-freeze", "write freeze"),
                 "restore": ("restore-writes", "writer policy"),
                 "denials": ("activate-denials", "account denials"),
+                "clients": ("activate-client-restrictions", "client restrictions"),
             }[options.activation]
             if any(render_fields) or options.deny_user or options.allow_client:
                 raise ValueError(f"--{action} requires only --share and reads the installed Samba configuration")
