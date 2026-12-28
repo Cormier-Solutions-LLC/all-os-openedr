@@ -677,6 +677,7 @@ def sandbox(snapshot, arguments, timeout, script, on_created, *, streams=None, d
         elif java:
             permissions = "0444"
             program = PROGRAM + ".jar"
+            shell_setup = ["--setenv", "LD_LIBRARY_PATH", str(JAVA_HOME / "lib")]
             entrypoint = [
                 str(JAVA_EXECUTABLE), "-Xint", "-Xmx128m", "-XX:+UseSerialGC", "-XX:ActiveProcessorCount=1",
                 "-XX:-UsePerfData", "-Djava.io.tmpdir=/tmp", "-Duser.home=/tmp", "-Djava.awt.headless=true",
