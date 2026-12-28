@@ -69,7 +69,7 @@ cleanup() {
     if [ -n "$protected" ]; then rm -f -- "$protected"; fi
     for fixture in "$local_fixture" "$share_fixture"; do
         if [ -n "$fixture" ]; then
-            runuser -u "$account" -- rm -f -- "$fixture/canary" "$fixture/canary.moved" "$fixture/canary.link"
+            runuser -u "$account" -- rm -f -- "$fixture/canary" "$fixture/canary.moved" "$fixture/canary.link" "$fixture/canary.time"
             for directory in "$fixture/canary.dir" "$fixture/canary.new"; do
                 if runuser -u "$account" -- test -d "$directory"; then
                     runuser -u "$account" -- rmdir -- "$directory"
@@ -88,9 +88,12 @@ local_fixture=$(runuser -u "$account" -- mktemp -d "$local_dir/openedr-audit.XXX
 share_fixture=$(runuser -u "$account" -- mktemp -d "$share_dir/openedr-audit.XXXXXXXX")
 local_file="$local_fixture/canary"
 share_file="$share_fixture/canary"
+canary_mtime=1700000000
 for path in "$local_file" "$share_file"; do
     runuser -u "$account" -- sh -c 'printf "baseline\n" > "$1"' sh "$path"
     runuser -u "$account" -- mkdir -- "$path.dir"
+    # Use a file without data writes so deferred SMB write times cannot affect its timestamp.
+    runuser -u "$account" -- touch -m -d "@$canary_mtime" -- "$path.time"
 done
 backing_file=
 if [ -n "$backing_dir" ]; then
@@ -100,6 +103,15 @@ if [ -n "$backing_dir" ]; then
         exit 2
     fi
 fi
+check_mtime() {
+    if [ "$(runuser -u "${3:-$account}" -- stat --cached=never -c '%s:%Y' -- "$1.time")" != "0:$2" ]; then
+        echo "The empty timestamp canary did not retain its expected size and modification time." >&2
+        exit 1
+    fi
+}
+check_mtime "$local_file" "$canary_mtime"
+check_mtime "$share_file" "$canary_mtime"
+if [ -n "$backing_file" ]; then check_mtime "$backing_file" "$canary_mtime" root; fi
 
 cat > "$work/probe.c" <<'C'
 #define _GNU_SOURCE
@@ -114,6 +126,8 @@ cat > "$work/probe.c" <<'C'
 #include <sys/syscall.h>
 #include <sys/wait.h>
 #include <unistd.h>
+
+static const struct timespec fixture_times[2] = {{.tv_sec = 946684800}, {.tv_sec = 946684801}};
 
 static int open_checked(const char *path, unsigned long flags, unsigned long mode)
 {
@@ -162,6 +176,15 @@ static int denied_links(const char *path)
            syscall(SYS_symlinkat, "canary", AT_FDCWD, new_link) == -1;
 }
 
+static int denied_timestamp_change(const char *path)
+{
+    char timestamp_file[PATH_MAX];
+    int length = snprintf(timestamp_file, sizeof(timestamp_file), "%s.time", path);
+    if (length < 0 || (size_t)length >= sizeof(timestamp_file))
+        return 0;
+    return syscall(SYS_utimensat, AT_FDCWD, timestamp_file, fixture_times, 0) == -1;
+}
+
 static int denied(const char *path)
 {
     char other[PATH_MAX];
@@ -174,6 +197,7 @@ static int denied(const char *path)
         return 0;
     }
     return denied_shared_mapping(path) && syscall(SYS_truncate, path, 0) == -1 &&
+           denied_timestamp_change(path) &&
            syscall(SYS_rename, path, other) == -1 &&
            syscall(SYS_renameat, AT_FDCWD, path, AT_FDCWD, other) == -1 &&
            syscall(SYS_renameat2, AT_FDCWD, path, AT_FDCWD, other, 0) == -1 &&
@@ -185,6 +209,16 @@ static int mapping_succeeds(int fd, int protection, int flags)
 {
     void *mapping = mmap(NULL, 2, protection, flags, fd, 0);
     return mapping != MAP_FAILED && munmap(mapping, 2) == 0;
+}
+
+static int scratch_file_metadata(const char *path, int writable, int read_only)
+{
+    struct stat state;
+    return syscall(SYS_fallocate, writable, 0, 0, 4096) == 0 &&
+           syscall(SYS_fallocate, read_only, 0, 0, 4096) == -1 && errno == EBADF &&
+           syscall(SYS_utimensat, AT_FDCWD, path, fixture_times, 0) == 0 &&
+           fstat(writable, &state) == 0 && state.st_size == 4096 &&
+           state.st_mtim.tv_sec == fixture_times[1].tv_sec;
 }
 
 static int scratch_mapping_controls(int writable, int read_only)
@@ -248,6 +282,7 @@ static int scratch(void)
     int read_only = open_checked(first, O_RDONLY, 0);
     int ok = flushed && unmapped && pread(fd, &saved, 1, 0) == 1 && saved == 'O' &&
              read_only >= 0 && scratch_mapping_controls(fd, read_only) &&
+             scratch_file_metadata(first, fd, read_only) &&
              syscall(SYS_truncate, first, 1) == 0 && syscall(SYS_ftruncate, fd, 0) == 0;
     if (read_only >= 0)
         close(read_only);
@@ -326,11 +361,13 @@ account, uid, ordinary, protected, local, share = sys.argv[1:]
 launch_log = Path("/var/log/all-os-openedr-containment/launches.jsonl")
 audit_log = Path("/var/log/all-os-openedr-containment-audit/events.jsonl")
 link_operations = {"link", "linkat", "symlink", "symlinkat"}
+metadata_operations = {"utimensat", "fallocate"}
 operations = {"truncate", "ftruncate", "rename", "renameat", "renameat2", "unlink", "unlinkat",
-              "mkdir", "mkdirat", "rmdir"} | link_operations
+              "mkdir", "mkdirat", "rmdir"} | link_operations | metadata_operations
 per_operation = {operation: {"succeeded": 2 if operation == "unlinkat" else 1,
                             "failed": 0 if operation == "ftruncate" else 2}
                  for operation in operations}
+per_operation["fallocate"]["failed"] = 1
 expected_mutations = 2 * sum(sum(results.values()) for results in per_operation.values())
 
 def records(log):
@@ -417,12 +454,13 @@ for route, path, options in (("launch", ordinary, []), ("intake", protected, ["-
         "openedr_containment_activity_class", "openedr_containment_activity_result", access_field,
     }
     links = [item for item in mutations if item["openedr_containment_activity_operation"] in link_operations]
-    for item in (*mappings, *links):
+    metadata = [item for item in mutations if item["openedr_containment_activity_operation"] in metadata_operations]
+    for item in (*mappings, *links, *metadata):
         expected_fields = redacted_fields
         if item["openedr_containment_activity_result"] == "failed":
             expected_fields = redacted_fields | {"openedr_containment_activity_errno"}
         if item.keys() != expected_fields:
-            raise SystemExit(f"{route} mapping or link evidence included unexpected fields")
+            raise SystemExit(f"{route} mapping, link, or metadata evidence included unexpected fields")
     for item in (*mutations, *openat2, *mappings):
         if item["openedr_containment_activity_class"] != "file":
             raise SystemExit(f"{route} event has the wrong activity class")
@@ -430,7 +468,8 @@ for route, path, options in (("launch", ordinary, []), ("intake", protected, ["-
             raise SystemExit(f"{route} mutation event has the wrong access category")
         error = item.get("openedr_containment_activity_errno")
         if item["openedr_containment_activity_result"] == "failed":
-            if error not in (1, 2, 13, 30):
+            allowed_errors = (9,) if item["openedr_containment_activity_operation"] == "fallocate" else (1, 2, 13, 30)
+            if error not in allowed_errors:
                 raise SystemExit(f"{route} protected mutation returned unexpected errno {error}")
         elif error is not None:
             raise SystemExit(f"{route} successful mutation includes errno")
@@ -473,9 +512,9 @@ for route, path, options in (("launch", ordinary, []), ("intake", protected, ["-
     print(f"{route}: {len(mutations)} mutations, {len(openat2)} openat2 results and "
           f"{len(sockets)} local socket results from the app and child, Audit session {session}. "
           "Shared mapped writes succeeded in scratch space and were blocked for both canaries.")
-    selected = [next(item["openedr_event_id"] for item in links
+    selected = [next(item["openedr_event_id"] for item in group
                      if item["openedr_containment_activity_result"] == status)
-                for status in ("succeeded", "failed")]
+                for group in (links, metadata) for status in ("succeeded", "failed")]
     expected_replay = {}
     with audit_log.open("rb") as stream:
         for line in stream:
@@ -488,11 +527,14 @@ for route, path, options in (("launch", ordinary, []), ("intake", protected, ["-
         ["/usr/bin/all-os-openedr-containment-evidence", launch_id, "--replay-jsonl", *arguments], timeout=15,
     )
     if replay != b"".join(expected_replay[event_id] for event_id in selected):
-        raise SystemExit(f"{route} replay did not preserve the original redacted link records")
+        raise SystemExit(f"{route} replay did not preserve the original redacted link and metadata records")
     print(f"{route}: {len(links)} redacted link results matched the app and child; "
           "the offline replay preserved selected allowed and denied records.")
     print(f"{route}: six redacted shared mmap results matched the app and child.")
+    print(f"{route}: {len(metadata)} redacted timestamp and allocation results matched the app and child.")
 PY
+check_mtime "$local_file" "$canary_mtime"
+check_mtime "$share_file" "$canary_mtime"
 for path in "$local_file" "$share_file"; do
     printf 'baseline\n' | runuser -u "$account" -- cmp - "$path"
     runuser -u "$account" -- test ! -e "$path.link"
@@ -502,6 +544,7 @@ for path in "$local_file" "$share_file"; do
     runuser -u "$account" -- test -d "$path.dir"
 done
 if [ -n "$backing_file" ]; then
+    check_mtime "$backing_file" "$canary_mtime" root
     printf 'baseline\n' | cmp - "$backing_file"
     test ! -e "$backing_file.link"
     test ! -L "$backing_file.link"
@@ -532,12 +575,16 @@ for path in "$local_file" "$share_file"; do
     printf 'Baseline\nwrite control\n' | runuser -u "$account" -- cmp - "$path"
     runuser -u "$account" -- mkdir -- "$path.new"
     runuser -u "$account" -- rmdir -- "$path.dir"
+    runuser -u "$account" -- touch -m -d @1700000001 -- "$path.time"
+    check_mtime "$path" 1700000001
 done
 if [ -n "$backing_file" ]; then
+    check_mtime "$backing_file" 1700000001 root
     printf 'Baseline\nwrite control\n' | cmp - "$backing_file"
     test -d "$backing_file.new"
     test ! -e "$backing_file.dir"
     echo "The server backing file matched the mounted canary before and after the same-account controls."
 fi
 require_offline
+echo "Both brokers preserved protected timestamps. The same account changed them outside containment."
 echo "Both brokers preserved the protected ext4 and $protocol canaries with Wazuh offline. The same account persisted mapped and ordinary writes outside containment."
