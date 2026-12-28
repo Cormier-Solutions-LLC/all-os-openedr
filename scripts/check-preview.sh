@@ -28,6 +28,7 @@ import threading
 import uuid
 import zipapp
 import zipfile
+import zlib
 from argparse import ArgumentTypeError
 from concurrent.futures import ThreadPoolExecutor
 from contextlib import ExitStack, nullcontext, redirect_stderr, redirect_stdout
@@ -73,7 +74,7 @@ from all_os_openedr.nested_display import DisplayDisconnected, display_cancelled
 from all_os_openedr.manager import ACTIVITY_ROUTE, CONTAINMENT_ROUTE, PROCESSES_ROUTE, Index, Manager
 from all_os_openedr.network_trace import MAX_ACCOUNT_EVENTS_PER_SECOND, MAX_ACTOR_EVENTS_PER_SECOND, ObservationBudget
 from all_os_openedr.plugins import API_VERSION, Plugin, Registry
-from all_os_openedr.python_module import verify_workspace_module, verify_zipapp, workspace_module_archive
+from all_os_openedr.python_module import inflate_zipapp_member, verify_workspace_module, verify_zipapp, workspace_module_archive
 from all_os_openedr.node_project import capture_project, read_project
 from all_os_openedr.proc_connector import CONNECTOR, EXEC, EXIT, FORK, NETLINK, PROC, Lifecycle, StreamGap, proc_records
 from all_os_openedr.process_tree import containment_process_tree
@@ -4367,6 +4368,17 @@ with TemporaryDirectory() as directory:
                 pass
             else:
                 raise AssertionError("Accepted an unsupported Python application archive")
+member_data = b"ordinary Python application resource"
+encoder = zlib.compressobj(wbits=-zlib.MAX_WBITS)
+encoded_member = encoder.compress(member_data) + encoder.flush()
+assert inflate_zipapp_member(encoded_member, len(member_data)) == member_data
+for size in (len(member_data) - 1, len(member_data) + 1):
+    try:
+        inflate_zipapp_member(encoded_member, size)
+    except ValueError:
+        pass
+    else:
+        raise AssertionError("Accepted a compressed member of a different length")
 with TemporaryDirectory() as directory:
     root = Path(directory)
     entry = root / "entry.js"
