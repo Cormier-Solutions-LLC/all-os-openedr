@@ -12,15 +12,16 @@
  
  #include "thunar/thunar-action-manager.h"
  #include "thunar/thunar-application.h"
-@@ -306,6 +311,7 @@
+@@ -306,6 +311,8 @@
  {
    GList                              *files_to_poke; /* List of thunar-files */
    GList                              *files_poked;   /* List of thunar-files */
 +  GPtrArray                          *openedr_commands;
++  GList                              *openedr_view_files;
    GFile                              *location_to_poke;
    ThunarDevice                       *device_to_poke;
    GAppInfo                           *application_to_use;
-@@ -1211,6 +1217,164 @@
+@@ -1211,6 +1218,192 @@
  
  
  
@@ -171,6 +172,34 @@
 +      return;
 +    }
 +
++  if (route == 5)
++    {
++      gboolean ask = FALSE;
++      gint choice = THUNAR_FILE_ASK_EXECUTE_RESPONSE_OPEN;
++
++      if (probe->batch->application_to_use == NULL &&
++          thunar_file_can_execute (probe->target, &ask))
++        choice = ask ? thunar_dialog_ask_execute (probe->target, manager->widget, TRUE, TRUE)
++                     : THUNAR_FILE_ASK_EXECUTE_RESPONSE_RUN;
++
++      if (manager->widget == NULL ||
++          (choice != THUNAR_FILE_ASK_EXECUTE_RESPONSE_OPEN &&
++           choice != THUNAR_FILE_ASK_EXECUTE_RESPONSE_RUN &&
++           choice != THUNAR_FILE_ASK_EXECUTE_RESPONSE_RUN_IN_TERMINAL))
++        {
++          thunar_action_manager_poke_data_free (probe->batch);
++          return;
++        }
++
++      if (choice == THUNAR_FILE_ASK_EXECUTE_RESPONSE_OPEN)
++        {
++          probe->batch->openedr_view_files = g_list_prepend (probe->batch->openedr_view_files,
++                                                            g_object_ref (probe->target));
++          thunar_action_manager_poke_file_checked (THUNAR_BROWSER (source), NULL, probe->batch);
++          return;
++        }
++    }
++
 +  const gchar *option = route == 0 ? "--intake-only" :
 +                        route == 4 ? "--ordinary-download" : "--ordinary-script";
 +  gchar *command[] = { "/usr/bin/xfce4-terminal", "--disable-server", "--execute",
@@ -185,7 +214,7 @@
  static void
  thunar_action_manager_poke_files_finish (ThunarBrowser *browser,
                                           ThunarFile    *file,
-@@ -1219,6 +1383,61 @@
+@@ -1219,6 +1412,61 @@
                                           gpointer       user_data)
  {
    ThunarActionManagerPokeData *poke_data = user_data;
@@ -247,7 +276,7 @@
    gboolean                     executable = TRUE;
    gboolean                     open_new_window_as_tab = TRUE;
    GList                       *directories = NULL;
-@@ -1227,16 +1446,11 @@
+@@ -1227,16 +1475,11 @@
    gboolean                     ask_for_exec = FALSE;
  
    _thunar_return_if_fail (THUNAR_IS_BROWSER (browser));
@@ -266,7 +295,7 @@
  
    /* release and remove the just poked file from the list */
    g_object_unref (poke_data->files_to_poke->data);
-@@ -1244,6 +1458,20 @@
+@@ -1244,6 +1487,27 @@
  
    if (poke_data->files_to_poke == NULL)
      {
@@ -284,10 +313,17 @@
 +            }
 +        }
 +
++      if (poke_data->openedr_view_files != NULL)
++        {
++          poke_data->openedr_view_files = g_list_reverse (poke_data->openedr_view_files);
++          thunar_action_manager_open_files (THUNAR_ACTION_MANAGER (browser), poke_data->openedr_view_files,
++                                            poke_data->application_to_use);
++        }
++
        /* separate files and directories in the selected files list */
        for (lp = poke_data->files_poked; lp != NULL; lp = lp->next)
          {
-@@ -1319,7 +1547,7 @@
+@@ -1319,7 +1583,7 @@
              }
            else if (executable && ask_for_exec)
              {
@@ -296,7 +332,7 @@
                if (ask_execute_response == THUNAR_FILE_ASK_EXECUTE_RESPONSE_OPEN)
                  executable = FALSE;
                else if (ask_execute_response == THUNAR_FILE_ASK_EXECUTE_RESPONSE_RUN_IN_TERMINAL)
-@@ -1371,6 +1599,7 @@
+@@ -1371,6 +1635,7 @@
    data = g_slice_new0 (ThunarActionManagerPokeData);
    data->files_to_poke = thunar_g_list_copy_deep (files_to_poke);
    data->files_poked = NULL;
@@ -304,10 +340,11 @@
    data->application_to_use = application_to_use;
  
    if (location_to_poke != NULL)
-@@ -1396,6 +1625,7 @@
+@@ -1396,6 +1661,8 @@
  
    thunar_g_list_free_full (data->files_to_poke);
    thunar_g_list_free_full (data->files_poked);
++  thunar_g_list_free_full (data->openedr_view_files);
 +  g_ptr_array_unref (data->openedr_commands);
  
    if (data->location_to_poke != NULL)
