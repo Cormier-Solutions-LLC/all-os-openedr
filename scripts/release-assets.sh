@@ -13,8 +13,9 @@ cd "$root"
 work=$(mktemp -d)
 nautilus_pid=
 dolphin_pid=
+thunar_pid=
 cleanup() {
-    for pid in "$nautilus_pid" "$dolphin_pid"; do
+    for pid in "$nautilus_pid" "$dolphin_pid" "$thunar_pid"; do
         if [ -n "$pid" ]; then
             kill "$pid" 2>/dev/null || true
             wait "$pid" 2>/dev/null || true
@@ -42,6 +43,12 @@ timeout --kill-after=30s 35m docker build --platform linux/amd64 --progress=plai
     --build-arg "RELEASE_VERSION=$version" --output "type=local,dest=$work/dolphin" \
     - < "$work/dolphin-context.tar" > "$work/dolphin.log" 2>&1 &
 dolphin_pid=$!
+thunar="all-os-openedr-thunar-debian13-amd64-$version.tar.gz"
+git archive HEAD:packaging/debian/thunar-intake > "$work/thunar-context.tar"
+timeout --kill-after=30s 20m docker build --platform linux/amd64 --progress=plain --target artifacts \
+    --output "type=local,dest=$work/thunar" \
+    - < "$work/thunar-context.tar" > "$work/thunar.log" 2>&1 &
+thunar_pid=$!
 sh scripts/build-arch-container.sh --target artifacts --build-arg "RELEASE_VERSION=$version" \
     --output "type=local,dest=$work/arch"
 install -m 0644 "$work/arch/all-os-openedr-$version-1-any.pkg.tar.zst" "$output/"
@@ -98,6 +105,17 @@ if [ "$dolphin_status" -eq 0 ] && test -s "$work/dolphin/$dolphin"; then
     install -m 0644 "$work/dolphin/$dolphin" "$output/"
 else
     printf 'Debian 13 Dolphin bundle unavailable for %s (build status %s)\n' "$version" "$dolphin_status" >&2
+fi
+thunar_status=0
+wait "$thunar_pid" || thunar_status=$?
+thunar_pid=
+cat "$work/thunar.log"
+if [ "$thunar_status" -eq 0 ] &&
+    sh packaging/debian/thunar-intake/bundle.sh "$version" "$work/thunar" "$output" &&
+    test -s "$output/$thunar"; then
+    printf 'Verified the Debian 13 Thunar bundle for %s\n' "$version"
+else
+    printf 'Debian 13 Thunar bundle unavailable for %s (build status %s)\n' "$version" >&2
 fi
 (cd "$output" && sha256sum -- ./* > "SHA256SUMS-${version}.txt.tmp")
 mv -- "$output/SHA256SUMS-${version}.txt.tmp" "$output/SHA256SUMS-${version}.txt"

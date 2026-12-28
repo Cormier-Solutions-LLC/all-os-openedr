@@ -174,6 +174,9 @@ jobs:
           if [[ -f "all-os-openedr-dolphin-debian13-amd64-$VERSION.tar.gz" ]]; then
             notes+=" The optional Debian 13 amd64 Dolphin containment bundle includes matching Debian packages, corresponding source, and license notices."
           fi
+          if [[ -f "all-os-openedr-thunar-debian13-amd64-$VERSION.tar.gz" ]]; then
+            notes+=" The optional Debian 13 amd64 Thunar containment bundle includes matching Debian packages, corresponding source, and license notices."
+          fi
           if [[ "$CHANNEL" == stable ]]; then
             tag="v$VERSION"
             target_tree=$(gh api "repos/$GITHUB_REPOSITORY/git/commits/$GITHUB_SHA" --jq .tree.sha)
