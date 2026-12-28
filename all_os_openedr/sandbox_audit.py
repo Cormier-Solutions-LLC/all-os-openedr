@@ -30,10 +30,11 @@ RECORD = re.compile(
 )
 FILE_MUTATIONS = {
     b"76": "truncate", b"77": "ftruncate", b"82": "rename", b"83": "mkdir", b"84": "rmdir",
-    b"87": "unlink", b"90": "chmod", b"91": "fchmod",
+    b"86": "link", b"87": "unlink", b"88": "symlink", b"90": "chmod", b"91": "fchmod",
     b"188": "setxattr", b"189": "lsetxattr", b"190": "fsetxattr",
     b"197": "removexattr", b"198": "lremovexattr", b"199": "fremovexattr",
-    b"258": "mkdirat", b"263": "unlinkat", b"264": "renameat", b"268": "fchmodat",
+    b"258": "mkdirat", b"263": "unlinkat", b"264": "renameat", b"265": "linkat",
+    b"266": "symlinkat", b"268": "fchmodat",
     b"316": "renameat2", b"452": "fchmodat2",
 }
 SOCKET_OPERATIONS = {b"41": "socket", b"53": "socketpair"}

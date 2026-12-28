@@ -69,9 +69,11 @@ cleanup() {
     if [ -n "$protected" ]; then rm -f -- "$protected"; fi
     for fixture in "$local_fixture" "$share_fixture"; do
         if [ -n "$fixture" ]; then
-            runuser -u "$account" -- rm -f -- "$fixture/canary" "$fixture/canary.moved"
+            runuser -u "$account" -- rm -f -- "$fixture/canary" "$fixture/canary.moved" "$fixture/canary.link"
             for directory in "$fixture/canary.dir" "$fixture/canary.new"; do
-                if [ -d "$directory" ]; then runuser -u "$account" -- rmdir -- "$directory"; fi
+                if runuser -u "$account" -- test -d "$directory"; then
+                    runuser -u "$account" -- rmdir -- "$directory"
+                fi
             done
             runuser -u "$account" -- rmdir -- "$fixture"
         fi
@@ -108,6 +110,7 @@ cat > "$work/probe.c" <<'C'
 #include <stdio.h>
 #include <sys/mman.h>
 #include <sys/socket.h>
+#include <sys/stat.h>
 #include <sys/syscall.h>
 #include <sys/wait.h>
 #include <unistd.h>
@@ -146,6 +149,19 @@ static int denied_shared_mapping(const char *path)
     return denied;
 }
 
+static int denied_links(const char *path)
+{
+    char new_link[PATH_MAX];
+    int length = snprintf(new_link, sizeof(new_link), "%s.link", path);
+    if (length < 0 || (size_t)length >= sizeof(new_link))
+        return 0;
+
+    return syscall(SYS_link, path, new_link) == -1 &&
+           syscall(SYS_linkat, AT_FDCWD, path, AT_FDCWD, new_link, 0) == -1 &&
+           syscall(SYS_symlink, "canary", new_link) == -1 &&
+           syscall(SYS_symlinkat, "canary", AT_FDCWD, new_link) == -1;
+}
+
 static int denied(const char *path)
 {
     char other[PATH_MAX];
@@ -162,7 +178,7 @@ static int denied(const char *path)
            syscall(SYS_renameat, AT_FDCWD, path, AT_FDCWD, other) == -1 &&
            syscall(SYS_renameat2, AT_FDCWD, path, AT_FDCWD, other, 0) == -1 &&
            syscall(SYS_unlink, path) == -1 &&
-           syscall(SYS_unlinkat, AT_FDCWD, path, 0) == -1 && denied_directory_changes(path);
+           syscall(SYS_unlinkat, AT_FDCWD, path, 0) == -1 && denied_directory_changes(path) && denied_links(path);
 }
 
 static int mapping_succeeds(int fd, int protection, int flags)
@@ -183,6 +199,30 @@ static int scratch_mapping_controls(int writable, int read_only)
            mapping_succeeds(read_only, PROT_READ, MAP_SHARED) &&
            mapping_succeeds(read_only, PROT_READ | PROT_WRITE, MAP_PRIVATE) &&
            mapping_succeeds(-1, PROT_READ | PROT_WRITE, MAP_SHARED | MAP_ANONYMOUS);
+}
+
+static int scratch_links(const char *source)
+{
+    char paths[4][80];
+    struct stat original, entry, target;
+    if (stat(source, &original) != 0)
+        return 0;
+    for (int index = 0; index < 4; ++index) {
+        int length = snprintf(paths[index], sizeof(paths[index]), "/tmp/mutation-link-%ld-%d", (long)getpid(), index);
+        if (length < 0 || (size_t)length >= sizeof(paths[index]))
+            return 0;
+    }
+    if (syscall(SYS_link, source, paths[0]) != 0 ||
+        syscall(SYS_linkat, AT_FDCWD, source, AT_FDCWD, paths[1], 0) != 0 ||
+        syscall(SYS_symlink, source, paths[2]) != 0 ||
+        syscall(SYS_symlinkat, source, AT_FDCWD, paths[3]) != 0)
+        return 0;
+    for (int index = 0; index < 4; ++index) {
+        if (lstat(paths[index], &entry) != 0 || (index < 2 ? !S_ISREG(entry.st_mode) : !S_ISLNK(entry.st_mode)) ||
+            stat(paths[index], &target) != 0 || target.st_dev != original.st_dev || target.st_ino != original.st_ino)
+            return 0;
+    }
+    return 1;
 }
 
 static int scratch(void)
@@ -222,7 +262,7 @@ static int scratch(void)
     if (fd < 0)
         return 0;
     close(fd);
-    return syscall(SYS_rename, first, other) == 0 &&
+    return scratch_links(first) && syscall(SYS_rename, first, other) == 0 &&
            syscall(SYS_renameat, AT_FDCWD, other, AT_FDCWD, first) == 0 &&
            syscall(SYS_renameat2, AT_FDCWD, first, AT_FDCWD, other, 0) == 0 &&
            syscall(SYS_unlink, other) == 0 &&
@@ -285,8 +325,13 @@ import time
 account, uid, ordinary, protected, local, share = sys.argv[1:]
 launch_log = Path("/var/log/all-os-openedr-containment/launches.jsonl")
 audit_log = Path("/var/log/all-os-openedr-containment-audit/events.jsonl")
+link_operations = {"link", "linkat", "symlink", "symlinkat"}
 operations = {"truncate", "ftruncate", "rename", "renameat", "renameat2", "unlink", "unlinkat",
-              "mkdir", "mkdirat", "rmdir"}
+              "mkdir", "mkdirat", "rmdir"} | link_operations
+per_operation = {operation: {"succeeded": 2 if operation == "unlinkat" else 1,
+                            "failed": 0 if operation == "ftruncate" else 2}
+                 for operation in operations}
+expected_mutations = 2 * sum(sum(results.values()) for results in per_operation.values())
 
 def records(log):
     try:
@@ -325,7 +370,7 @@ for route, path, options in (("launch", ordinary, []), ("intake", protected, ["-
         openat2 = [item for item in activity if item.get("openedr_containment_activity_operation") == "openat2"]
         sockets = [item for item in activity if item.get("openedr_containment_activity_operation") in {"socket", "socketpair"}]
         mappings = [item for item in activity if item.get("openedr_containment_activity_operation") == "mmap"]
-        if (len(mutations) >= 58 and len(openat2) >= 14 and len(sockets) >= 8 and len(mappings) >= 6
+        if (len(mutations) >= expected_mutations and len(openat2) >= 14 and len(sockets) >= 8 and len(mappings) >= 6
                 or time.monotonic() >= deadline):
             break
         time.sleep(0.1)
@@ -335,8 +380,7 @@ for route, path, options in (("launch", ordinary, []), ("intake", protected, ["-
     expected = Counter({
         (pid, operation, result): number
         for pid in pids for operation in operations
-        for result, number in (("succeeded", 2 if operation == "unlinkat" else 1),
-                               ("failed", 0 if operation == "ftruncate" else 2))
+        for result, number in per_operation[operation].items()
         if number
     })
     if len(pids) != 2 or counts != expected:
@@ -366,18 +410,19 @@ for route, path, options in (("launch", ordinary, []), ("intake", protected, ["-
         raise SystemExit(f"{route} unexpected mmap results for Audit session {session}: {mapping_counts(mappings)}")
     if any(item.get(access_field) != "write" for item in mappings):
         raise SystemExit(f"{route} shared mmap lost the write-access classification")
-    mapping_fields = {
+    redacted_fields = {
         "openedr_source", "openedr_schema", "openedr_event", "openedr_event_id", "openedr_host",
         "openedr_boot_id", "openedr_observed_at", "openedr_pid", "openedr_uid", "openedr_kernel_monotonic_ns",
         "openedr_containment_audit_session", "openedr_containment_activity_operation",
         "openedr_containment_activity_class", "openedr_containment_activity_result", access_field,
     }
-    for item in mappings:
-        expected_fields = mapping_fields
+    links = [item for item in mutations if item["openedr_containment_activity_operation"] in link_operations]
+    for item in (*mappings, *links):
+        expected_fields = redacted_fields
         if item["openedr_containment_activity_result"] == "failed":
-            expected_fields = mapping_fields | {"openedr_containment_activity_errno"}
+            expected_fields = redacted_fields | {"openedr_containment_activity_errno"}
         if item.keys() != expected_fields:
-            raise SystemExit(f"{route} mmap evidence included unexpected fields")
+            raise SystemExit(f"{route} mapping or link evidence included unexpected fields")
     for item in (*mutations, *openat2, *mappings):
         if item["openedr_containment_activity_class"] != "file":
             raise SystemExit(f"{route} event has the wrong activity class")
@@ -428,16 +473,38 @@ for route, path, options in (("launch", ordinary, []), ("intake", protected, ["-
     print(f"{route}: {len(mutations)} mutations, {len(openat2)} openat2 results and "
           f"{len(sockets)} local socket results from the app and child, Audit session {session}. "
           "Shared mapped writes succeeded in scratch space and were blocked for both canaries.")
+    selected = [next(item["openedr_event_id"] for item in links
+                     if item["openedr_containment_activity_result"] == status)
+                for status in ("succeeded", "failed")]
+    expected_replay = {}
+    with audit_log.open("rb") as stream:
+        for line in stream:
+            if line.startswith(b"{") and line.endswith(b"\n"):
+                event_id = json.loads(line).get("openedr_event_id")
+                if event_id in selected:
+                    expected_replay[event_id] = line
+    arguments = [part for event_id in selected for part in ("--event-id", event_id)]
+    replay = subprocess.check_output(
+        ["/usr/bin/all-os-openedr-containment-evidence", launch_id, "--replay-jsonl", *arguments], timeout=15,
+    )
+    if replay != b"".join(expected_replay[event_id] for event_id in selected):
+        raise SystemExit(f"{route} replay did not preserve the original redacted link records")
+    print(f"{route}: {len(links)} redacted link results matched the app and child; "
+          "the offline replay preserved selected allowed and denied records.")
     print(f"{route}: six redacted shared mmap results matched the app and child.")
 PY
 for path in "$local_file" "$share_file"; do
     printf 'baseline\n' | runuser -u "$account" -- cmp - "$path"
+    runuser -u "$account" -- test ! -e "$path.link"
+    runuser -u "$account" -- test ! -L "$path.link"
     runuser -u "$account" -- test ! -e "$path.moved"
     runuser -u "$account" -- test ! -e "$path.new"
     runuser -u "$account" -- test -d "$path.dir"
 done
 if [ -n "$backing_file" ]; then
     printf 'baseline\n' | cmp - "$backing_file"
+    test ! -e "$backing_file.link"
+    test ! -L "$backing_file.link"
     test ! -e "$backing_file.moved"
     test ! -e "$backing_file.new"
     test -d "$backing_file.dir"
