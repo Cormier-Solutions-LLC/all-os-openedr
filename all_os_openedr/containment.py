@@ -76,6 +76,8 @@ JAVA_CONFIGURATION = Path("/etc/java-21-openjdk")
 JAVA_LIBRARIES = tuple(str(DEBIAN_AMD64_LIBRARIES / name) for name in
                        ("libgcc_s.so.1", "libstdc++.so.6", "libz.so.1"))
 PHP_EXECUTABLE = Path("/usr/bin/php8.4")
+# Debian PHP CLI with -n uses the ELF dependencies below and the base glibc runtime.
+# The optional readline module and its libedit dependencies are not loaded.
 PHP_LIBRARIES = tuple(str(DEBIAN_AMD64_LIBRARIES / name) for name in (
     "libxml2.so.2", "libssl.so.3", "libcrypto.so.3", "libpcre2-8.so.0", "libz.so.1",
     "libsodium.so.23", "libargon2.so.1", "liblzma.so.5", "libzstd.so.1",
