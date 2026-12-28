@@ -27,7 +27,8 @@ from .apparmor_policy import JAVA_RUNTIME_EXECUTABLE, trusted_file
 from .containment_control import OperatorStopped, stop_control
 from .containment_records import CREATE_EVENT, LIVE_ANCHOR_FIELDS, public_fields
 from .executable import (
-    SIGNED_CATALOG, SIGNED_CATALOG_EXPECTED, file_version, inspect_descriptor, read_catalog,
+    DEFAULT_SANDBOX_TMP_SIZE, MAX_EXECUTABLE_SIZE, SIGNED_CATALOG, SIGNED_CATALOG_EXPECTED,
+    file_version, inspect_descriptor, is_type_2_appimage, read_catalog,
     read_catalog_payload, read_local_blocks, shared_catalog_target,
 )
 from .file_provenance import visible_text
@@ -531,7 +532,8 @@ def sealed_inline_entrypoint(entrypoint, fd, switch, name):
 
 
 def sandbox(snapshot, arguments, timeout, script, on_created, *, streams=None, documents=(), export=None, cancelled=None,
-            libraries=(), display=None, x11=False, check_startup=None, shell_tools=False):
+            libraries=(), display=None, x11=False, check_startup=None, shell_tools=False,
+            appimage_tmp_size=DEFAULT_SANDBOX_TMP_SIZE):
     bindings = []
     python = script is not None and script[0] == "python3.13"
     perl = script is not None and script[0] == "perl"
@@ -603,13 +605,13 @@ def sandbox(snapshot, arguments, timeout, script, on_created, *, streams=None, d
         project_files = None
         node_console = node and script[1] == ("console",)
         entrypoint = [program]
-        if script is None:
-            header = os.pread(fd, 11, 0)
-            if header.startswith(b"\x7fELF") and header[8:11] == b"AI\x02":
-                # The Type 2 runtime can unpack its own sealed image without FUSE
-                # or /proc/self/exe. All extraction happens in the private tmpfs.
-                shell_setup = ["--setenv", "APPIMAGE_EXTRACT_AND_RUN", "1",
-                               "--setenv", "TARGET_APPIMAGE", program, "--setenv", "TMPDIR", "/tmp"]
+        tmp_size = DEFAULT_SANDBOX_TMP_SIZE
+        if script is None and is_type_2_appimage(fd):
+            tmp_size = appimage_tmp_size
+            # The Type 2 runtime can unpack its own sealed image without FUSE
+            # or /proc/self/exe. All extraction happens in the private tmpfs.
+            shell_setup = ["--setenv", "APPIMAGE_EXTRACT_AND_RUN", "1",
+                           "--setenv", "TARGET_APPIMAGE", program, "--setenv", "TMPDIR", "/tmp"]
         source_stdin = script is not None and script[1][:1] == ("stdin",)
         if python:
             permissions = "0444"
@@ -801,7 +803,7 @@ def sandbox(snapshot, arguments, timeout, script, on_created, *, streams=None, d
             BUBBLEWRAP, "--unshare-user", "--disable-userns", "--unshare-pid", "--unshare-net",
             "--unshare-ipc", "--unshare-uts", "--unshare-cgroup", "--new-session", "--die-with-parent",
             "--cap-drop", "ALL", "--clearenv", "--setenv", "HOME", "/tmp", "--chdir", working_directory,
-            "--size", "67108864", "--perms", "01777", "--tmpfs", "/tmp", "--dev", "/dev",
+            "--size", str(tmp_size), "--perms", "01777", "--tmpfs", "/tmp", "--dev", "/dev",
             *export_binding, *program_binding, *bindings, *shell_setup,
             "--remount-ro", "/", "--seccomp", str(filter_fd), "--json-status-fd", str(status_fd),
             "--block-fd", str(gate_fd),
@@ -1035,7 +1037,9 @@ def contain_snapshot(snapshot, options, event, report, *, delegated, streams=Non
                                               streams=streams, documents=documents, export=export,
                                               cancelled=check_cancelled if control is not None else cancelled,
                                               libraries=libraries, display=display, x11=x11,
-                                              check_startup=check_startup, shell_tools=shell_tools)
+                                              check_startup=check_startup, shell_tools=shell_tools,
+                                              appimage_tmp_size=getattr(options, "appimage_tmp_size",
+                                                                        DEFAULT_SANDBOX_TMP_SIZE))
         except OperatorStopped:
             report(event, "blocked", "operator_stopped", **creation, openedr_containment_exit_code=LAUNCH_FAILED)
             control.acknowledge()
@@ -1066,7 +1070,7 @@ def launch_download(snapshot, options, event, *, reporter, streams=None, documen
     verdicts = load_launch_catalog(options.catalog, event, reporter, target=getattr(options, "catalog_target", None))
     if verdicts is None:
         return LAUNCH_FAILED
-    evidence = inspect_descriptor(fd)
+    evidence = inspect_descriptor(fd, appimage_limit=getattr(options, "appimage_limit", MAX_EXECUTABLE_SIZE))
     for field in ("openedr_executable_path", "openedr_executable_device", "openedr_executable_inode"):
         evidence.pop(field, None)
     event.update(evidence)

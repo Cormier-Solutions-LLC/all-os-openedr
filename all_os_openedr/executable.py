@@ -14,7 +14,11 @@ from .file_provenance import (
 )
 
 
-MAX_EXECUTABLE_SIZE = 32 * 1024 * 1024
+MIB = 1024 * 1024
+MAX_EXECUTABLE_SIZE = 32 * MIB
+MAX_APPIMAGE_SIZE = 256 * MIB
+DEFAULT_SANDBOX_TMP_SIZE = 64 * MIB
+MAX_APPIMAGE_TMP_SIZE = 512 * MIB
 MAX_CATALOG_SIZE = 1024 * 1024
 CATALOG_RETRY_SECONDS = 1
 BLOCK_SIZE = 128 * 1024
@@ -139,7 +143,26 @@ def shared_catalog_target():
     return target
 
 
-def inspect_descriptor(fd, *, snapshot=None):
+def is_type_2_appimage(fd):
+    header = os.pread(fd, 11, 0)
+    return header.startswith(b"\x7fELF") and header[8:11] == b"AI\x02"
+
+
+class AppImageSizeLimit(ValueError):
+    pass
+
+
+def check_executable_size(fd, size, *, limit=MAX_EXECUTABLE_SIZE, appimage_limit=MAX_EXECUTABLE_SIZE):
+    if size <= limit:
+        return
+    if appimage_limit >= limit and is_type_2_appimage(fd):
+        if size <= appimage_limit:
+            return
+        raise AppImageSizeLimit("The AppImage exceeds the broker's configured archive limit")
+    raise ValueError("The selected file exceeds its size limit")
+
+
+def inspect_descriptor(fd, *, snapshot=None, appimage_limit=MAX_EXECUTABLE_SIZE):
     status = "openedr_executable_measurement"
     if fd < 0:
         return {status: "descriptor_unavailable"}
@@ -155,7 +178,9 @@ def inspect_descriptor(fd, *, snapshot=None):
             "openedr_executable_device": f"{os.major(before.st_dev)}:{os.minor(before.st_dev)}",
             "openedr_executable_inode": str(before.st_ino),
         })
-        if before.st_size > MAX_EXECUTABLE_SIZE:
+        try:
+            check_executable_size(fd, before.st_size, appimage_limit=appimage_limit)
+        except ValueError:
             return {**evidence, status: "size_limit"}
         digest = hashlib.sha256()
         prefix = b""

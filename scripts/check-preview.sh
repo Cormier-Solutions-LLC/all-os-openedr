@@ -220,9 +220,16 @@ with TemporaryDirectory() as temporary:
         assert snapshot.getvalue() == content
     with candidate.open("wb+") as opened:
         opened.truncate(MAX_EXECUTABLE_SIZE + 1)
-        observation = inspect_descriptor(opened.fileno())
+        oversized = MAX_EXECUTABLE_SIZE + 1
+        observation = inspect_descriptor(opened.fileno(), appimage_limit=oversized)
         assert observation["openedr_executable_measurement"] == "size_limit"
         assert "openedr_executable_sha256" not in observation
+        opened.write(b"\x7fELF" + bytes(4) + b"AI\x02")
+        opened.flush()
+        assert inspect_descriptor(opened.fileno())["openedr_executable_measurement"] == "size_limit"
+        observation = inspect_descriptor(opened.fileno(), appimage_limit=oversized)
+        opened.seek(0)
+        assert observation["openedr_executable_sha256"] == hashlib.file_digest(opened, "sha256").hexdigest()
     catalog = Path(temporary) / "catalog.json"
     catalog.write_text(json.dumps({"schema": 1, "verdicts": {digest: "trusted"}}))
     target = "1" * 32

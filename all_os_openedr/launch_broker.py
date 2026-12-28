@@ -46,7 +46,10 @@ from .download_intake import (
     check_call, clear_ambient, file_identity, intake_mount_flags, intake_snapshot, open_beneath, open_terminal_selection,
     relative_intake_path,
 )
-from .executable import MAX_EXECUTABLE_SIZE, POLICY_TARGET, file_version, read_local_blocks
+from .executable import (
+    DEFAULT_SANDBOX_TMP_SIZE, MAX_APPIMAGE_SIZE, MAX_APPIMAGE_TMP_SIZE, MAX_EXECUTABLE_SIZE, MIB,
+    AppImageSizeLimit, POLICY_TARGET, check_executable_size, file_version, read_local_blocks,
+)
 from .file_provenance import fd_field, visible_text
 from .ima_policy import select_filesystem
 from .ima_probe import check_ima
@@ -1270,8 +1273,12 @@ def open_account_download(path, *, route=None, identity=None):
         before = os.fstat(stream.fileno())
         if identity is not None and identity != file_identity(before):
             raise ValueError("The selected file changed before launch")
-        if before.st_size > MAX_EXECUTABLE_SIZE or (route is not None and not before.st_size):
-            raise ValueError("Expected an executable file within the size limit")
+        if route is not None and not before.st_size:
+            raise ValueError("Expected a nonempty executable file")
+        check_executable_size(
+            stream.fileno(), before.st_size,
+            appimage_limit=MAX_APPIMAGE_SIZE if route == ORDINARY_GRAPHICAL_DOWNLOAD else 0,
+        )
         if route is not None and desktop_download_route(os.pread(stream.fileno(), 32, 0), stream.fileno()) != route:
             raise ValueError("The selected file does not match the launch type")
         if (before.st_uid != uid or before.st_nlink != 1 or os.fstat(directory).st_uid != uid
@@ -1311,13 +1318,13 @@ def ruby_project_digest(path):
     return LAUNCH_FAILED
 
 
-def ordinary_selection_chunks(directory, fd, folder, uid, identity, kind, path):
+def ordinary_selection_chunks(directory, fd, folder, uid, identity, kind, path, *, appimage_limit=0):
     before = os.fstat(fd)
     access = fcntl.fcntl(fd, fcntl.F_GETFL) & (os.O_PATH | os.O_ACCMODE)
     descriptor = f"/proc/self/fd/{fd}"
     directory_descriptor = f"/proc/self/fd/{directory}"
     if (access != os.O_RDONLY or not stat.S_ISREG(before.st_mode) or before.st_uid != uid or before.st_nlink != 1
-            or before.st_size > MAX_EXECUTABLE_SIZE or file_identity(before) != identity
+            or file_identity(before) != identity
             or (kind == "script" and not before.st_mode & stat.S_IXUSR)):
         raise ValueError("Invalid managed file descriptor")
     # ProtectHome hides the caller's directory from the broker. Check the passed folder and mount directly.
@@ -1331,6 +1338,7 @@ def ordinary_selection_chunks(directory, fd, folder, uid, identity, kind, path):
     if os.readlink(descriptor) != path:
         raise ValueError("The selected file descriptor does not match its path")
     relative_intake_path(folder, ".", path)
+    check_executable_size(fd, before.st_size, appimage_limit=appimage_limit)
     offset = 0
     while offset < before.st_size:
         chunk = os.pread(fd, min(before.st_size - offset, 65536), offset)
@@ -1344,13 +1352,14 @@ def ordinary_selection_chunks(directory, fd, folder, uid, identity, kind, path):
 
 
 @contextmanager
-def receive_ordinary_selection(connection, *, folders, uid, identity, kind=None):
+def receive_ordinary_selection(connection, *, folders, uid, identity, kind=None, appimage_limit=0):
     with receive_descriptors(connection, b"B", 2) as (directory, fd):
         folder = os.readlink(f"/proc/self/fd/{directory}")
         if folder not in folders:
             raise ValueError("The selected directory is outside the account's managed folders")
         path = os.readlink(f"/proc/self/fd/{fd}")
-        chunks = ordinary_selection_chunks(directory, fd, folder, uid, identity, kind, path)
+        chunks = ordinary_selection_chunks(directory, fd, folder, uid, identity, kind, path,
+                                           appimage_limit=appimage_limit)
         with sealed_snapshot("openedr-ordinary-selection", chunks) as snapshot:
             if kind is not None:
                 header = os.pread(snapshot.fileno(), 32, 0)
@@ -1386,6 +1395,22 @@ def matches_document_format(snapshot, name, document_format):
     except UnicodeDecodeError:
         return False
     return "\0" not in content
+
+
+def appimage_limits():
+    limits = []
+    for name, minimum, maximum in (
+        ("OPENEDR_APPIMAGE_ARCHIVE_MIB", MAX_EXECUTABLE_SIZE, MAX_APPIMAGE_SIZE),
+        ("OPENEDR_APPIMAGE_TMP_MIB", DEFAULT_SANDBOX_TMP_SIZE, MAX_APPIMAGE_TMP_SIZE),
+    ):
+        raw = os.environ.get(name, str(minimum // MIB))
+        if not re.fullmatch(r"[0-9]{1,3}", raw):
+            raise ValueError("Invalid AppImage limit")
+        size = int(raw) * MIB
+        if not minimum <= size <= maximum:
+            raise ValueError("AppImage limit is outside the supported range")
+        limits.append(size)
+    return tuple(limits)
 
 
 def service(connection, *, intake_only=False, audit_sink=None):
@@ -1675,6 +1700,12 @@ def service(connection, *, intake_only=False, audit_sink=None):
         allow_java=uid in app.get("java_uids", ()),
         allow_shell_tools=app.get("shell_tools", False) or uid in app.get("shell_tools_uids", ()),
     )
+    if ordinary_kind == "elf" or download and intake_only and operand_field is None:
+        try:
+            options.appimage_limit, options.appimage_tmp_size = appimage_limits()
+        except ValueError:
+            block("invalid_appimage_limits")
+            return
     if python_console or terminal_console:
         options.timeout = CONSOLE_TIMEOUT
     if ((python_source and not options.allow_python) or (node_source and not options.allow_node)
@@ -1742,6 +1773,7 @@ def service(connection, *, intake_only=False, audit_sink=None):
             try:
                 snapshot = stack.enter_context(intake_snapshot(
                     filesystem, volume, intake, intake_path, uid, identity=identity, require_executable=intake_shell,
+                    appimage_limit=getattr(options, "appimage_limit", 0),
                 ))
                 if intake_shell:
                     fd = snapshot.fileno()
@@ -1749,6 +1781,9 @@ def service(connection, *, intake_only=False, audit_sink=None):
                         if not valid_shell_text(os.pread(fd, STDIN_SOURCE_LIMIT + 1, 0)):
                             raise ValueError("Unsupported protected shell text")
                         options.script_operand = "bash"
+            except AppImageSizeLimit:
+                block("appimage_size_limit")
+                return
             except (OSError, ValueError, RuntimeError, subprocess.SubprocessError):
                 block("invalid_download_intake")
                 return
@@ -1773,6 +1808,7 @@ def service(connection, *, intake_only=False, audit_sink=None):
                     snapshot, path = stack.enter_context(receive_ordinary_selection(
                         connection, folders=app.get("folders", {}).get(str(uid), ()), uid=uid,
                         identity=identity, kind=ordinary_kind,
+                        appimage_limit=getattr(options, "appimage_limit", 0),
                     ))
                     if operand_field == "node_operand" and Path(path).suffix == ".mjs":
                         options.script_input = ("esm-file",)
@@ -1809,6 +1845,9 @@ def service(connection, *, intake_only=False, audit_sink=None):
                         if len(source) != size or b"\0" in source:
                             raise ValueError("Invalid sealed command source")
                         source.decode("utf-8")
+            except AppImageSizeLimit:
+                block("appimage_size_limit")
+                return
             except (OSError, ValueError):
                 block("invalid_download")
                 return
