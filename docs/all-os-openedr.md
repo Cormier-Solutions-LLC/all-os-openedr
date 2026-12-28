@@ -857,7 +857,11 @@ ELF or executable shebang script from the enrolled workspace. The local
 selector checks the selection and the launch broker verifies its identity.
 The application runs in an Xfce terminal. Ordinary documents keep their
 registered handlers. Thunar applies its usual Open or Execute preference
-for managed executable scripts. A broker connection failure appears in the
+for managed executable scripts. For the protected intake, the broker
+checks the file type without giving Thunar access to the contents.
+Thunar honors the script preference there as well. Use an approved
+protected-intake viewer to inspect files the endpoint protects from
+ordinary readers. A broker connection failure appears in the
 containment terminal and leaves the application unopened. This route
 supports terminal applications and works while Wazuh is offline.
 

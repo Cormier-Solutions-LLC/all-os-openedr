@@ -60,7 +60,7 @@ for package in thunar thunar-data libthunarx-3-0; do
     stage "$deb" "$work/packages"
 done
 dpkg-deb -f "$work/packages/thunar_${revision}_amd64.deb" Depends |
-    grep -Fq 'all-os-openedr-file-manager-selector (>= 1)'
+    grep -Fq 'all-os-openedr-file-manager-selector (>= 2)'
 
 install -m 0644 "$work/verified-source/debian/copyright" "$work/licenses/Thunar-copyright"
 install -m 0644 "$work/verified-source/debian/openedr-activation.NOTICE" "$work/licenses/OpenEDR-patch-NOTICE"

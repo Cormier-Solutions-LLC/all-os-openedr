@@ -43,7 +43,7 @@ from .containment import (
     FISH_CONSOLE_SOURCE, RUBY_CONSOLE_SOURCE, ZSH_CONSOLE_SOURCE,
 )
 from .download_intake import (
-    check_call, clear_ambient, file_identity, intake_mount_flags, intake_snapshot, open_beneath, open_terminal_selection,
+    check_call, clear_ambient, file_identity, intake_mount_flags, intake_snapshot, intake_source, open_beneath, open_terminal_selection,
     relative_intake_path,
 )
 from .executable import (
@@ -106,6 +106,7 @@ TERMINAL_UNENROLLED = 7
 ORDINARY_BASH_OPERAND = 8
 DESKTOP_TEXT_DOCUMENT = 9
 DESKTOP_GRAPHICAL_DOCUMENT = 10
+PROTECTED_INTAKE_SCRIPT = 11
 TERMINAL_NATIVE_ROUTES = {INTAKE_NOT_ENROLLED, TERMINAL_UNENROLLED}
 TERMINAL_DOWNLOAD_ROUTES = {0: "--intake-only", ORDINARY_GRAPHICAL_DOWNLOAD: "--ordinary-download",
                             ORDINARY_DESKTOP_SCRIPT: "--ordinary-script", ORDINARY_BASH_OPERAND: "--ordinary-script"}
@@ -691,6 +692,40 @@ def query_graphical_intake():
     return Path(directory)
 
 
+def query_intake_file_kind(path, identity):
+    with socket.socket(socket.AF_UNIX, socket.SOCK_STREAM) as connection:
+        connection.settimeout(3)
+        connection.connect(INTAKE_SOCKET_PATH)
+        require_root_launch_peer(connection)
+        send_message(connection, {"intake_file_kind": path, "terminal_selection": identity})
+        reply = receive_message(connection, 3)
+    if not isinstance(reply, dict) or reply.keys() != {"kind"} or reply["kind"] not in ("elf", "script"):
+        raise ValueError("Protected intake did not identify a supported executable")
+    return reply["kind"]
+
+
+def intake_file_kind(path, identity, uid):
+    if (uid == os.getuid() or not isinstance(identity, str) or not FILE_IDENTITY.fullmatch(identity)
+            or not isinstance(path, str)):
+        raise ValueError("Invalid protected intake selection")
+    policy = read_policy()
+    filesystem, volume, _, _, download = policy
+    if uid not in download["uids"] or graphical_intake_directory(uid, policy) is None:
+        raise ValueError("Caller is not enrolled for graphical intake")
+    intake = download["intakes"][str(uid)]
+    with intake_source(filesystem, volume, intake, path, uid) as (stream, metadata):
+        if file_identity(metadata) != identity:
+            raise ValueError("Protected intake selection changed")
+        header = stream.read(32)
+        if file_identity(os.fstat(stream.fileno())) != identity:
+            raise ValueError("Protected intake selection changed")
+        if header.startswith(b"#!"):
+            return "script"
+        if graphical_elf(header):
+            return "elf"
+    raise ValueError("Unsupported protected intake executable")
+
+
 @contextmanager
 def open_graphical_download(folder, relative):
     libc = ctypes.CDLL(None, use_errno=True)
@@ -980,6 +1015,13 @@ def identify_terminal_selection(path, *, descriptor=False, activation_path=None,
 def select_terminal(path, *, descriptor=False, activation_path=None, file_manager=False):
     route, identity = identify_terminal_selection(path, descriptor=descriptor, activation_path=activation_path,
                                                   file_manager=file_manager)
+    if file_manager and route == 0:
+        try:
+            kind = query_intake_file_kind(str(Path(path).absolute()), identity)
+        except (OSError, ValueError, RuntimeError, RecursionError):
+            return LAUNCH_FAILED
+        if kind == "script":
+            route = PROTECTED_INTAKE_SCRIPT
     if identity is not None:
         print(identity)
     return INTAKE_NOT_ENROLLED if route == TERMINAL_UNENROLLED else route
@@ -1505,6 +1547,13 @@ def service(connection, *, intake_only=False, audit_sink=None):
             except (OSError, ValueError, RuntimeError):
                 pass
         send_message(connection, {"directory": directory})
+        return
+    if intake_only and request.keys() == {"intake_file_kind", "terminal_selection"}:
+        try:
+            kind = intake_file_kind(request["intake_file_kind"], request["terminal_selection"], uid)
+        except (OSError, ValueError, RuntimeError, RecursionError, subprocess.SubprocessError):
+            kind = None
+        send_message(connection, {"kind": kind})
         return
     download = "download" in request
     intake_path = request.get("intake_path")

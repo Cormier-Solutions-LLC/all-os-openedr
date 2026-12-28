@@ -2,7 +2,7 @@
 set -eu
 
 source_version=4.20.2-1+deb13u1
-package_version=$source_version+allosedr4
+package_version=$source_version+allosedr5
 patch_dir=$(CDPATH='' cd -- "$(dirname -- "$0")" && pwd)
 
 if [ "${1-}" = --source-version ] && [ "$#" -eq 1 ]; then
@@ -29,8 +29,8 @@ Thunar retains the upstream notices and licenses listed in debian/copyright.
 NOTICE
 printf '\n%s\n' openedr-activation.patch >> debian/patches/series
 printf '%s\n' debian/openedr-activation.COPYING debian/openedr-activation.NOTICE >> debian/thunar.docs
-sed -i '/^Package: thunar$/,/^Description:/s/^Depends: /Depends: all-os-openedr, all-os-openedr-file-manager-selector (>= 1), xfce4-terminal, /' debian/control
-grep -Fq 'Depends: all-os-openedr, all-os-openedr-file-manager-selector (>= 1), xfce4-terminal,' debian/control
+sed -i '/^Package: thunar$/,/^Description:/s/^Depends: /Depends: all-os-openedr, all-os-openedr-file-manager-selector (>= 2), xfce4-terminal, /' debian/control
+grep -Fq 'Depends: all-os-openedr, all-os-openedr-file-manager-selector (>= 2), xfce4-terminal,' debian/control
 
 {
     printf 'thunar (%s) trixie; urgency=medium\n\n' "$package_version"
