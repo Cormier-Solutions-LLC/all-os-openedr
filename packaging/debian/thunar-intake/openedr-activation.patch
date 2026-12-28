@@ -245,7 +245,7 @@
  static void
  thunar_action_manager_poke_files_finish (ThunarBrowser *browser,
                                           ThunarFile    *file,
-@@ -1219,6 +1443,61 @@
+@@ -1219,24 +1443,76 @@
                                           gpointer       user_data)
  {
    ThunarActionManagerPokeData *poke_data = user_data;
@@ -307,8 +307,11 @@
    gboolean                     executable = TRUE;
    gboolean                     open_new_window_as_tab = TRUE;
    GList                       *directories = NULL;
-@@ -1227,16 +1506,11 @@
+   GList                       *files = NULL;
+   GList                       *lp;
    gboolean                     ask_for_exec = FALSE;
++  gboolean                     in_terminal = FALSE;
++  ThunarActionManager          *manager = THUNAR_ACTION_MANAGER (browser);
  
    _thunar_return_if_fail (THUNAR_IS_BROWSER (browser));
 -  _thunar_return_if_fail (THUNAR_IS_FILE (file));
@@ -326,11 +329,32 @@
  
    /* release and remove the just poked file from the list */
    g_object_unref (poke_data->files_to_poke->data);
-@@ -1244,6 +1518,27 @@
- 
-   if (poke_data->files_to_poke == NULL)
-     {
-+      /* Start only after every local selection has passed the broker selector. */
+@@ -1263,6 +1539,48 @@
+               /* check if we should try to execute the file */
+               executable = (executable && (thunar_file_can_execute (lp->data, &ask_for_exec) || thunar_file_is_desktop_file (lp->data)));
+             }
++        }
++
++      if (poke_data->application_to_use != NULL)
++        executable = FALSE;
++      else if (files != NULL && executable && ask_for_exec)
++        {
++          const gint response = thunar_dialog_ask_execute (files->data, manager->widget, TRUE, files->next == NULL);
++          if (manager->widget == NULL ||
++              (response != THUNAR_FILE_ASK_EXECUTE_RESPONSE_OPEN &&
++               response != THUNAR_FILE_ASK_EXECUTE_RESPONSE_RUN_IN_TERMINAL &&
++               response != THUNAR_FILE_ASK_EXECUTE_RESPONSE_RUN))
++            {
++              g_list_free (directories);
++              g_list_free (files);
++              thunar_action_manager_poke_data_free (poke_data);
++              return;
++            }
++          executable = response != THUNAR_FILE_ASK_EXECUTE_RESPONSE_OPEN;
++          in_terminal = response == THUNAR_FILE_ASK_EXECUTE_RESPONSE_RUN_IN_TERMINAL;
++        }
++
++      /* Dispatch the approved selection after all confirmation dialogs. */
 +      for (guint i = 0; i < poke_data->openedr_commands->len; ++i)
 +        {
 +          gchar **command = g_ptr_array_index (poke_data->openedr_commands, i);
@@ -339,6 +363,8 @@
 +            {
 +              thunar_dialogs_show_error (THUNAR_ACTION_MANAGER (browser)->widget, launch_error,
 +                                         _("OpenEDR could not start the containment terminal."));
++              g_list_free (directories);
++              g_list_free (files);
 +              thunar_action_manager_poke_data_free (poke_data);
 +              return;
 +            }
@@ -349,21 +375,43 @@
 +          poke_data->openedr_view_files = g_list_reverse (poke_data->openedr_view_files);
 +          thunar_action_manager_open_files (THUNAR_ACTION_MANAGER (browser), poke_data->openedr_view_files,
 +                                            poke_data->application_to_use);
-+        }
-+
-       /* separate files and directories in the selected files list */
-       for (lp = poke_data->files_poked; lp != NULL; lp = lp->next)
+         }
+ 
+       /* check if we have any directories to process */
+@@ -1310,31 +1628,13 @@
+       /* check if we have any files to process */
+       if (G_LIKELY (files != NULL))
          {
-@@ -1319,7 +1614,7 @@
-             }
-           else if (executable && ask_for_exec)
-             {
+-          gboolean in_terminal = FALSE;
+-          gboolean can_open = TRUE;
+-
+-          if (poke_data->application_to_use != NULL)
+-            {
+-              executable = FALSE;
+-            }
+-          else if (executable && ask_for_exec)
+-            {
 -              gint ask_execute_response = thunar_dialog_ask_execute (file, THUNAR_ACTION_MANAGER (browser)->widget, TRUE, g_list_length (files) == 1);
-+              gint ask_execute_response = thunar_dialog_ask_execute (files->data, THUNAR_ACTION_MANAGER (browser)->widget, TRUE, g_list_length (files) == 1);
-               if (ask_execute_response == THUNAR_FILE_ASK_EXECUTE_RESPONSE_OPEN)
-                 executable = FALSE;
-               else if (ask_execute_response == THUNAR_FILE_ASK_EXECUTE_RESPONSE_RUN_IN_TERMINAL)
-@@ -1371,6 +1666,7 @@
+-              if (ask_execute_response == THUNAR_FILE_ASK_EXECUTE_RESPONSE_OPEN)
+-                executable = FALSE;
+-              else if (ask_execute_response == THUNAR_FILE_ASK_EXECUTE_RESPONSE_RUN_IN_TERMINAL)
+-                in_terminal = TRUE;
+-              else if (ask_execute_response != THUNAR_FILE_ASK_EXECUTE_RESPONSE_RUN)
+-                executable = can_open = FALSE;
+-            }
+-
+           /* if all files are executable, we just run them here */
+           if (executable)
+             {
+               /* try to execute all given files */
+               thunar_action_manager_execute_files (THUNAR_ACTION_MANAGER (browser), files, in_terminal);
+             }
+-          else if (can_open)
++          else
+             {
+               /* try to open all files */
+               thunar_action_manager_open_files (THUNAR_ACTION_MANAGER (browser), files, poke_data->application_to_use);
+@@ -1371,6 +1671,7 @@
    data = g_slice_new0 (ThunarActionManagerPokeData);
    data->files_to_poke = thunar_g_list_copy_deep (files_to_poke);
    data->files_poked = NULL;
@@ -371,7 +419,7 @@
    data->application_to_use = application_to_use;
  
    if (location_to_poke != NULL)
-@@ -1396,6 +1692,8 @@
+@@ -1396,6 +1697,8 @@
  
    thunar_g_list_free_full (data->files_to_poke);
    thunar_g_list_free_full (data->files_poked);

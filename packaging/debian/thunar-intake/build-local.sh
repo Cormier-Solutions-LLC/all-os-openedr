@@ -2,7 +2,7 @@
 set -eu
 
 source_version=4.20.2-1+deb13u1
-package_version=$source_version+allosedr5
+package_version=$source_version+allosedr6
 patch_dir=$(CDPATH='' cd -- "$(dirname -- "$0")" && pwd)
 
 if [ "${1-}" = --source-version ] && [ "$#" -eq 1 ]; then
