@@ -26,7 +26,7 @@ from .apparmor_policy import (
 )
 from .containment import (
     node_runtime_bindings, perl_runtime_bindings, python_runtime_bindings, ruby_runtime_bindings,
-    runtime_library_bindings, zsh_runtime_bindings,
+    java_runtime_bindings, runtime_library_bindings, zsh_runtime_bindings,
 )
 from .download_intake import file_identity, intake_mount_flags
 from .endpoint_health import broker_health, intake_health, workspace_health
@@ -618,7 +618,7 @@ def withdraw(account):
     policy.pop("download_python_uids", None)
     if grants:
         policy["download_python_uids"] = grants
-    for key in ("node_uids", "perl_uids", "ruby_uids", "zsh_uids", "x11_uids"):
+    for key in ("node_uids", "perl_uids", "ruby_uids", "zsh_uids", "java_uids", "x11_uids"):
         scoped_grants = [user for user in downloads.get(key, ()) if user != uid]
         if scoped_grants:
             policy[f"download_{key}"] = scoped_grants
@@ -634,7 +634,7 @@ def withdraw(account):
 
 
 def configure_ordinary_folder(account, folder, *, allow_python=False, allow_node=None, allow_node_project=None,
-                              allow_perl=None, allow_ruby=None, allow_ruby_project=None, allow_zsh=None,
+                              allow_perl=None, allow_ruby=None, allow_ruby_project=None, allow_zsh=None, allow_java=None,
                               workspace=False, remove=False):
     broker, group = broker_ids([account])
     published_file(POLICY_PATH, 0o640, gid=broker.pw_gid, read_group=group)
@@ -708,7 +708,8 @@ def configure_ordinary_folder(account, folder, *, allow_python=False, allow_node
     update_optional = False
     for runtime, allowed, verify_runtime in (("perl", allow_perl, perl_runtime_bindings),
                                              ("ruby", allow_ruby, ruby_runtime_bindings),
-                                             ("zsh", allow_zsh, zsh_runtime_bindings)):
+                                             ("zsh", allow_zsh, zsh_runtime_bindings),
+                                             ("java", allow_java, java_runtime_bindings)):
         current_grants = set(downloads.get(f"{runtime}_uids", ()))
         granted = account.pw_uid in current_grants
         optional_grants[runtime] = granted if allowed is None else allowed
@@ -757,7 +758,7 @@ def configure_ordinary_folder(account, folder, *, allow_python=False, allow_node
         workspace_folders, runtimes = workspace_apparmor_scope(policy)
         install_workspace_apparmor(workspace_folders, include_node="node" in runtimes, include_perl="perl" in runtimes,
                                    include_ruby="ruby" in runtimes, include_zsh="zsh" in runtimes,
-                                   preserve_folders=True)
+                                   include_java="java" in runtimes, preserve_folders=True)
     if before != folders.get(uid) or enable_python or update_node or update_optional or update_projects:
         write_launch_policy(policy, broker, group, previous=contents)
     elif enforce:
@@ -767,7 +768,8 @@ def configure_ordinary_folder(account, folder, *, allow_python=False, allow_node
                       "download_python": enable_python or account.pw_uid in grants,
                       "download_node": account.pw_uid in node_grants, "node_project": enrolled_projects["node"],
                       "download_perl": optional_grants["perl"], "download_ruby": optional_grants["ruby"],
-                      "ruby_project": enrolled_projects["ruby"], "download_zsh": optional_grants["zsh"]}))
+                      "ruby_project": enrolled_projects["ruby"], "download_zsh": optional_grants["zsh"],
+                      "download_java": optional_grants["java"]}))
 
 
 def use_signed_catalog():
@@ -840,7 +842,8 @@ def refresh_workspace_apparmor():
         raise ValueError(f"Cannot verify the existing interpreter policy ({health})")
     folders, runtimes = workspace_apparmor_scope(policy)
     install_workspace_apparmor(folders, include_node="node" in runtimes, include_perl="perl" in runtimes,
-                               include_ruby="ruby" in runtimes, include_zsh="zsh" in runtimes, preserve_folders=True)
+                               include_ruby="ruby" in runtimes, include_zsh="zsh" in runtimes,
+                               include_java="java" in runtimes, preserve_folders=True)
 
 
 def load_workspace_policy(operation, contents):
@@ -873,9 +876,9 @@ def restore_workspace_apparmor():
     if len(contents) > MAX_POLICY:
         raise ValueError("Saved workspace AppArmor policy is too large")
     saved = contents.decode("utf-8").removesuffix("\n")
-    folders, node, perl, ruby, zsh = parse_workspace_interpreters(saved)
+    folders, node, perl, ruby, zsh, java = parse_workspace_interpreters(saved)
     current = render_workspace_interpreters(folders, include_node=node, include_perl=perl, include_ruby=ruby,
-                                            include_zsh=zsh)
+                                            include_zsh=zsh, include_java=java)
     if saved not in (current, current.replace(RECOVERY_TRANSITION_DENIAL + "\n", "", 1)):
         raise ValueError("Refresh the saved workspace policy before automatic recovery")
     _, policy = stored_policy()
@@ -883,7 +886,7 @@ def restore_workspace_apparmor():
         return
     active_folders, runtimes = workspace_apparmor_scope(policy)
     protected = set(map(Path, folders))
-    included = {name for name, enabled in (("node", node), ("perl", perl), ("ruby", ruby), ("zsh", zsh)) if enabled}
+    included = {name for name, enabled in (("node", node), ("perl", perl), ("ruby", ruby), ("zsh", zsh), ("java", java)) if enabled}
     if not runtimes <= included or any(
         protected.isdisjoint((path, *path.parents)) for path in map(Path, active_folders)
     ):
@@ -937,7 +940,7 @@ def invalidate_workspace_checkpoint(contents):
 
 
 def install_workspace_apparmor(folders, *, include_node=False, include_perl=False, include_ruby=False,
-                               include_zsh=False, preserve_folders=False):
+                               include_zsh=False, include_java=False, preserve_folders=False):
     trusted_file(WORKSPACE_POLICY.parent)
     if WORKSPACE_POLICY.parent.resolve(strict=True) != WORKSPACE_POLICY.parent:
         raise ValueError(f"Use a real AppArmor policy directory: {WORKSPACE_POLICY.parent}")
@@ -951,13 +954,14 @@ def install_workspace_apparmor(folders, *, include_node=False, include_perl=Fals
         previous = read_contents(WORKSPACE_POLICY, MAX_POLICY)
         if len(previous) > MAX_POLICY:
             raise ValueError("Existing workspace AppArmor policy is too large")
-        previous_folders, node, perl, ruby, zsh = parse_workspace_interpreters(previous.decode("utf-8").removesuffix("\n"))
+        previous_folders, node, perl, ruby, zsh, java = parse_workspace_interpreters(previous.decode("utf-8").removesuffix("\n"))
         if preserve_folders:
             folders = [*folders, *previous_folders]
         include_node |= node
         include_perl |= perl
         include_ruby |= ruby
         include_zsh |= zsh
+        include_java |= java
 
     existing = workspace_profile_labels(standalone=False)
     standalone_label = f"{WORKSPACE_STANDALONE} (enforce)"
@@ -967,7 +971,7 @@ def install_workspace_apparmor(folders, *, include_node=False, include_perl=Fals
     if active and (previous is None or active != expected_previous):
         raise ValueError("Existing workspace AppArmor profiles need operator review before replacement")
     profile = render_workspace_interpreters(folders, include_node=include_node, include_perl=include_perl,
-                                            include_ruby=include_ruby, include_zsh=include_zsh)
+                                            include_ruby=include_ruby, include_zsh=include_zsh, include_java=include_java)
     contents = (profile + "\n").encode("utf-8")
     if len(contents) > MAX_POLICY:
         raise ValueError("Workspace AppArmor policy is too large")
@@ -1008,7 +1012,7 @@ def install_workspace_apparmor(folders, *, include_node=False, include_perl=Fals
     save_workspace_checkpoint(contents)
     return {"status": "enforcing", "profile": str(WORKSPACE_POLICY),
             "workspaces": len(set(folders)), "node": include_node, "perl": include_perl,
-            "ruby": include_ruby, "zsh": include_zsh}
+            "ruby": include_ruby, "zsh": include_zsh, "java": include_java}
 
 
 def update_download_grants(account, **grants):
@@ -1284,6 +1288,7 @@ def main():
     workspace_apparmor.add_argument("--include-node", action="store_true", help="also restrict reads by Debian Node.js")
     workspace_apparmor.add_argument("--include-ruby", action="store_true", help="also restrict reads by Debian Ruby")
     workspace_apparmor.add_argument("--include-zsh", action="store_true", help="also restrict reads by Debian Zsh")
+    workspace_apparmor.add_argument("--include-java", action="store_true", help="also restrict reads by Debian OpenJDK 21")
     workspace_apparmor.add_argument("--include-perl", action="store_true", help="also restrict reads by Debian Perl")
     apply_profile = workspace_apparmor.add_mutually_exclusive_group()
     apply_profile.add_argument("--install", action="store_true", help="install or replace the active workspace policy")
@@ -1350,6 +1355,10 @@ def main():
                             help="allow sandboxed Zsh scripts for this enrolled account")
         action.add_argument("--deny-zsh", dest="allow_zsh", action="store_false",
                             help="withdraw this account's sandboxed Zsh permission")
+        action.add_argument("--allow-java", action="store_true", default=None,
+                            help="allow sandboxed Java archives for this enrolled account")
+        action.add_argument("--deny-java", dest="allow_java", action="store_false",
+                            help="withdraw this account's sandboxed Java permission")
     args = parser.parse_args()
     if args.command == "prepare-volume" and args.size_mib is not None and not 64 <= args.size_mib <= 65536:
         parser.error("--size-mib must be between 64 and 65536")
@@ -1392,7 +1401,8 @@ def main():
                 options = {"include_node": args.include_node or "node" in runtimes,
                            "include_perl": args.include_perl or "perl" in runtimes,
                            "include_ruby": args.include_ruby or "ruby" in runtimes,
-                           "include_zsh": args.include_zsh or "zsh" in runtimes}
+                           "include_zsh": args.include_zsh or "zsh" in runtimes,
+                           "include_java": args.include_java or "java" in runtimes}
                 if args.install:
                     print(json.dumps(install_workspace_apparmor(folders, **options)))
                 else:
@@ -1434,12 +1444,13 @@ def main():
                 update_download_grants(account, shell_tools=not args.disable)
             elif args.command == "desktop-downloads":
                 configure_ordinary_folder(account, args.folder, allow_python=args.allow_python,
-                                          allow_ruby=args.allow_ruby, allow_zsh=args.allow_zsh)
+                                          allow_ruby=args.allow_ruby, allow_zsh=args.allow_zsh,
+                                          allow_java=args.allow_java)
             else:
                 configure_ordinary_folder(account, args.folder, allow_python=args.allow_python, allow_node=args.allow_node,
                                           allow_node_project=args.allow_node_project, allow_perl=args.allow_perl,
                                           allow_ruby=args.allow_ruby, allow_ruby_project=args.allow_ruby_project,
-                                          allow_zsh=args.allow_zsh, workspace=True, remove=args.remove)
+                                          allow_zsh=args.allow_zsh, allow_java=args.allow_java, workspace=True, remove=args.remove)
     except KeyboardInterrupt:
         parser.exit(130, "all-os-openedr-enroll-intake: interrupted\n")
     except (argparse.ArgumentTypeError, KeyError, OSError, ValueError, RuntimeError, subprocess.SubprocessError) as error:

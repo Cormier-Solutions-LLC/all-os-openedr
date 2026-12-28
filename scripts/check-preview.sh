@@ -2793,9 +2793,10 @@ assert parse_policy({**policy, "applications": {"fixture": {**policy["applicatio
 assert parse_policy({**download_policy, "download_perl_uids": [1000]})[-1]["perl_uids"] == [1000]
 assert parse_policy({**policy, "applications": {"fixture": {**policy["applications"]["fixture"], "perl": True}}})[3]["fixture"]["perl"]
 assert parse_policy({**download_policy, "download_ruby_uids": [1000]})[-1]["ruby_uids"] == [1000]
+assert parse_policy({**download_policy, "download_java_uids": [1000]})[-1]["java_uids"] == [1000]
 assert parse_policy({**download_policy, "download_zsh_uids": [1000]})[-1]["zsh_uids"] == [1000]
 assert parse_policy({**policy, "applications": {"fixture": {**policy["applications"]["fixture"], "zsh": True}}})[3]["fixture"]["zsh"]
-for key in ("download_node_uids", "download_perl_uids", "download_ruby_uids", "download_zsh_uids"):
+for key in ("download_node_uids", "download_perl_uids", "download_ruby_uids", "download_zsh_uids", "download_java_uids"):
     for invalid in (True, [0], [1001], [1000, 1000]):
         try:
             parse_policy({**download_policy, key: invalid})
@@ -4871,6 +4872,7 @@ bash_perl_operand_version=$(sh packaging/debian/bash-containment/build-local.sh 
 bash_ruby_operand_version=$(sh packaging/debian/bash-containment/build-local.sh --ruby-operand-version)
 bash_zsh_operand_version=$(sh packaging/debian/bash-containment/build-local.sh --zsh-operand-version)
 bash_zsh_source_version=$(sh packaging/debian/bash-containment/build-local.sh --zsh-source-version)
+bash_java_operand_version=$(sh packaging/debian/bash-containment/build-local.sh --java-operand-version)
 bash_zsh_console_version=$(sh packaging/debian/bash-containment/build-local.sh --zsh-console-version)
 bash_ruby_source_version=$(sh packaging/debian/bash-containment/build-local.sh --ruby-source-version)
 bash_ruby_console_version=$(sh packaging/debian/bash-containment/build-local.sh --ruby-console-version)
@@ -4885,7 +4887,7 @@ bash_shell_stdin_version=$(sh packaging/debian/bash-containment/build-local.sh -
 stock_shell_operand_version=$(sh packaging/debian/bash-containment/build-local.sh --stock-shell-operand-version)
 login_shell_version=$(sh packaging/debian/bash-containment/build-local.sh --login-shell-version)
 test "$(dpkg-deb --field "$package" Provides)" = \
-    "all-os-openedr-graphical-intake-selector (= $selector_version), all-os-openedr-shell-selector (= $bash_selector_version), all-os-openedr-shell-operands (= $bash_operand_version), all-os-openedr-shell-source-policy (= $bash_source_policy_version), all-os-openedr-shell-startup-policy (= $bash_startup_policy_version), all-os-openedr-shell-python-operand (= $bash_python_operand_version), all-os-openedr-shell-node-operand (= $bash_node_operand_version), all-os-openedr-shell-perl-operand (= $bash_perl_operand_version), all-os-openedr-shell-ruby-operand (= $bash_ruby_operand_version), all-os-openedr-shell-zsh-operand (= $bash_zsh_operand_version), all-os-openedr-shell-zsh-source (= $bash_zsh_source_version), all-os-openedr-shell-zsh-console (= $bash_zsh_console_version), all-os-openedr-shell-ruby-source (= $bash_ruby_source_version), all-os-openedr-shell-ruby-console (= $bash_ruby_console_version), all-os-openedr-shell-perl-source (= $bash_perl_source_version), all-os-openedr-shell-node-source (= $bash_node_source_version), all-os-openedr-shell-python-command (= $bash_python_command_version), all-os-openedr-shell-python-stdin (= $bash_python_stdin_version), all-os-openedr-shell-python-console (= $bash_python_console_version), all-os-openedr-shell-python-module (= $bash_python_module_version), all-os-openedr-shell-command (= $bash_shell_command_version), all-os-openedr-shell-stdin (= $bash_shell_stdin_version), all-os-openedr-stock-shell-operand (= $stock_shell_operand_version), all-os-openedr-login-shell (= $login_shell_version)"
+    "all-os-openedr-graphical-intake-selector (= $selector_version), all-os-openedr-shell-selector (= $bash_selector_version), all-os-openedr-shell-operands (= $bash_operand_version), all-os-openedr-shell-source-policy (= $bash_source_policy_version), all-os-openedr-shell-startup-policy (= $bash_startup_policy_version), all-os-openedr-shell-python-operand (= $bash_python_operand_version), all-os-openedr-shell-node-operand (= $bash_node_operand_version), all-os-openedr-shell-perl-operand (= $bash_perl_operand_version), all-os-openedr-shell-ruby-operand (= $bash_ruby_operand_version), all-os-openedr-shell-zsh-operand (= $bash_zsh_operand_version), all-os-openedr-shell-zsh-source (= $bash_zsh_source_version), all-os-openedr-shell-zsh-console (= $bash_zsh_console_version), all-os-openedr-shell-java-operand (= $bash_java_operand_version), all-os-openedr-shell-ruby-source (= $bash_ruby_source_version), all-os-openedr-shell-ruby-console (= $bash_ruby_console_version), all-os-openedr-shell-perl-source (= $bash_perl_source_version), all-os-openedr-shell-node-source (= $bash_node_source_version), all-os-openedr-shell-python-command (= $bash_python_command_version), all-os-openedr-shell-python-stdin (= $bash_python_stdin_version), all-os-openedr-shell-python-console (= $bash_python_console_version), all-os-openedr-shell-python-module (= $bash_python_module_version), all-os-openedr-shell-command (= $bash_shell_command_version), all-os-openedr-shell-stdin (= $bash_shell_stdin_version), all-os-openedr-stock-shell-operand (= $stock_shell_operand_version), all-os-openedr-login-shell (= $login_shell_version)"
 previous=
 for version in 0.1.0-nightly.20260101.gffffffffffff 0.1.0-nightly.20260101.r.9.gffffffffffff \
     0.1.0-nightly.20260101.r.10.g000000000000 0.1.0; do
@@ -5682,10 +5684,10 @@ assert "  /** ix," in standalone_rules and "  deny change_profile," in standalon
 assert '  deny "/home/alex/Apps/**" r,' in standalone_rules
 prior_profile = enrollment.render_workspace_interpreters(("/home/alex/Project ws", "/home/alex/Apps"), standalone=False)
 assert enrollment.parse_workspace_interpreters(prior_profile) == (
-    ["/home/alex/Apps", "/home/alex/Project ws"], False, False, False, False,
+    ["/home/alex/Apps", "/home/alex/Project ws"], False, False, False, False, False,
 )
 assert enrollment.parse_workspace_interpreters(prior_profile.replace(",mediate_deleted)", ")", 1)) == (
-    ["/home/alex/Apps", "/home/alex/Project ws"], False, False, False, False,
+    ["/home/alex/Apps", "/home/alex/Project ws"], False, False, False, False, False,
 )
 node_profile = enrollment.render_workspace_interpreters(("/home/alex/Apps",), include_node=True)
 assert "/{usr/,}bin/{bash,dash,python3.13,node,nodejs} flags=(enforce)" in node_profile
@@ -5695,20 +5697,23 @@ assert "/{usr/,}bin/{bash,dash,python3.13,node,nodejs,perl,perl5.40.1,perl5.40-x
 assert '  deny "/home/alex/Apps/**" r,' in perl_profile
 assert not any("perl" in line and line.endswith(" ix,") for line in perl_profile.splitlines())
 assert enrollment.parse_workspace_interpreters(profile) == (
-    ["/home/alex/Apps", "/home/alex/Project ws"], False, False, False, False,
+    ["/home/alex/Apps", "/home/alex/Project ws"], False, False, False, False, False,
 )
 assert enrollment.RECOVERY_TRANSITION_DENIAL in profile
 assert enrollment.parse_workspace_interpreters(profile.replace(enrollment.RECOVERY_TRANSITION_DENIAL + "\n", "", 1)) == (
-    ["/home/alex/Apps", "/home/alex/Project ws"], False, False, False, False,
+    ["/home/alex/Apps", "/home/alex/Project ws"], False, False, False, False, False,
 )
-assert enrollment.parse_workspace_interpreters(node_profile) == (["/home/alex/Apps"], True, False, False, False)
-assert enrollment.parse_workspace_interpreters(perl_profile) == (["/home/alex/Apps"], True, True, False, False)
+assert enrollment.parse_workspace_interpreters(node_profile) == (["/home/alex/Apps"], True, False, False, False, False)
+assert enrollment.parse_workspace_interpreters(perl_profile) == (["/home/alex/Apps"], True, True, False, False, False)
 ruby_profile = enrollment.render_workspace_interpreters(("/home/alex/Apps",), include_ruby=True)
 assert "/{usr/,}bin/{bash,dash,python3.13,ruby,ruby3.3} flags=(enforce)" in ruby_profile
-assert enrollment.parse_workspace_interpreters(ruby_profile) == (["/home/alex/Apps"], False, False, True, False)
+assert enrollment.parse_workspace_interpreters(ruby_profile) == (["/home/alex/Apps"], False, False, True, False, False)
 zsh_profile = enrollment.render_workspace_interpreters(("/home/alex/Apps",), include_zsh=True)
 assert "/{usr/,}bin/{bash,dash,python3.13,zsh,zsh5} flags=(enforce)" in zsh_profile
-assert enrollment.parse_workspace_interpreters(zsh_profile) == (["/home/alex/Apps"], False, False, False, True)
+assert enrollment.parse_workspace_interpreters(zsh_profile) == (["/home/alex/Apps"], False, False, False, True, False)
+java_profile = enrollment.render_workspace_interpreters(("/home/alex/Apps",), include_java=True)
+assert "/{{usr/,}bin/{bash,dash,python3.13},usr/lib/jvm/java-21-openjdk-amd64/bin/java,usr/lib/x86_64-linux-gnu/ld-linux-x86-64.so.2} flags=(enforce)" in java_profile
+assert enrollment.parse_workspace_interpreters(java_profile) == (["/home/alex/Apps"], False, False, False, False, True)
 
 with tempfile.TemporaryDirectory() as directory:
     launch_policy = Path(directory) / "launch.json"
@@ -5812,7 +5817,7 @@ with tempfile.TemporaryDirectory() as directory:
         health.return_value = "workspace_not_covered"
         enrollment.refresh_workspace_apparmor()
         install.assert_called_once_with(["/home/alex/Downloads"], include_node=False, include_perl=True,
-                                        include_ruby=False, include_zsh=False, preserve_folders=True)
+                                        include_ruby=False, include_zsh=False, include_java=False, preserve_folders=True)
 
 with tempfile.TemporaryDirectory() as directory:
     installed = Path(directory) / "all-os-openedr-workspace"
