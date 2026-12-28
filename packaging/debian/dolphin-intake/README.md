@@ -19,6 +19,6 @@ To prepare a versioned archive, pass the exact output directory reported by the 
 sh packaging/debian/dolphin-intake/bundle.sh "$release_version" "$package_build_directory" ./dolphin-build
 ~~~
 
-The archive contains the matching installation packages, corresponding Debian source, license notices, and a SHA-256 manifest.
+The archive contains the matching installation packages, corresponding Debian source, and a SHA-256 manifest. It carries the All OS OpenEDR project notice and license alongside Dolphin's copyright and the downstream patch's GPL notice and license.
 
 Test this candidate in a disposable Debian desktop. Use the Debian archive version of Dolphin and its matching packages to roll back the experiment. KDE session and offline protection qualification are tracked in [issue #631](https://github.com/Cormier-Solutions-LLC/all-os-openedr/issues/631).

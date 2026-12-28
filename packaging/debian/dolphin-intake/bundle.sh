@@ -11,6 +11,7 @@ case "$version" in
 esac
 build=$(CDPATH= cd -- "$2" && pwd)
 output=$(CDPATH= cd -- "$3" && pwd)
+root=$(CDPATH= cd -- "$(dirname -- "$0")/../../.." && pwd)
 work=$(mktemp -d "$output/.dolphin-bundle.XXXXXX")
 trap 'rm -rf -- "$work"' EXIT
 
@@ -69,6 +70,9 @@ dpkg-deb -f "$work/packages/dolphin_${filename_version}_amd64.deb" Depends |
 install -m 0644 "$work/verified-source/debian/copyright" "$work/licenses/Dolphin-copyright"
 install -m 0644 "$work/verified-source/debian/openedr-activation.NOTICE" "$work/licenses/OpenEDR-patch-NOTICE"
 install -m 0644 "$work/verified-source/debian/openedr-activation.COPYING" "$work/licenses/OpenEDR-patch-GPL-2"
+grep -Fxq 'This software is subject to the terms of the Comodo Available Source License Agreement.' "$root/NOTICE.md"
+install -m 0644 "$root/NOTICE.md" "$work/licenses/All-OS-OpenEDR-project-NOTICE.md"
+install -m 0644 "$root/LICENSE.md" "$work/licenses/All-OS-OpenEDR-project-LICENSE.md"
 name="all-os-openedr-dolphin-debian13-amd64-$version.tar.gz"
 (cd "$work" && LC_ALL=C sha256sum packages/* source/* licenses/* > SHA256SUMS)
 tar -C "$work" -czf "$work/$name" packages source licenses SHA256SUMS

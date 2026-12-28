@@ -12,11 +12,14 @@ output=$(CDPATH='' cd -- "$output" && pwd)
 cd "$root"
 work=$(mktemp -d)
 nautilus_pid=
+dolphin_pid=
 cleanup() {
-    if [ -n "$nautilus_pid" ]; then
-        kill "$nautilus_pid" 2>/dev/null || true
-        wait "$nautilus_pid" 2>/dev/null || true
-    fi
+    for pid in "$nautilus_pid" "$dolphin_pid"; do
+        if [ -n "$pid" ]; then
+            kill "$pid" 2>/dev/null || true
+            wait "$pid" 2>/dev/null || true
+        fi
+    done
     rm -rf -- "$work"
 }
 trap cleanup EXIT
@@ -31,6 +34,14 @@ timeout --kill-after=30s 35m sh scripts/build-nautilus-container.sh --no-cache -
     --build-arg "RELEASE_VERSION=$version" --output "type=local,dest=$work/nautilus" \
     >"$work/nautilus.log" 2>&1 &
 nautilus_pid=$!
+dolphin="all-os-openedr-dolphin-debian13-amd64-$version.tar.gz"
+printf 'Building Debian 13 Dolphin with a 35-minute budget\n'
+git archive HEAD LICENSE.md NOTICE.md packaging/debian/dolphin-intake > "$work/dolphin-context.tar"
+timeout --kill-after=30s 35m docker build --platform linux/amd64 --progress=plain --target artifacts \
+    -f packaging/debian/dolphin-intake/Dockerfile \
+    --build-arg "RELEASE_VERSION=$version" --output "type=local,dest=$work/dolphin" \
+    - < "$work/dolphin-context.tar" > "$work/dolphin.log" 2>&1 &
+dolphin_pid=$!
 sh scripts/build-arch-container.sh --target artifacts --build-arg "RELEASE_VERSION=$version" \
     --output "type=local,dest=$work/arch"
 install -m 0644 "$work/arch/all-os-openedr-$version-1-any.pkg.tar.zst" "$output/"
@@ -78,6 +89,15 @@ elif [ "$nautilus_status" -eq 0 ]; then
     printf 'Debian 13 Nautilus bundle unavailable for %s: missing build output\n' "$version" >&2
 else
     printf 'Debian 13 Nautilus bundle unavailable for %s: build exited with status %s\n' "$version" "$nautilus_status" >&2
+fi
+dolphin_status=0
+wait "$dolphin_pid" || dolphin_status=$?
+dolphin_pid=
+cat "$work/dolphin.log"
+if [ "$dolphin_status" -eq 0 ] && test -s "$work/dolphin/$dolphin"; then
+    install -m 0644 "$work/dolphin/$dolphin" "$output/"
+else
+    printf 'Debian 13 Dolphin bundle unavailable for %s (build status %s)\n' "$version" "$dolphin_status" >&2
 fi
 (cd "$output" && sha256sum -- ./* > "SHA256SUMS-${version}.txt.tmp")
 mv -- "$output/SHA256SUMS-${version}.txt.tmp" "$output/SHA256SUMS-${version}.txt"
