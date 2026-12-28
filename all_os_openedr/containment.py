@@ -76,6 +76,7 @@ JAVA_CONFIGURATION = Path("/etc/java-21-openjdk")
 JAVA_LIBRARIES = tuple(str(DEBIAN_AMD64_LIBRARIES / name) for name in
                        ("libgcc_s.so.1", "libstdc++.so.6", "libz.so.1"))
 PHP_EXECUTABLE = Path("/usr/bin/php8.4")
+PHP_UTC_ZONE = Path("/usr/share/zoneinfo/Etc/UTC")
 # Debian PHP CLI with -n uses the ELF dependencies below and the base glibc runtime.
 # The optional readline module and its libedit dependencies are not loaded.
 PHP_LIBRARIES = tuple(str(DEBIAN_AMD64_LIBRARIES / name) for name in (
@@ -486,7 +487,14 @@ def php_runtime_bindings():
             or not os.access(PHP_EXECUTABLE, os.X_OK)):
         raise ValueError("The Debian PHP CLI requires its canonical executable")
     binary = str(PHP_EXECUTABLE)
-    return ["--ro-bind", binary, binary, *runtime_library_bindings(PHP_LIBRARIES)]
+    trusted_file(PHP_UTC_ZONE)
+    if PHP_UTC_ZONE.resolve(strict=True) != PHP_UTC_ZONE or not PHP_UTC_ZONE.is_file():
+        raise ValueError("The Debian PHP CLI requires the packaged UTC timezone")
+    timezone = str(PHP_UTC_ZONE)
+    return [
+        "--ro-bind", binary, binary, *runtime_library_bindings(PHP_LIBRARIES),
+        "--ro-bind", timezone, timezone, "--symlink", "Etc/UTC", "/usr/share/zoneinfo/UTC",
+    ]
 
 
 def fish_runtime_bindings():
