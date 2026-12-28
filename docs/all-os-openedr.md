@@ -1055,7 +1055,9 @@ sudo all-os-openedr-enroll-intake workspace USER /home/USER/Apps --allow-php
 
 From enrolled Bash, use `php FILE ARG` or `php -f FILE -- ARG`. A managed executable can also use a `#!/usr/bin/php`, `#!/usr/bin/php8.4`, or `#!/usr/bin/env php` shebang. The broker checks the selected file and its verdict before it seals the script and runs it with Debian PHP's built-in modules, UTC timezone data, and configuration loading disabled. The script receives arguments and has private scratch storage. Use `--deny-php` to withdraw the grant. Explicit CLI file launches require an enrolled workspace, managed Downloads, or protected intake file.
 
-Inline commands, PHP's interactive shell, server mode, FPM, Composer, and application dependencies beyond the selected file need separate support. The managed PHP command rejects unsupported modes. Use the normal Debian PHP CLI with its usual configuration on unenrolled accounts. [PHP command-line options](https://www.php.net/commandline.options)
+Run inline code with `php -r 'echo $argv[1], PHP_EOL;' -- hello` or use `--run` with the source as a separate argument. PHP receives inline code without opening tags and retains stdin for application data. To supply tagged PHP source by pipe, redirection, or here-document, use bare `php` or `php -- ARG`. PHP reads the sealed source through stdin and sees EOF when it ends. Both modes preserve PHP's `Standard input code` argument zero. The broker checks the exact source bytes against the local verdict. Inline commands accept up to 131,071 UTF-8 bytes. Source on stdin must reach EOF within ten seconds and fit within 1 MiB. The source is omitted from the launch record. [PHP CLI usage](https://www.php.net/manual/en/features.commandline.usage.php)
+
+PHP's interactive shell, server mode, FPM, Composer, and application dependencies beyond the selected file need separate support. The managed PHP command rejects unsupported modes. Use the normal Debian PHP CLI with its usual configuration on unenrolled accounts. [PHP command-line options](https://www.php.net/commandline.options)
 
 #### Contain managed Fish scripts and terminal sessions
 

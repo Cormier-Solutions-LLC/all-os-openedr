@@ -10,7 +10,7 @@
 +#include <sys/wait.h>
 
  #if !defined (errno)
-@@ -5948,4 +5953,1110 @@
+@@ -5948,4 +5953,1129 @@
  /* Call execve (), handling interpreting shell scripts, and handling
     exec failures. */
 +static char *const openedr_environment[] = {"PATH=/usr/bin:/bin", "LANG=C.UTF-8", (char *) 0};
@@ -796,6 +796,25 @@
 +    return EX_NOEXEC;
 +  if (args[index] && STREQ (args[index], "-n"))
 +    index++;
++  if (args[index] && (STREQ (args[index], "-r") || STREQ (args[index], "--run")))
++    {
++      source = args[index + 1];
++      if (source == 0)
++        return EX_NOEXEC;
++      arguments = args + index + 2;
++      if (*arguments && STREQ (*arguments, "--"))
++        arguments++;
++      else if (*arguments && (*arguments)[0] == '-')
++        return EX_NOEXEC;
++      return openedr_client_launch ("--run-php-command", source, identity, arguments);
++    }
++  if (args[index] == 0 || STREQ (args[index], "--"))
++    {
++      if (isatty (STDIN_FILENO))
++        return EX_NOEXEC;
++      arguments = args + index + (args[index] != 0);
++      return openedr_client_launch ("--run-php-stdin", "php", identity, arguments);
++    }
 +  if (args[index] && STREQ (args[index], "-f"))
 +    index++;
 +  source = args[index];
@@ -1121,7 +1140,7 @@
 +
  int
  shell_execve (command, args, env)
-@@ -5956,4 +7058,14 @@
+@@ -5956,4 +7077,14 @@
    char sample[HASH_BANG_BUFSIZ];
    int sample_len;
 +
@@ -1136,7 +1155,7 @@
 +    return i;
 
    SETOSTYPE (0);		/* Some systems use for USG/POSIX semantics */
-@@ -5962,4 +7083,11 @@
+@@ -5962,4 +7102,11 @@
    CHECK_TERMSIG;
    SETOSTYPE (1);
 +

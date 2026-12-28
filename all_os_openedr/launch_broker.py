@@ -79,9 +79,9 @@ MAX_WORKSPACES = 16
 LAUNCH_TIMEOUT = 30
 COMMAND_SOURCE_LIMIT = 128 * 1024 - 1  # One Linux argument also includes its terminating NUL.
 SHELL_COMMANDS = {"--run-bash-command": "bash", "--run-dash-command": "dash", "--run-zsh-command": "zsh",
-                  "--run-fish-command": "fish"}
+                  "--run-fish-command": "fish", "--run-php-command": "php"}
 SHELL_STDIN = {"--run-bash-stdin": "bash", "--run-dash-stdin": "dash", "--run-zsh-stdin": "zsh",
-               "--run-fish-stdin": "fish"}
+               "--run-fish-stdin": "fish", "--run-php-stdin": "php"}
 STDIN_SOURCE_LIMIT = 1024 * 1024
 STDIN_SOURCE_TIMEOUT = 10
 CONSOLE_TIMEOUT = 120
@@ -1160,18 +1160,23 @@ def valid_shell_name(name):
     return isinstance(name, str) and bool(name) and not name.startswith("-") and valid_arguments([name])
 
 
+def valid_shell_stdin(shell, name, arguments):
+    if shell == "php":
+        return name == "php"
+    return valid_shell_name(name) and (shell != "fish" or not arguments)
+
+
 def run_interpreter_source(command, arguments, *, stdin_operand=None, console=False, module_archive=None, shell=None,
                            node_mode=None, node_module=False, project=None, perl_mode=None, ruby=False):
     interpreter = ("Ruby" if ruby else "Perl" if perl_mode is not None else "Node.js" if node_mode is not None
-                   else "Zsh" if shell == "zsh" else "Fish" if shell == "fish" else "Shell" if shell is not None else "Python")
+                   else {"zsh": "Zsh", "fish": "Fish", "php": "PHP"}.get(shell, "Shell" if shell is not None else "Python"))
     shell_stdin = shell is not None and stdin_operand is not None
     if console and (sys.stdin is None or not sys.stdin.isatty()):
         print("Contained Python console requires a terminal", file=sys.stderr)
         return LAUNCH_FAILED
     try:
         if (not valid_arguments(arguments) or (stdin_operand == "" and arguments)
-                or (shell_stdin and not valid_shell_name(stdin_operand))
-                or (shell_stdin and shell == "fish" and arguments)):
+                or (shell_stdin and not valid_shell_stdin(shell, stdin_operand, arguments))):
             raise ValueError("Invalid command selection")
         if module_archive is not None:
             source = module_archive
@@ -1633,11 +1638,11 @@ def service(connection, *, intake_only=False, audit_sink=None):
         required = ("download", "interactive", "split_output")
         fields = {"shell_stdin", "shell_name"} if shell_stdin else {"shell_command"}
         arguments = request.get("arguments")
-        valid_source = (valid_shell_name(request.get("shell_name")) and (shell != "fish" or not arguments)
-                        if shell_stdin else shell == "fish" or bool(arguments))
+        valid_source = (valid_shell_stdin(shell, request.get("shell_name"), arguments)
+                        if shell_stdin else shell in ("fish", "php") or bool(arguments))
         valid = (not intake_only and request.keys() <= {*required, "arguments", *fields}
                  and all(request.get(field) is True for field in required)
-                 and shell in ("bash", "dash", "zsh", "fish") and valid_source)
+                 and shell in ("bash", "dash", "zsh", "fish", "php") and valid_source)
     elif terminal_console:
         console_field = ("fish_repl" if fish_console else "zsh_repl" if zsh_console
                          else "ruby_repl" if ruby_console else "node_repl")
@@ -1759,7 +1764,8 @@ def service(connection, *, intake_only=False, audit_sink=None):
         event["openedr_containment_application"] = "Python standard input" if python_stdin else "Python command"
         script_input = ("stdin", request["python_stdin"]) if python_stdin else ("command",)
     elif shell_source:
-        event["openedr_containment_application"] = "Shell standard input" if shell_stdin else "Shell command"
+        source_name = "PHP" if shell == "php" else "Shell"
+        event["openedr_containment_application"] = f"{source_name} {'standard input' if shell_stdin else 'command'}"
         event["openedr_containment_interpreter"] = shell
         script_operand = shell
         script_input = ("stdin", request["shell_name"]) if shell_stdin else ("command",)
@@ -1844,7 +1850,7 @@ def service(connection, *, intake_only=False, audit_sink=None):
     if ((python_source and not options.allow_python) or (node_source and not options.allow_node)
             or (perl_source and not options.allow_perl) or (ruby_source and not options.allow_ruby)
             or (operand_field == "java_operand" and not options.allow_java)
-            or (operand_field == "php_operand" and not options.allow_php)
+            or ((operand_field == "php_operand" or shell_source and shell == "php") and not options.allow_php)
             or ((operand_field == "fish_operand" or fish_console or shell_source and shell == "fish")
                 and not options.allow_fish)
             or ((zsh_console or shell_source and shell == "zsh") and not options.allow_zsh)):
@@ -2364,7 +2370,7 @@ def client_main(args=None, *, input_enabled=True, expected_document=None, report
                                           node_module=args[0] == "--run-node-module-stdin")
     if len(args) >= 4 and args[0] in SHELL_COMMANDS and args[1] == "" and args[3] == "--":
         shell = SHELL_COMMANDS[args[0]]
-        if len(args) == 4 and shell != "fish":
+        if len(args) == 4 and shell not in ("fish", "php"):
             return LAUNCH_FAILED
         return run_interpreter_source(args[2], args[4:], shell=shell)
     if len(args) >= 4 and args[0] in SHELL_STDIN and args[1] == "" and args[3] == "--":
