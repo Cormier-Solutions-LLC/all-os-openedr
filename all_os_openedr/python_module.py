@@ -10,6 +10,7 @@ import stat
 import struct
 import sys
 import zipfile
+import zlib
 from pathlib import Path
 
 from .apparmor_policy import trusted_file
@@ -22,6 +23,7 @@ DIRECTORY_DEPTH = 16
 MODULE_NAME = re.compile(r"[A-Za-z_][A-Za-z0-9_]*(?:\.[A-Za-z_][A-Za-z0-9_]*)*")
 ARCHIVE_COMMENT = b"openedr-python-module-v1:"
 ZIP_END = struct.Struct("<4s4H2LH")
+ZIP_LOCAL = struct.Struct("<4s5H3I2H")
 
 
 def valid_module_name(name):
@@ -192,6 +194,90 @@ def verify_workspace_module(snapshot, module):
     except (zipfile.BadZipFile, UnicodeError) as error:
         raise ValueError("Invalid workspace Python archive") from error
     require_module_sources(module, files)
+    return files
+
+
+def inflate_zipapp_member(encoded, size):
+    # Require the entire stream to finish within the declared size so the
+    # verdict covers the same bytes Python will import.
+    decoder = zlib.decompressobj(-zlib.MAX_WBITS)
+    data = decoder.decompress(encoded, size + 1)
+    if len(data) != size or not decoder.eof or decoder.unused_data or decoder.unconsumed_tail:
+        raise ValueError("Invalid or oversized Python application archive stream")
+    return data
+
+
+def zipapp_member_data(snapshot, archive, item, central_start):
+    # Opening the entry validates the local name and file layout without decoding it.
+    with archive.open(item):
+        fd = snapshot.fileno()
+        header = os.pread(fd, ZIP_LOCAL.size, item.header_offset)
+        if len(header) != ZIP_LOCAL.size:
+            raise ValueError("Incomplete Python application archive header")
+        signature, _, flags, method, *_metadata, name_size, extra_size = ZIP_LOCAL.unpack(header)
+        start = item.header_offset + ZIP_LOCAL.size + name_size + extra_size
+        if (signature != b"PK\x03\x04" or flags != item.flag_bits or method != item.compress_type
+                or start + item.compress_size > central_start):
+            raise ValueError("Invalid Python application archive header")
+        encoded = os.pread(fd, item.compress_size, start)
+    if len(encoded) != item.compress_size:
+        raise ValueError("Incomplete Python application archive entry")
+    if item.compress_type == zipfile.ZIP_DEFLATED:
+        data = inflate_zipapp_member(encoded, item.file_size)
+    else:
+        data = encoded
+    if len(data) != item.file_size or zlib.crc32(data) != item.CRC:
+        raise ValueError("Python application archive entry failed integrity checks")
+    return data
+
+
+def verify_zipapp(snapshot, archive_start):
+    """Validate a standard sealed Python application archive and hash its files."""
+    fd = snapshot.fileno()
+    size = os.fstat(fd).st_size
+    if not ZIP_END.size <= size <= MODULE_LIMIT:
+        raise ValueError("Invalid Python application archive size")
+    # Bound the central directory before ZipFile allocates per-entry objects.
+    tail = os.pread(fd, min(size, ZIP_END.size + 65535), max(0, size - ZIP_END.size - 65535))
+    end = tail.rfind(b"PK\x05\x06")
+    if end < 0 or end + ZIP_END.size > len(tail):
+        raise ValueError("Missing Python application archive directory")
+    _, disk, central_disk, disk_count, count, central_size, offset, comment_size = ZIP_END.unpack_from(tail, end)
+    central_start = size - len(tail) + end - central_size
+    if (disk or central_disk or disk_count != count or not 1 <= count <= ENTRY_LIMIT
+            or not 46 * count <= central_size <= ENTRY_LIMIT * (46 + PATH_LIMIT)
+            or central_start < archive_start or central_start - offset not in (0, archive_start)
+            or end + ZIP_END.size + comment_size != len(tail)):
+        raise ValueError("Invalid Python application archive directory")
+    files = {}
+    names = set()
+    remaining = MODULE_LIMIT
+    try:
+        with zipfile.ZipFile(snapshot) as archive:
+            entries = archive.infolist()
+            if len(entries) != count:
+                raise ValueError("Python application archive entry count changed")
+            for item in entries:
+                name = item.filename.removesuffix("/")
+                mode = item.external_attr >> 16
+                if (not valid_archive_path(name) or name in names or item.orig_filename != item.filename
+                        or not archive_start <= item.header_offset < central_start
+                        or stat.S_IFMT(mode) not in (0, stat.S_IFDIR if item.is_dir() else stat.S_IFREG)
+                        or name.endswith((".pyc", ".pyo", ".so"))
+                        or item.compress_type not in (zipfile.ZIP_STORED, zipfile.ZIP_DEFLATED)
+                        or item.flag_bits & ~0x80E or item.extra or item.file_size > remaining):
+                    raise ValueError("Unsupported Python application archive entry")
+                names.add(name)
+                data = zipapp_member_data(snapshot, archive, item, central_start)
+                if item.is_dir() and data:
+                    raise ValueError("An archive directory must not contain data")
+                if not item.is_dir():
+                    remaining -= len(data)
+                    files[name] = hashlib.sha256(data).hexdigest()
+    except (zipfile.BadZipFile, UnicodeError, RuntimeError, zlib.error) as error:
+        raise ValueError("Invalid Python application archive") from error
+    if "__main__.py" not in files:
+        raise ValueError("Missing Python application archive entry point")
     return files
 
 

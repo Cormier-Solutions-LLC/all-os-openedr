@@ -35,7 +35,7 @@ from .executable import (
 from .file_provenance import visible_text
 from .ima_policy import IMA_ATTRIBUTE, IMA_SHA256_PREFIX, select_filesystem
 from .nested_display import DisplayDisconnected, connect_display, connect_x11
-from .python_module import verify_workspace_module
+from .python_module import verify_workspace_module, verify_zipapp
 
 
 BUBBLEWRAP = "/usr/bin/bwrap"
@@ -403,6 +403,18 @@ def script_runtime(snapshot):
     return runtime, tuple(option.decode("ascii") for option in options)
 
 
+def python_zipapp_start(snapshot, *, explicit):
+    fd = snapshot.fileno()
+    if explicit and os.pread(fd, 4, 0) == b"PK\x03\x04":
+        return 0
+    runtime = script_runtime(snapshot)
+    if runtime is not None and runtime[0] == "python3.13":
+        start = snapshot.tell()
+        if os.pread(fd, 4, start) == b"PK\x03\x04":
+            return start
+    return None
+
+
 def valid_runtime_libraries(values, *, limit=16):
     return (isinstance(values, list) and len(values) <= limit
             and all(isinstance(value, str) and len(value) <= 255
@@ -699,6 +711,17 @@ def sandbox(snapshot, arguments, timeout, script, on_created, *, streams=None, d
                 bootstrap = (f"import runpy, sys; sys.path.insert(0, {PROGRAM!r}); "
                              "runpy.run_module(sys.argv.pop(1), run_name='__main__', alter_sys=True)")
                 entrypoint.extend(("-c", bootstrap, script[1][1]))
+            elif script[1] == ("source-file",):
+                bootstrap = (
+                    "import sys as _sys\n"
+                    "from importlib.machinery import SourceFileLoader as _SourceFileLoader\n"
+                    f"__file__ = _sys.argv[0] = {PROGRAM!r}\n"
+                    "__loader__ = _SourceFileLoader('__main__', __file__)\n"
+                    "__package__ = __spec__ = __cached__ = None\n"
+                    "del _sys, _SourceFileLoader\n"
+                    "exec(compile(open(__file__, 'rb').read(), __file__, 'exec'))"
+                )
+                entrypoint.extend(("-c", bootstrap))
             elif source_stdin:
                 if script[1][1]:
                     entrypoint.append(script[1][1])
@@ -1036,7 +1059,7 @@ def check_verdict(event, verdicts, report, *, path=None):
 
 
 def contain_snapshot(snapshot, options, event, report, *, delegated, streams=None, documents=(), export=None,
-                     cancelled=None, libraries=(), display=None, member_digests=()):
+                     cancelled=None, libraries=(), display=None, member_digests=(), python_source_only=False):
     x11 = getattr(options, "x11", False)
     if x11 and (display is None or event["openedr_executable_format"] != "elf"):
         report(event, "blocked", "unsupported_x11_application")
@@ -1065,6 +1088,9 @@ def contain_snapshot(snapshot, options, event, report, *, delegated, streams=Non
         if script[0] == "python3.13" and not options.allow_python:
             report(event, "blocked", "interpreter_not_allowed")
             return LAUNCH_FAILED
+        if script[0] == "python3.13" and python_source_only and script[1] in ((), ("-u",)):
+            # Keep Python's automatic archive loader exclusive to inputs the broker verified as archives.
+            script = ("python3.13", ("source-file",))
         if script[0] == "node" and not getattr(options, "allow_node", False):
             report(event, "blocked", "interpreter_not_allowed")
             return LAUNCH_FAILED
@@ -1171,13 +1197,19 @@ def launch_download(snapshot, options, event, *, reporter, streams=None, documen
         evidence.pop(field, None)
     event.update(evidence)
     script_input = getattr(options, "script_input", ())
-    if getattr(options, "script_operand", None):
+    operand = getattr(options, "script_operand", None)
+    archive_start = None
+    if not script_input and (operand == "python3.13"
+                             or operand is None and evidence.get("openedr_executable_format") == "script"):
+        archive_start = python_zipapp_start(snapshot, explicit=operand is not None)
+    if operand is not None:
         module_archive = script_input[:1] in {("module",), ("project",)}
         prefix = os.pread(fd, 80, 0)
-        if options.script_operand == "java":
+        if operand == "java":
             valid_program = prefix.startswith(b"PK\x03\x04")
         else:
-            valid_program = module_archive or (evidence.get("openedr_executable_format") != "elf" and b"\0" not in prefix)
+            valid_program = (module_archive or archive_start is not None
+                             or (evidence.get("openedr_executable_format") != "elf" and b"\0" not in prefix))
         if not valid_program:
             reporter(event, "blocked", "unsupported_program")
             return LAUNCH_FAILED
@@ -1185,9 +1217,14 @@ def launch_download(snapshot, options, event, *, reporter, streams=None, documen
     if not check_verdict(event, verdicts, reporter):
         return LAUNCH_FAILED
     member_digests = set()
-    if script_input[:1] == ("module",):
+    if script_input[:1] == ("module",) or archive_start is not None:
+        policy_field = "openedr_python_module"
         try:
-            members = verify_workspace_module(snapshot, script_input[1])
+            if archive_start is None:
+                members = verify_workspace_module(snapshot, script_input[1])
+            else:
+                policy_field = "openedr_python_archive"
+                members = verify_zipapp(snapshot, archive_start)
         except (OSError, ValueError):
             reporter(event, "blocked", "invalid_download")
             return LAUNCH_FAILED
@@ -1195,8 +1232,9 @@ def launch_download(snapshot, options, event, *, reporter, streams=None, documen
             member_digests.add(digest)
             if verdicts.get(digest) == "untrusted":
                 event["openedr_executable_verdict"] = "untrusted"
-                reporter(event, "blocked", "catalog_denied", openedr_python_module_denied_member=path,
-                         openedr_python_module_denied_sha256=digest)
+                reporter(event, "blocked", "catalog_denied", **{
+                    f"{policy_field}_denied_member": path, f"{policy_field}_denied_sha256": digest,
+                })
                 return LAUNCH_FAILED
     if script_input[:1] == ("project",):
         runtime = options.script_operand
@@ -1219,7 +1257,7 @@ def launch_download(snapshot, options, event, *, reporter, streams=None, documen
                 return LAUNCH_FAILED
     return contain_snapshot(snapshot, options, event, reporter, delegated=True, streams=streams, documents=documents,
                             export=export, cancelled=cancelled, libraries=libraries, display=display,
-                            member_digests=member_digests)
+                            member_digests=member_digests, python_source_only=archive_start is None)
 
 
 def launch(options, event, *, delegated=False, reporter=None, streams=None, documents=(), export=None, cancelled=None,

@@ -26,6 +26,9 @@ import subprocess
 import sys
 import threading
 import uuid
+import zipapp
+import zipfile
+import zlib
 from argparse import ArgumentTypeError
 from concurrent.futures import ThreadPoolExecutor
 from contextlib import ExitStack, nullcontext, redirect_stderr, redirect_stdout
@@ -50,7 +53,7 @@ from all_os_openedr.dns_observations import DNSRequests
 from all_os_openedr.audit_rules import config_target, executable, login_uid, render_config_rules, render_rules
 from all_os_openedr.containment import AuditUnavailable, IMMUTABLE_SEALS, LAUNCH_FAILED, has_volume_approval, launch, launch_download, namespace_status, run_backend, sandbox_identity, script_runtime
 from all_os_openedr.containment import (
-    LaunchAuthorizationRejected, load_launch_catalog, main as standalone_launch, verify_startup_catalog,
+    LaunchAuthorizationRejected, load_launch_catalog, main as standalone_launch, python_zipapp_start, verify_startup_catalog,
 )
 from all_os_openedr.dns_observations import DNSTrace, dns_name
 from all_os_openedr.endpoint_health import (
@@ -71,7 +74,7 @@ from all_os_openedr.nested_display import DisplayDisconnected, display_cancelled
 from all_os_openedr.manager import ACTIVITY_ROUTE, CONTAINMENT_ROUTE, PROCESSES_ROUTE, Index, Manager
 from all_os_openedr.network_trace import MAX_ACCOUNT_EVENTS_PER_SECOND, MAX_ACTOR_EVENTS_PER_SECOND, ObservationBudget
 from all_os_openedr.plugins import API_VERSION, Plugin, Registry
-from all_os_openedr.python_module import verify_workspace_module, workspace_module_archive
+from all_os_openedr.python_module import inflate_zipapp_member, verify_workspace_module, verify_zipapp, workspace_module_archive
 from all_os_openedr.node_project import capture_project, read_project
 from all_os_openedr.proc_connector import CONNECTOR, EXEC, EXIT, FORK, NETLINK, PROC, Lifecycle, StreamGap, proc_records
 from all_os_openedr.process_tree import containment_process_tree
@@ -4326,6 +4329,64 @@ with TemporaryDirectory() as temporary:
         assert workspace_module_archive("workspace_fixture", ()) is None
     finally:
         os.chdir(previous)
+with TemporaryDirectory() as directory:
+    root = Path(directory)
+    (root / "__main__.py").write_text("from example import value\nprint(value)\n", encoding="utf-8")
+    (root / "example").mkdir()
+    helper = root / "example/__init__.py"
+    helper.write_text("value = 'ordinary archive'\n", encoding="utf-8")
+    helper_digest = hashlib.sha256(helper.read_bytes()).hexdigest()
+    for compressed, interpreter in ((False, None), (True, "/usr/bin/env python3")):
+        archive = BytesIO()
+        zipapp.create_archive(root, archive, interpreter=interpreter, compressed=compressed)
+        with sealed_snapshot("zipapp-preview", (archive.getvalue(),)) as snapshot:
+            offset = python_zipapp_start(snapshot, explicit=interpreter is None)
+            assert offset == (0 if interpreter is None else len(b"#!/usr/bin/env python3\n"))
+            members = verify_zipapp(snapshot, offset)
+            assert set(members) == {"__main__.py", "example/__init__.py"}
+            assert members["example/__init__.py"] == helper_digest
+            options = SimpleNamespace(catalog=None, script_operand="python3.13" if interpreter is None else None)
+            with patch("all_os_openedr.containment.load_launch_catalog", return_value={}), \
+                    patch("all_os_openedr.containment.contain_snapshot", return_value=17) as contain:
+                assert launch_download(snapshot, options, {}, reporter=Mock()) == 17
+                assert contain.call_args.kwargs["member_digests"] == set(members.values())
+                assert contain.call_args.kwargs["python_source_only"] is False
+            with patch("all_os_openedr.containment.load_launch_catalog", return_value={helper_digest: "untrusted"}), \
+                    patch("all_os_openedr.containment.contain_snapshot") as contain:
+                report = Mock()
+                assert launch_download(snapshot, options, {}, reporter=report) == LAUNCH_FAILED
+                contain.assert_not_called()
+                assert report.call_args.args[1:] == ("blocked", "catalog_denied")
+                assert report.call_args.kwargs["openedr_python_archive_denied_sha256"] == helper_digest
+    with sealed_snapshot("python-source-preview", (b"print('ordinary script')\n",)) as snapshot, \
+            patch("all_os_openedr.containment.load_launch_catalog", return_value={}), \
+            patch("all_os_openedr.containment.contain_snapshot", return_value=17) as contain:
+        options = SimpleNamespace(catalog=None, script_operand="python3.13")
+        assert launch_download(snapshot, options, {}, reporter=Mock()) == 17
+        assert contain.call_args.kwargs["python_source_only"] is True
+        assert contain.call_args.kwargs["member_digests"] == set()
+    for entry in ("readme.txt", "__main__.pyc"):
+        archive = BytesIO()
+        with zipfile.ZipFile(archive, "w") as output:
+            output.writestr(entry, "fixture")
+        with sealed_snapshot("zipapp-preview", (archive.getvalue(),)) as snapshot:
+            try:
+                verify_zipapp(snapshot, 0)
+            except ValueError:
+                pass
+            else:
+                raise AssertionError("Accepted an unsupported Python application archive")
+member_data = b"ordinary Python application resource"
+encoder = zlib.compressobj(wbits=-zlib.MAX_WBITS)
+encoded_member = encoder.compress(member_data) + encoder.flush()
+assert inflate_zipapp_member(encoded_member, len(member_data)) == member_data
+for size in (len(member_data) - 1, len(member_data) + 1):
+    try:
+        inflate_zipapp_member(encoded_member, size)
+    except ValueError:
+        pass
+    else:
+        raise AssertionError("Accepted a compressed member of a different length")
 with TemporaryDirectory() as directory:
     root = Path(directory)
     entry = root / "entry.js"
