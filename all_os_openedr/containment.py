@@ -74,6 +74,20 @@ JAVA_HOME = JAVA_EXECUTABLE.parent.parent
 JAVA_CONFIGURATION = Path("/etc/java-21-openjdk")
 JAVA_LIBRARIES = tuple(str(DEBIAN_AMD64_LIBRARIES / name) for name in
                        ("libgcc_s.so.1", "libstdc++.so.6", "libz.so.1"))
+FISH_EXECUTABLE = Path("/usr/bin/fish")
+FISH_LIBRARIES = tuple(str(DEBIAN_AMD64_LIBRARIES / name) for name in
+                       ("libpcre2-8.so.0", "libpcre2-32.so.0", "libgcc_s.so.1"))
+FISH_CONSOLE_SOURCE = b"""import fcntl
+import os
+import termios
+
+if os.getsid(0) != os.getpid():
+    os.setsid()
+fcntl.ioctl(0, termios.TIOCSCTTY, 0)
+fish = "/usr/bin/fish"
+prompt = "function fish_prompt; printf '%s' '[OpenEDR] fish> '; end; set -g fish_greeting"
+os.execv(fish, [fish, "--no-config", "--private", "--interactive", "--init-command", prompt])
+"""
 ZSH_EXECUTABLE = Path("/usr/bin/zsh")
 ZSH_LIBRARIES = tuple(str(DEBIAN_AMD64_LIBRARIES / name) for name in ("libcap.so.2", "libtinfo.so.6"))
 ZSH_CONSOLE_SOURCE = b"""import fcntl
@@ -125,6 +139,8 @@ SCRIPT_PATHS = {
     b"/usr/bin/dash": "dash",
     b"/bin/bash": "bash",
     b"/usr/bin/bash": "bash",
+    b"/bin/fish": "fish",
+    b"/usr/bin/fish": "fish",
     b"/bin/zsh": "zsh",
     b"/usr/bin/zsh": "zsh",
     b"/bin/python3": "python3.13",
@@ -145,11 +161,13 @@ SCRIPT_PATHS = {
 SCRIPT_NAMES = {
     b"sh": "dash", b"dash": "dash", b"bash": "bash", b"python3": "python3.13", b"python3.13": "python3.13",
     b"node": "node", b"nodejs": "node", b"perl": "perl", b"ruby": "ruby", b"ruby3.3": "ruby", b"zsh": "zsh",
+    b"fish": "fish",
 }
 SCRIPT_OPTIONS = {
     "dash": (b"-e", b"-u", b"-eu", b"-ue"),
     "bash": (b"-e", b"-u", b"-eu", b"-ue"),
     "zsh": (b"-e", b"-u", b"-eu", b"-ue"),
+    "fish": (b"-N", b"--no-config"),
     "python3.13": (b"-u",),
     "perl": (b"-w",),
     "ruby": (),
@@ -448,6 +466,15 @@ def java_runtime_bindings():
     return [*bindings, *runtime_library_bindings(JAVA_LIBRARIES)]
 
 
+def fish_runtime_bindings():
+    if FISH_EXECUTABLE.resolve(strict=True) != FISH_EXECUTABLE or not FISH_EXECUTABLE.is_file():
+        raise ValueError("The Debian Fish runtime requires a canonical executable")
+    trusted_file(FISH_EXECUTABLE)
+    if not os.access(FISH_EXECUTABLE, os.X_OK):
+        raise ValueError("The Debian Fish interpreter must be executable")
+    return ["--ro-bind", str(FISH_EXECUTABLE), str(FISH_EXECUTABLE), *runtime_library_bindings(FISH_LIBRARIES)]
+
+
 def zsh_runtime_bindings():
     if ZSH_EXECUTABLE.resolve(strict=True) != ZSH_EXECUTABLE or not ZSH_EXECUTABLE.is_file():
         raise ValueError("The Debian Zsh runtime requires a canonical executable")
@@ -539,10 +566,12 @@ def sandbox(snapshot, arguments, timeout, script, on_created, *, streams=None, d
     perl = script is not None and script[0] == "perl"
     node = script is not None and script[0] == "node"
     ruby = script is not None and script[0] == "ruby"
+    fish = script is not None and script[0] == "fish"
     zsh = script is not None and script[0] == "zsh"
     java = script is not None and script[0] == "java"
     zsh_console = zsh and script[1] == ("console",)
-    if python or zsh_console:
+    fish_console = fish and script[1] == ("console",)
+    if python or zsh_console or fish_console:
         try:
             bindings = python_runtime_bindings()
         except (OSError, ValueError, RuntimeError):
@@ -566,6 +595,12 @@ def sandbox(snapshot, arguments, timeout, script, on_created, *, streams=None, d
         except (OSError, ValueError, RuntimeError):
             return LAUNCH_FAILED, "ruby_runtime_unavailable", None
         libraries = tuple(library for library in libraries if library not in RUBY_LIBRARIES)
+    if fish:
+        try:
+            bindings.extend(fish_runtime_bindings())
+        except (OSError, ValueError, RuntimeError):
+            return LAUNCH_FAILED, "fish_runtime_unavailable", None
+        libraries = tuple(library for library in libraries if library not in FISH_LIBRARIES)
     if zsh:
         try:
             bindings.extend(zsh_runtime_bindings())
@@ -692,6 +727,17 @@ def sandbox(snapshot, arguments, timeout, script, on_created, *, streams=None, d
                 "-XX:-UsePerfData", "-Djava.io.tmpdir=/tmp", "-Duser.home=/tmp", "-Djava.awt.headless=true",
                 "-jar", program,
             ]
+        elif fish:
+            permissions = "0444"
+            entrypoint = [str(FISH_EXECUTABLE), "--no-config", "--private"]
+            if fish_console:
+                shell_setup = ["--setenv", "TERM", "dumb"]
+                entrypoint = [str(PYTHON_EXECUTABLE), "-I", "-S", "-B", "-u", PROGRAM]
+            elif script[1] == ("command",):
+                runtime += BASH_AMD64
+                entrypoint = sealed_inline_entrypoint(entrypoint, fd, "--command", "openedr-fish")
+            elif not source_stdin:
+                entrypoint.extend(("--", PROGRAM))
         elif zsh:
             permissions = "0444"
             if zsh_console:
@@ -954,7 +1000,7 @@ def contain_snapshot(snapshot, options, event, report, *, delegated, streams=Non
             else:
                 script_input = getattr(options, "script_input", ())
                 script = (operand, script_input)
-                if (operand in ("perl", "ruby", "zsh") and script_input[:1] != ("command",)
+                if (operand in ("perl", "ruby", "zsh", "fish") and script_input[:1] != ("command",)
                         and os.pread(snapshot.fileno(), 5, 0).startswith((b"#!", b"\xef\xbb\xbf#!"))):
                     # Check the declared interpreter against the selected runtime.
                     recorded = script_runtime(snapshot)
@@ -972,7 +1018,7 @@ def contain_snapshot(snapshot, options, event, report, *, delegated, streams=Non
         if script[0] == "node" and not getattr(options, "allow_node", False):
             report(event, "blocked", "interpreter_not_allowed")
             return LAUNCH_FAILED
-        if script[0] in ("perl", "ruby", "zsh", "java") and not getattr(options, f"allow_{script[0]}", False):
+        if script[0] in ("perl", "ruby", "zsh", "java", "fish") and not getattr(options, f"allow_{script[0]}", False):
             report(event, "blocked", "interpreter_not_allowed")
             return LAUNCH_FAILED
     shell_tools = script is not None and script[0] in ("dash", "bash") and getattr(options, "allow_shell_tools", False)
@@ -1247,6 +1293,7 @@ def main():
     parser.add_argument("--allow-python", action="store_true", help="allow contained Debian Python 3.13 scripts")
     parser.add_argument("--allow-node", action="store_true", help="allow contained Debian Node.js scripts")
     parser.add_argument("--allow-ruby", action="store_true", help="allow contained Debian Ruby scripts")
+    parser.add_argument("--allow-fish", action="store_true", help="allow contained Debian Fish scripts")
     parser.add_argument("--allow-zsh", action="store_true", help="allow contained Debian Zsh scripts")
     parser.add_argument("--allow-perl", action="store_true", help="allow contained Debian base Perl scripts")
     parser.add_argument("--allow-shell-tools", action="store_true", help="allow cat, sort, and wc inside contained shell scripts")

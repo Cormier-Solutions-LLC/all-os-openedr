@@ -10,7 +10,7 @@
 +#include <sys/wait.h>
 
  #if !defined (errno)
-@@ -5948,4 +5953,989 @@
+@@ -5948,4 +5953,1066 @@
  /* Call execve (), handling interpreting shell scripts, and handling
     exec failures. */
 +static char *const openedr_environment[] = {"PATH=/usr/bin:/bin", "LANG=C.UTF-8", (char *) 0};
@@ -782,6 +782,77 @@
 +}
 +
 +static int
++openedr_fish_operand (int interpreter, char **args)
++{
++  char identity[66] = {0};
++  const char *source;
++  int index = 1, selected, duplicate, route;
++
++  route = openedr_selection ("", -1, "--match-shell-command", identity);
++  if (route == OPENEDR_UNENROLLED)
++    return 0;
++  if (route != OPENEDR_CONTAINED || privileged_mode || restricted)
++    return EX_NOEXEC;
++  if (args[index] && (STREQ (args[index], "-N") || STREQ (args[index], "--no-config")))
++    index++;
++  if (args[index] && STREQ (args[index], "--version") && args[index + 1] == 0)
++    {
++      char *query[] = {args[0], "--no-config", "--version", (char *) 0};
++      execveat (interpreter, "", query, openedr_environment, AT_EMPTY_PATH);
++      return EX_NOEXEC;
++    }
++  if (args[index] && (STREQ (args[index], "-c") || STREQ (args[index], "--command") ||
++                      strncmp (args[index], "--command=", 10) == 0))
++    {
++      const char *command;
++      char **arguments;
++
++      if (strncmp (args[index], "--command=", 10) == 0)
++        {
++          command = args[index] + 10;
++          arguments = args + index + 1;
++        }
++      else
++        {
++          command = args[index + 1];
++          if (command == 0)
++            return EX_NOEXEC;
++          arguments = args + index + 2;
++        }
++      if (*arguments && STREQ (*arguments, "--"))
++        arguments++;
++      return openedr_client_launch ("--run-fish-command", command, identity, arguments);
++    }
++  if (args[index] == 0 && !isatty (STDIN_FILENO))
++    return openedr_client_launch ("--run-fish-stdin", args[0], identity, args + index);
++  if (isatty (STDIN_FILENO) &&
++      (args[index] == 0 ||
++       ((STREQ (args[index], "-i") || STREQ (args[index], "--interactive")) && args[index + 1] == 0)))
++    return openedr_client_launch ("--run-fish-repl", "", identity, args + (args[index] ? index + 1 : index));
++  if (args[index] && STREQ (args[index], "--"))
++    index++;
++  else if (args[index] && (args[index][0] == '-' || args[index][0] == '+'))
++    return EX_NOEXEC;
++  source = args[index];
++  if (source == 0 || source[0] == 0 || STREQ (source, "-"))
++    return EX_NOEXEC;
++
++  selected = open (source, O_PATH | O_CLOEXEC);
++  if (selected >= 0 && selected < 3)
++    {
++      duplicate = fcntl (selected, F_DUPFD_CLOEXEC, 3);
++      close (selected);
++      selected = duplicate;
++    }
++  route = openedr_selection (source, selected, "--match-fish-operand", identity);
++  if (selected >= 0)
++    close (selected);
++  if (route != OPENEDR_CONTAINED || identity[0] == 0)
++    return EX_NOEXEC;
++  return openedr_client_launch ("--run-fish-operand", source, identity, args + index + 1);
++}
++
++static int
 +openedr_java_archive (int interpreter, char **args, char **env)
 +{
 +  char identity[66];
@@ -859,6 +930,12 @@
 +      openedr_same_executable (&metadata, "/usr/bin/zsh5"))
 +    {
 +      route = trusted_runtime ? openedr_zsh_operand (selected, args) : EX_NOEXEC;
++      close (selected);
++      return route;
++    }
++  if (openedr_same_executable (&metadata, "/usr/bin/fish"))
++    {
++      route = trusted_runtime ? openedr_fish_operand (selected, args) : EX_NOEXEC;
 +      close (selected);
 +      return route;
 +    }
@@ -1000,7 +1077,7 @@
 +
  int
  shell_execve (command, args, env)
-@@ -5956,4 +6937,14 @@
+@@ -5956,4 +7014,14 @@
    char sample[HASH_BANG_BUFSIZ];
    int sample_len;
 +
@@ -1015,7 +1092,7 @@
 +    return i;
 
    SETOSTYPE (0);		/* Some systems use for USG/POSIX semantics */
-@@ -5962,4 +6962,11 @@
+@@ -5962,4 +7039,11 @@
    CHECK_TERMSIG;
    SETOSTYPE (1);
 +

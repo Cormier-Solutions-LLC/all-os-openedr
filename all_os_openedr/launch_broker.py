@@ -40,7 +40,7 @@ from .containment import (
     AuditUnavailable, EXPORT_NAME, IMMUTABLE_SEALS, LAUNCH_FAILED, MEMFD_NOEXEC, PYTHON_EXECUTABLE, emit, launch,
     LaunchAuthorizationRejected, launch_download, launch_event,
     read_launch_catalog, sandbox, script_runtime, valid_runtime_libraries, verify_startup_catalog, write_record,
-    RUBY_CONSOLE_SOURCE, ZSH_CONSOLE_SOURCE,
+    FISH_CONSOLE_SOURCE, RUBY_CONSOLE_SOURCE, ZSH_CONSOLE_SOURCE,
 )
 from .download_intake import (
     check_call, clear_ambient, file_identity, intake_mount_flags, intake_snapshot, open_beneath, open_terminal_selection,
@@ -77,8 +77,10 @@ MAX_ARGUMENT_BYTES = 256
 MAX_WORKSPACES = 16
 LAUNCH_TIMEOUT = 30
 COMMAND_SOURCE_LIMIT = 128 * 1024 - 1  # One Linux argument also includes its terminating NUL.
-SHELL_COMMANDS = {"--run-bash-command": "bash", "--run-dash-command": "dash", "--run-zsh-command": "zsh"}
-SHELL_STDIN = {"--run-bash-stdin": "bash", "--run-dash-stdin": "dash", "--run-zsh-stdin": "zsh"}
+SHELL_COMMANDS = {"--run-bash-command": "bash", "--run-dash-command": "dash", "--run-zsh-command": "zsh",
+                  "--run-fish-command": "fish"}
+SHELL_STDIN = {"--run-bash-stdin": "bash", "--run-dash-stdin": "dash", "--run-zsh-stdin": "zsh",
+               "--run-fish-stdin": "fish"}
 STDIN_SOURCE_LIMIT = 1024 * 1024
 STDIN_SOURCE_TIMEOUT = 10
 CONSOLE_TIMEOUT = 120
@@ -362,7 +364,7 @@ def parse_policy(value):
     staged = {"filesystem", "uuid", "applications"}
     download_settings = {"download_uids", "download_libraries", "download_python", "download_python_uids", "download_node_uids",
                          "download_node_project_folders", "download_ruby_project_folders", "download_perl_uids", "download_ruby_uids",
-                         "download_shell_tools_uids", "download_zsh_uids", "download_java_uids",
+                         "download_shell_tools_uids", "download_zsh_uids", "download_java_uids", "download_fish_uids",
                          "download_intakes", "download_pending_uids", "download_withdrawing_uid", "download_native",
                          "download_graphical", "download_graphical_session_seconds", "download_x11_uids",
                          "download_graphical_folders", "download_workspace_folders",
@@ -398,7 +400,7 @@ def parse_policy(value):
             raise ValueError("Python requires a list of enrolled download UIDs or the legacy global permission")
         download_app["python_uids"] = python_uids
     for key, runtime in (("node_uids", "Node.js"), ("perl_uids", "Perl"), ("ruby_uids", "Ruby"), ("zsh_uids", "Zsh"),
-                         ("shell_tools_uids", "Shell tools"), ("java_uids", "Java")):
+                         ("shell_tools_uids", "Shell tools"), ("java_uids", "Java"), ("fish_uids", "Fish")):
         if f"download_{key}" in value:
             uids = value[f"download_{key}"]
             if not valid_uids(uids) or len(set(uids)) != len(uids) or not set(uids) <= set(download_uids):
@@ -961,7 +963,7 @@ def select_shell(path, descriptor, mode):
         if identity is None or file_identity(metadata) != identity:
             route, identity = LAUNCH_FAILED, None
         elif route == INTAKE_NOT_ENROLLED:
-            if mode in {"node-operand", "perl-operand", "ruby-operand", "zsh-operand", "java-operand"}:
+            if mode in {"node-operand", "perl-operand", "ruby-operand", "zsh-operand", "java-operand", "fish-operand"}:
                 # Keep interpreter startup and module loading inside the sandbox.
                 return LAUNCH_FAILED
             require_admin = mode in {"python-operand", "stock-shell-operand"}
@@ -1076,14 +1078,15 @@ def valid_shell_name(name):
 def run_interpreter_source(command, arguments, *, stdin_operand=None, console=False, module_archive=None, shell=None,
                            node_mode=None, node_module=False, project=None, perl_mode=None, ruby=False):
     interpreter = ("Ruby" if ruby else "Perl" if perl_mode is not None else "Node.js" if node_mode is not None
-                   else "Zsh" if shell == "zsh" else "Shell" if shell is not None else "Python")
+                   else "Zsh" if shell == "zsh" else "Fish" if shell == "fish" else "Shell" if shell is not None else "Python")
     shell_stdin = shell is not None and stdin_operand is not None
     if console and (sys.stdin is None or not sys.stdin.isatty()):
         print("Contained Python console requires a terminal", file=sys.stderr)
         return LAUNCH_FAILED
     try:
         if (not valid_arguments(arguments) or (stdin_operand == "" and arguments)
-                or (shell_stdin and not valid_shell_name(stdin_operand))):
+                or (shell_stdin and not valid_shell_name(stdin_operand))
+                or (shell_stdin and shell == "fish" and arguments)):
             raise ValueError("Invalid command selection")
         if module_archive is not None:
             source = module_archive
@@ -1194,7 +1197,7 @@ def run_workspace_python_module(module, arguments, *, digest_only=False):
 
 
 def run_pty_console(runtime):
-    name = {"node": "Node.js", "ruby": "Ruby", "zsh": "Zsh"}[runtime]
+    name = {"node": "Node.js", "ruby": "Ruby", "zsh": "Zsh", "fish": "Fish"}[runtime]
     if sys.stdin is None or sys.stdout is None:
         return LAUNCH_FAILED
     try:
@@ -1208,7 +1211,7 @@ def run_pty_console(runtime):
                                       "rows": rows, "columns": columns})
             connection.settimeout(LAUNCH_TIMEOUT + 10)
             if connection.recv(1, socket.MSG_PEEK) == TERMINAL_READY:
-                if runtime in {"ruby", "zsh"}:
+                if runtime in {"ruby", "zsh", "fish"}:
                     connection.recv(1)
                     local, remote = socket.socketpair()
                     with local, remote:
@@ -1382,7 +1385,7 @@ def verify_project_members(connection, directory, root, uid, entry, identity, fi
 
 SCRIPT_OPERANDS = {"bash_operand": "bash", "dash_operand": "dash", "python_operand": "python3.13",
                    "node_operand": "node", "perl_operand": "perl", "ruby_operand": "ruby", "zsh_operand": "zsh",
-                   "java_operand": "java"}
+                   "java_operand": "java", "fish_operand": "fish"}
 
 
 def matches_document_format(snapshot, name, document_format):
@@ -1486,7 +1489,8 @@ def service(connection, *, intake_only=False, audit_sink=None):
     ruby_console = "ruby_repl" in request
     ruby_source = ruby_console or project_runtime == "ruby" or ruby_stdin or "ruby_command" in request
     zsh_console = "zsh_repl" in request
-    terminal_console = node_console or ruby_console or zsh_console
+    fish_console = "fish_repl" in request
+    terminal_console = node_console or ruby_console or zsh_console or fish_console
     operand_fields = request.keys() & SCRIPT_OPERANDS.keys()
     operand_field = next(iter(operand_fields), None)
     ordinary_kind = request.get("ordinary_kind")
@@ -1510,11 +1514,15 @@ def service(connection, *, intake_only=False, audit_sink=None):
     elif shell_source:
         required = ("download", "interactive", "split_output")
         fields = {"shell_stdin", "shell_name"} if shell_stdin else {"shell_command"}
+        arguments = request.get("arguments")
+        valid_source = (valid_shell_name(request.get("shell_name")) and (shell != "fish" or not arguments)
+                        if shell_stdin else shell == "fish" or bool(arguments))
         valid = (not intake_only and request.keys() <= {*required, "arguments", *fields}
-                 and all(request.get(field) is True for field in required) and shell in ("bash", "dash", "zsh")
-                 and (valid_shell_name(request.get("shell_name")) if shell_stdin else bool(request.get("arguments"))))
+                 and all(request.get(field) is True for field in required)
+                 and shell in ("bash", "dash", "zsh", "fish") and valid_source)
     elif terminal_console:
-        console_field = "zsh_repl" if zsh_console else "ruby_repl" if ruby_console else "node_repl"
+        console_field = ("fish_repl" if fish_console else "zsh_repl" if zsh_console
+                         else "ruby_repl" if ruby_console else "node_repl")
         valid = (not intake_only and request.keys() == {"download", "interactive", console_field, "rows", "columns"}
                  and all(request[field] is True for field in ("download", "interactive", console_field))
                  and valid_dimensions(request["rows"], request["columns"]))
@@ -1662,6 +1670,11 @@ def service(connection, *, intake_only=False, audit_sink=None):
         event["openedr_containment_application"] = "Ruby console"
         script_operand = "ruby"
         script_input = ("console",)
+    elif fish_console:
+        event["openedr_containment_application"] = "Fish console"
+        event["openedr_containment_interpreter"] = "fish"
+        script_operand = "fish"
+        script_input = ("console",)
     elif zsh_console:
         event["openedr_containment_application"] = "Zsh console"
         event["openedr_containment_interpreter"] = "zsh"
@@ -1698,6 +1711,7 @@ def service(connection, *, intake_only=False, audit_sink=None):
         allow_ruby=app.get("ruby", False) or uid in app.get("ruby_uids", ()),
         allow_zsh=app.get("zsh", False) or uid in app.get("zsh_uids", ()),
         allow_java=uid in app.get("java_uids", ()),
+        allow_fish=uid in app.get("fish_uids", ()),
         allow_shell_tools=app.get("shell_tools", False) or uid in app.get("shell_tools_uids", ()),
     )
     if ordinary_kind == "elf" or download and intake_only and operand_field is None:
@@ -1711,6 +1725,8 @@ def service(connection, *, intake_only=False, audit_sink=None):
     if ((python_source and not options.allow_python) or (node_source and not options.allow_node)
             or (perl_source and not options.allow_perl) or (ruby_source and not options.allow_ruby)
             or (operand_field == "java_operand" and not options.allow_java)
+            or ((operand_field == "fish_operand" or fish_console or shell_source and shell == "fish")
+                and not options.allow_fish)
             or ((zsh_console or shell_source and shell == "zsh") and not options.allow_zsh)):
         block("interpreter_not_allowed")
         return
@@ -1721,7 +1737,7 @@ def service(connection, *, intake_only=False, audit_sink=None):
     except OSError:
         block("audit_unavailable")
         return
-    if ruby_console or zsh_console:
+    if ruby_console or zsh_console or fish_console:
         @contextmanager
         def console_streams():
             connection.settimeout(3)
@@ -1804,6 +1820,8 @@ def service(connection, *, intake_only=False, audit_sink=None):
                     snapshot = stack.enter_context(sealed_snapshot("openedr-ruby-console", (RUBY_CONSOLE_SOURCE,)))
                 elif zsh_console:
                     snapshot = stack.enter_context(sealed_snapshot("openedr-zsh-console", (ZSH_CONSOLE_SOURCE,)))
+                elif fish_console:
+                    snapshot = stack.enter_context(sealed_snapshot("openedr-fish-console", (FISH_CONSOLE_SOURCE,)))
                 elif operand_field is not None or ordinary_kind is not None:
                     snapshot, path = stack.enter_context(receive_ordinary_selection(
                         connection, folders=app.get("folders", {}).get(str(uid), ()), uid=uid,
@@ -2139,6 +2157,11 @@ def client_main(args=None, *, input_enabled=True, expected_document=None, report
         return run_pty_console("node")
     if args == ["--run-ruby-repl", "", "", "--"]:
         return run_pty_console("ruby")
+    if args == ["--run-fish-repl", "", "", "--"]:
+        return run_pty_console("fish")
+    if args == ["--fish-console-digest"]:
+        print(hashlib.sha256(FISH_CONSOLE_SOURCE).hexdigest())
+        return 0
     if args == ["--run-zsh-repl", "", "", "--"]:
         return run_pty_console("zsh")
     if args == ["--zsh-console-digest"]:
@@ -2180,9 +2203,10 @@ def client_main(args=None, *, input_enabled=True, expected_document=None, report
             return run_interpreter_source(None, args[4:], stdin_operand=args[2], node_mode="stdin",
                                           node_module=args[0] == "--run-node-module-stdin")
     if len(args) >= 4 and args[0] in SHELL_COMMANDS and args[1] == "" and args[3] == "--":
-        if len(args) == 4:
+        shell = SHELL_COMMANDS[args[0]]
+        if len(args) == 4 and shell != "fish":
             return LAUNCH_FAILED
-        return run_interpreter_source(args[2], args[4:], shell=SHELL_COMMANDS[args[0]])
+        return run_interpreter_source(args[2], args[4:], shell=shell)
     if len(args) >= 4 and args[0] in SHELL_STDIN and args[1] == "" and args[3] == "--":
         return run_interpreter_source(None, args[4:], stdin_operand=args[2], shell=SHELL_STDIN[args[0]])
     if len(args) >= 4 and args[0] == "--run-python-stdin" and args[1] == "" and args[3] == "--" and args[2] in ("", "-"):
@@ -2199,7 +2223,7 @@ def client_main(args=None, *, input_enabled=True, expected_document=None, report
     shell_checks = {"--match-shell-open": "shell", "--match-bash-operand": "operand", "--match-python-operand": "python-operand",
                     "--match-node-operand": "node-operand", "--match-perl-operand": "perl-operand",
                     "--match-ruby-operand": "ruby-operand", "--match-zsh-operand": "zsh-operand",
-                    "--match-java-operand": "java-operand",
+                    "--match-java-operand": "java-operand", "--match-fish-operand": "fish-operand",
                     "--match-stock-shell-operand": "stock-shell-operand",
                     "--match-bash-source": "source", "--match-bash-startup": "startup"}
     if len(args) == 3 and args[0] in shell_checks:
@@ -2210,7 +2234,7 @@ def client_main(args=None, *, input_enabled=True, expected_document=None, report
             if args[2] == "-1":
                 return LAUNCH_FAILED
         if args[2] == "-1" and shell_checks[args[0]] in {
-            "python-operand", "node-operand", "perl-operand", "ruby-operand", "zsh-operand", "java-operand",
+            "python-operand", "node-operand", "perl-operand", "ruby-operand", "zsh-operand", "java-operand", "fish-operand",
         }:
             # An unsuccessful file open can only establish that the account has no enrollment.
             route = match_graphical_intake(args[1], ordinary=True, terminal=True, bash_operand=True)
@@ -2219,7 +2243,8 @@ def client_main(args=None, *, input_enabled=True, expected_document=None, report
     shell_runs = {"--run-shell-selection": None, "--run-bash-operand": "--bash-operand", "--run-dash-operand": "--dash-operand",
                   "--run-python-operand": "--python-operand", "--run-node-operand": "--node-operand",
                   "--run-perl-operand": "--perl-operand", "--run-ruby-operand": "--ruby-operand",
-                  "--run-zsh-operand": "--zsh-operand", "--run-java-operand": "--java-operand"}
+                  "--run-zsh-operand": "--zsh-operand", "--run-java-operand": "--java-operand",
+                  "--run-fish-operand": "--fish-operand"}
     if len(args) >= 4 and args[0] in shell_runs and args[3] == "--":
         return run_shell_selection(args[2], args[1], args[4:], operand_option=shell_runs[args[0]])
     if len(args) in (2, 3) and args[0] == "--match-desktop-descriptor":

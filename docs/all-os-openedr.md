@@ -977,6 +977,16 @@ With the matching core and Bash packages and the Zsh grant, run `zsh -c 'COMMAND
 
 The broker measures the exact UTF-8 source bytes before execution and applies the local catalog and emergency block list even with Wazuh offline. Inline source is limited to 131,071 bytes and piped source to 1 MiB. [Zsh invocation reference](https://zsh.sourceforge.io/Doc/Release/Invocation.html)
 
+#### Contain managed Fish scripts and terminal sessions
+
+On Debian 13 amd64, install Debian's Fish package and the matching OpenEDR core and Bash packages. Grant Fish to the enrolled account with the `workspace` or `desktop-downloads` command.
+
+```sh
+sudo all-os-openedr-enroll-intake workspace alex /home/alex/Projects/example --allow-fish
+```
+
+Use `fish FILE ARG`, `fish -- FILE ARG`, or a direct launch of an executable Fish shebang script from the enrolled shell. The broker checks the selected file and its local verdict, seals its bytes, and runs Debian Fish with configuration loading disabled. The script receives literal arguments, standard input, and separate output streams, and has private scratch storage. The per-account grant also works in the protected intake. For inline commands use `fish -c COMMAND [ARG ...]` or `fish --command=COMMAND`. Pipe a script into bare `fish` to seal the source before execution. Inline commands keep standard input available for application data. From an enrolled foreground terminal, run `fish` or `fish -i` for an interactive session in the existing private terminal relay. The broker checks its packaged bootstrap against the local catalog before the prompt and keeps history private. Use `all-os-openedr-run --fish-console-digest` to identify the bootstrap for policy. Use `--deny-fish` to withdraw that grant. [Debian Fish invocation](https://manpages.debian.org/trixie/fish-common/fish.1.en.html)
+
 #### Contain Java 21 archives
 
 On Debian 13 amd64 install `openjdk-21-jre-headless` and the matching OpenEDR core and Bash packages. Use `all-os-openedr-enroll-intake workspace USER DIRECTORY --allow-java` to grant archive launches for the account. Inside enrolled Bash, run `java -jar /path/to/managed/app.jar ARG`. The archive must be a single managed file in an enrolled workspace, Downloads folder, or protected intake. Use `sha256sum /path/to/managed/app.jar` to prepare a signed verdict or local digest block.
