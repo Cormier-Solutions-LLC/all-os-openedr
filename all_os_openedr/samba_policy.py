@@ -152,10 +152,10 @@ def verify_share_backing(name, sections):
         if service in {"global", "ipc$", name}:
             continue
         effective = defaults | settings
-        if (effective.get("available", "").casefold() == "no"
-                or effective.get("printable", "").casefold() == "yes"):
+        if effective.get("available", "").casefold() == "no":
             continue
         writable = (effective.get("read only", "yes").casefold() != "yes"
+                    or effective.get("printable", "").casefold() == "yes"
                     or effective.get("write list") or effective.get("admin users"))
         if not writable:
             continue

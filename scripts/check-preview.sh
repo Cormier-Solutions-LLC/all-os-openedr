@@ -543,7 +543,8 @@ with TemporaryDirectory() as temporary:
         verify_share_policy("archive")
         with patch("all_os_openedr.samba_policy.os.geteuid", return_value=0):
             for rights in ("read only = no", "read only = yes\nwrite list = @other",
-                           "read only = yes\nadmin users = operator"):
+                           "read only = yes\nadmin users = operator",
+                           "read only = yes\nwrite list =\nprintable = yes"):
                 testparm.reset_mock()
                 testparm.return_value = global_defaults + "\n".join(frozen) + f"\n[other]\npath = {archive}\n{rights}\n"
                 try:
