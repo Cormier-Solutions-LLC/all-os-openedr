@@ -10,7 +10,7 @@
 +#include <sys/wait.h>
 
  #if !defined (errno)
-@@ -5948,4 +5953,1052 @@
+@@ -5948,4 +5953,1066 @@
  /* Call execve (), handling interpreting shell scripts, and handling
     exec failures. */
 +static char *const openedr_environment[] = {"PATH=/usr/bin:/bin", "LANG=C.UTF-8", (char *) 0};
@@ -801,14 +801,28 @@
 +      execveat (interpreter, "", query, openedr_environment, AT_EMPTY_PATH);
 +      return EX_NOEXEC;
 +    }
-+  if (args[index] && (STREQ (args[index], "-c") || STREQ (args[index], "--command")))
++  if (args[index] && (STREQ (args[index], "-c") || STREQ (args[index], "--command") ||
++                      strncmp (args[index], "--command=", 10) == 0))
 +    {
-+      if (args[index + 1] == 0)
-+        return EX_NOEXEC;
-+      return openedr_client_launch ("--run-fish-command", args[index + 1], identity, args + index + 2);
++      const char *command;
++      char **arguments;
++
++      if (strncmp (args[index], "--command=", 10) == 0)
++        {
++          command = args[index] + 10;
++          arguments = args + index + 1;
++        }
++      else
++        {
++          command = args[index + 1];
++          if (command == 0)
++            return EX_NOEXEC;
++          arguments = args + index + 2;
++        }
++      if (*arguments && STREQ (*arguments, "--"))
++        arguments++;
++      return openedr_client_launch ("--run-fish-command", command, identity, arguments);
 +    }
-+  if (args[index] && strncmp (args[index], "--command=", 10) == 0)
-+    return openedr_client_launch ("--run-fish-command", args[index] + 10, identity, args + index + 1);
 +  if (args[index] == 0 && !isatty (STDIN_FILENO))
 +    return openedr_client_launch ("--run-fish-stdin", args[0], identity, args + index);
 +  if (isatty (STDIN_FILENO) &&
@@ -1063,7 +1077,7 @@
 +
  int
  shell_execve (command, args, env)
-@@ -5956,4 +7000,14 @@
+@@ -5956,4 +7014,14 @@
    char sample[HASH_BANG_BUFSIZ];
    int sample_len;
 +
@@ -1078,7 +1092,7 @@
 +    return i;
 
    SETOSTYPE (0);		/* Some systems use for USG/POSIX semantics */
-@@ -5962,4 +7025,11 @@
+@@ -5962,4 +7039,11 @@
    CHECK_TERMSIG;
    SETOSTYPE (1);
 +
