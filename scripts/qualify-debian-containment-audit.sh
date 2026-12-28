@@ -69,7 +69,7 @@ cleanup() {
     if [ -n "$protected" ]; then rm -f -- "$protected"; fi
     for fixture in "$local_fixture" "$share_fixture"; do
         if [ -n "$fixture" ]; then
-            runuser -u "$account" -- rm -f -- "$fixture/canary" "$fixture/canary.moved" "$fixture/canary.link"
+            runuser -u "$account" -- rm -f -- "$fixture/canary" "$fixture/canary.moved" "$fixture/canary.link" "$fixture/canary.time"
             for directory in "$fixture/canary.dir" "$fixture/canary.new"; do
                 if runuser -u "$account" -- test -d "$directory"; then
                     runuser -u "$account" -- rmdir -- "$directory"
@@ -88,11 +88,12 @@ local_fixture=$(runuser -u "$account" -- mktemp -d "$local_dir/openedr-audit.XXX
 share_fixture=$(runuser -u "$account" -- mktemp -d "$share_dir/openedr-audit.XXXXXXXX")
 local_file="$local_fixture/canary"
 share_file="$share_fixture/canary"
-initial_mtime=1700000000
+canary_mtime=1700000000
 for path in "$local_file" "$share_file"; do
-    runuser -u "$account" -- touch -m -d "@$initial_mtime" -- "$path"
     runuser -u "$account" -- sh -c 'printf "baseline\n" > "$1"' sh "$path"
     runuser -u "$account" -- mkdir -- "$path.dir"
+    # Use a file without data writes so deferred SMB write times cannot affect its timestamp.
+    runuser -u "$account" -- touch -m -d "@$canary_mtime" -- "$path.time"
 done
 backing_file=
 if [ -n "$backing_dir" ]; then
@@ -102,28 +103,15 @@ if [ -n "$backing_dir" ]; then
         exit 2
     fi
 fi
-written_mtime() {
-    # SMB may apply the initial write's timestamp after the writer closes.
-    for attempt in 1 2 3 4 5 6 7 8 9 10; do
-        observed=$(stat --cached=never -c '%Y|%y' -- "$1")
-        if [ "${observed%%|*}" != "$initial_mtime" ]; then
-            printf '%s\n' "${observed#*|}"
-            return
-        fi
-        sleep 1
-    done
-    echo "Timed out waiting for the test canary's initial write timestamp." >&2
-    return 1
-}
-local_mtime=$(written_mtime "$local_file")
-if [ -n "$backing_file" ]; then backing_mtime=$(written_mtime "$backing_file"); fi
-share_mtime=$(written_mtime "$share_file")
 check_mtime() {
-    if [ "$(stat --cached=never -c %y -- "$1")" != "$2" ]; then
-        echo "The test canary's modification time did not match its baseline." >&2
+    if [ "$(stat --cached=never -c '%s:%Y' -- "$1.time")" != "0:$2" ]; then
+        echo "The empty timestamp canary did not retain its expected size and modification time." >&2
         exit 1
     fi
 }
+check_mtime "$local_file" "$canary_mtime"
+check_mtime "$share_file" "$canary_mtime"
+if [ -n "$backing_file" ]; then check_mtime "$backing_file" "$canary_mtime"; fi
 
 cat > "$work/probe.c" <<'C'
 #define _GNU_SOURCE
@@ -188,6 +176,15 @@ static int denied_links(const char *path)
            syscall(SYS_symlinkat, "canary", AT_FDCWD, new_link) == -1;
 }
 
+static int denied_timestamp_change(const char *path)
+{
+    char timestamp_file[PATH_MAX];
+    int length = snprintf(timestamp_file, sizeof(timestamp_file), "%s.time", path);
+    if (length < 0 || (size_t)length >= sizeof(timestamp_file))
+        return 0;
+    return syscall(SYS_utimensat, AT_FDCWD, timestamp_file, fixture_times, 0) == -1;
+}
+
 static int denied(const char *path)
 {
     char other[PATH_MAX];
@@ -200,7 +197,7 @@ static int denied(const char *path)
         return 0;
     }
     return denied_shared_mapping(path) && syscall(SYS_truncate, path, 0) == -1 &&
-           syscall(SYS_utimensat, AT_FDCWD, path, fixture_times, 0) == -1 &&
+           denied_timestamp_change(path) &&
            syscall(SYS_rename, path, other) == -1 &&
            syscall(SYS_renameat, AT_FDCWD, path, AT_FDCWD, other) == -1 &&
            syscall(SYS_renameat2, AT_FDCWD, path, AT_FDCWD, other, 0) == -1 &&
@@ -536,8 +533,8 @@ for route, path, options in (("launch", ordinary, []), ("intake", protected, ["-
     print(f"{route}: six redacted shared mmap results matched the app and child.")
     print(f"{route}: {len(metadata)} redacted timestamp and allocation results matched the app and child.")
 PY
-check_mtime "$local_file" "$local_mtime"
-check_mtime "$share_file" "$share_mtime"
+check_mtime "$local_file" "$canary_mtime"
+check_mtime "$share_file" "$canary_mtime"
 for path in "$local_file" "$share_file"; do
     printf 'baseline\n' | runuser -u "$account" -- cmp - "$path"
     runuser -u "$account" -- test ! -e "$path.link"
@@ -547,7 +544,7 @@ for path in "$local_file" "$share_file"; do
     runuser -u "$account" -- test -d "$path.dir"
 done
 if [ -n "$backing_file" ]; then
-    check_mtime "$backing_file" "$backing_mtime"
+    check_mtime "$backing_file" "$canary_mtime"
     printf 'baseline\n' | cmp - "$backing_file"
     test ! -e "$backing_file.link"
     test ! -L "$backing_file.link"
@@ -578,12 +575,16 @@ for path in "$local_file" "$share_file"; do
     printf 'Baseline\nwrite control\n' | runuser -u "$account" -- cmp - "$path"
     runuser -u "$account" -- mkdir -- "$path.new"
     runuser -u "$account" -- rmdir -- "$path.dir"
+    runuser -u "$account" -- touch -m -d @1700000001 -- "$path.time"
+    check_mtime "$path" 1700000001
 done
 if [ -n "$backing_file" ]; then
+    check_mtime "$backing_file" 1700000001
     printf 'Baseline\nwrite control\n' | cmp - "$backing_file"
     test -d "$backing_file.new"
     test ! -e "$backing_file.dir"
     echo "The server backing file matched the mounted canary before and after the same-account controls."
 fi
 require_offline
+echo "Both brokers preserved protected timestamps. The same account changed them outside containment."
 echo "Both brokers preserved the protected ext4 and $protocol canaries with Wazuh offline. The same account persisted mapped and ordinary writes outside containment."
