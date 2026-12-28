@@ -1237,6 +1237,41 @@ with TemporaryDirectory() as temporary:
         assert [entry.args[1:] for entry in report.call_args_list] == [("blocked", reason)]
 
 
+# The standalone launcher must recheck the broker's desktop handoff before exec.
+with TemporaryDirectory() as temporary:
+    program = Path(temporary) / "registered"
+    program.write_bytes(b"\x7fELF desktop fixture")
+    program.chmod(0o700)
+    digest = hashlib.sha256(program.read_bytes()).hexdigest()
+    catalog = program.with_name("catalog.json")
+    catalog_digest = "c" * 64
+    label = "all-os-openedr-workspace-standalone (enforce)"
+    registry = {"desktop_native": {"1000": {digest: str(program)}}}
+    for expected_digest, expected_catalog, profile, bindings, reason in (
+        ("a" * 64, catalog_digest, label, registry, "native_file_changed"),
+        (digest, "b" * 64, label, registry, "catalog_changed"),
+        (digest, catalog_digest, "unconfined", registry, "native_profile_unavailable"),
+        (digest, catalog_digest, label, {}, "launch_policy_changed"),
+        (digest, catalog_digest, label, {**registry, "pending_uids": [1000]}, "launch_policy_changed"),
+    ):
+        options = SimpleNamespace(program=program, arguments=[], catalog=catalog, execution_volume=None,
+                                  require_native=True, expected_native_digest=expected_digest,
+                                  expected_native_catalog=expected_catalog)
+        report = Mock()
+        with (patch("all_os_openedr.containment.trusted_location", return_value=True),
+              patch("all_os_openedr.containment.read_launch_catalog", return_value=(catalog_digest, {digest: "trusted"})),
+              patch("all_os_openedr.containment.read_local_blocks", return_value=(None, set())),
+              patch("all_os_openedr.containment.os.getuid", return_value=1000),
+              patch("all_os_openedr.containment.Path.read_text", return_value=profile),
+              patch("all_os_openedr.launch_broker.read_policy", return_value=(None, None, str(catalog), {}, bindings)),
+              patch("all_os_openedr.containment.os.execve") as execute,
+              patch("all_os_openedr.containment.contain_snapshot") as sandbox):
+            assert launch(options, {}, reporter=report) == LAUNCH_FAILED
+            execute.assert_not_called()
+            sandbox.assert_not_called()
+        assert report.call_args.args[1:] == ("blocked", reason)
+
+
 usb_disk = SimpleNamespace(device_type="disk", device_number=os.makedev(8, 0), sys_path="/sys/usb1/sda", sys_name="sda",
                            properties={"ID_BUS": "usb", "ID_SERIAL": "vendor_fixture", "ID_SERIAL_SHORT": "fixture"},
                            find_parent=lambda *_: None, attributes={}, device_node="/dev/sda", device_links=[])
