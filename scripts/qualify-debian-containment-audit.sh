@@ -104,14 +104,14 @@ if [ -n "$backing_dir" ]; then
     fi
 fi
 check_mtime() {
-    if [ "$(stat --cached=never -c '%s:%Y' -- "$1.time")" != "0:$2" ]; then
+    if [ "$(runuser -u "${3:-$account}" -- stat --cached=never -c '%s:%Y' -- "$1.time")" != "0:$2" ]; then
         echo "The empty timestamp canary did not retain its expected size and modification time." >&2
         exit 1
     fi
 }
 check_mtime "$local_file" "$canary_mtime"
 check_mtime "$share_file" "$canary_mtime"
-if [ -n "$backing_file" ]; then check_mtime "$backing_file" "$canary_mtime"; fi
+if [ -n "$backing_file" ]; then check_mtime "$backing_file" "$canary_mtime" root; fi
 
 cat > "$work/probe.c" <<'C'
 #define _GNU_SOURCE
@@ -544,7 +544,7 @@ for path in "$local_file" "$share_file"; do
     runuser -u "$account" -- test -d "$path.dir"
 done
 if [ -n "$backing_file" ]; then
-    check_mtime "$backing_file" "$canary_mtime"
+    check_mtime "$backing_file" "$canary_mtime" root
     printf 'baseline\n' | cmp - "$backing_file"
     test ! -e "$backing_file.link"
     test ! -L "$backing_file.link"
@@ -579,7 +579,7 @@ for path in "$local_file" "$share_file"; do
     check_mtime "$path" 1700000001
 done
 if [ -n "$backing_file" ]; then
-    check_mtime "$backing_file" 1700000001
+    check_mtime "$backing_file" 1700000001 root
     printf 'Baseline\nwrite control\n' | cmp - "$backing_file"
     test -d "$backing_file.new"
     test ! -e "$backing_file.dir"
