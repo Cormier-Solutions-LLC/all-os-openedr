@@ -830,6 +830,21 @@ This desktop route covers local ELF executables and executable shebang scripts. 
 
 In the matching Nautilus bundle, OpenEDR checks each eligible file in a selection before any selected item opens. Matching applications enter containment and ordinary documents keep their registered applications. The existing confirmation dialog includes the contained applications when Nautilus asks whether to open a large selection. A policy check failure stops the selection and shows an error.
 
+#### Use Dolphin for managed application launches
+
+On Debian 13 amd64, install the core package and the optional `all-os-openedr-dolphin-debian13-amd64-VERSION.tar.gz` archive from the same release. Verify the archive against the release checksum. Extract it to a dedicated directory, then verify and install its matching packages from that directory.
+
+```sh
+sha256sum --check --strict SHA256SUMS &&
+    sudo apt install ./packages/*.deb
+```
+
+Follow the [endpoint enrollment steps](#enroll-a-debian-13-endpoint-for-offline-containment). Stage a fresh enrollment with both `--graphical` and `--protect-native`, then activate it after reboot. Keep existing site-managed policies under operator control. Enroll the account's Downloads folder with `desktop-downloads` or an existing project folder with `workspace`. Restart Dolphin in the account's local Wayland session after installation.
+
+Open the application itself from the enrolled folder. Keyboard activation, middle-click, and multi-selection route managed ELF executables, supported executable scripts, and supported AppImages through the local launch broker. A local policy denial stops activation. Ordinary files use Dolphin's registered applications when the selector determines they fall outside managed activation. Wazuh can be offline during local enforcement.
+
+To roll back the file manager, restore Debian's Dolphin, Dolphin data, and Dolphin VCS library packages together. Follow the [enrollment withdrawal procedure](#withdraw-an-account-from-a-managed-enrollment) if you are also removing endpoint protection for the account.
+
 #### Automatically contain executable scripts opened from Downloads
 
 Use the same enrolled folder and the matching Nautilus bundle. A local file with a shebang and execute permission opens through the broker. Dash and Bash use the existing sandboxed runtime. Scripts without execute permission use their existing document handlers. Nautilus displays the script filename, bounded plain-text output, and the broker's decision after the script finishes. The broker denies unsupported shebang interpreters. [Debian interpreter scripts](https://manpages.debian.org/trixie/manpages-dev/execve.2.en.html#Interpreter_scripts)

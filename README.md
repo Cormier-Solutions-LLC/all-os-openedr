@@ -21,6 +21,8 @@ Debian 13 amd64 users can install the [optional Bash bundle](docs/all-os-openedr
 
 The [Ruby](docs/all-os-openedr.md#contain-executable-ruby-scripts) and [Zsh](docs/all-os-openedr.md#contain-executable-zsh-scripts) grants cover supported managed scripts and interactive sessions. The [Fish grant](docs/all-os-openedr.md#contain-managed-fish-scripts-and-terminal-sessions) covers managed script files, inline commands, piped source, and private interactive sessions. The [Java 21 grant](docs/all-os-openedr.md#contain-java-21-archives) covers managed JARs. For executable [Type 2 AppImages](docs/all-os-openedr.md#run-a-managed-type-2-appimage), the broker checks the sealed image before extracting it inside containment. Administrators can configure the archive and scratch limits for larger images.
 
+For a Debian 13 amd64 KDE Wayland session, the [optional Dolphin bundle](docs/all-os-openedr.md#use-dolphin-for-managed-application-launches) routes managed application launches through offline containment.
+
 Administrators can assign OpenEDR Bash as the default login shell for an active local Debian enrollment and restore the original shell during withdrawal.
 
 Debian administrators can persist [AppArmor enforcement for enrolled workspaces](docs/all-os-openedr.md#deny-stock-interpreter-reads-in-enrolled-workspaces) and refresh it in place as enrollment changes.
