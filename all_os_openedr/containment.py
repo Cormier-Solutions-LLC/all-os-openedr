@@ -767,7 +767,14 @@ def sandbox(snapshot, arguments, timeout, script, on_created, *, streams=None, d
             ]
         elif php:
             permissions = "0444"
-            entrypoint = [str(PHP_EXECUTABLE), "-n", "-f", PROGRAM, "--"]
+            entrypoint = [str(PHP_EXECUTABLE), "-n"]
+            if script[1] == ("command",):
+                runtime += BASH_AMD64
+                entrypoint = sealed_inline_entrypoint(entrypoint, fd, "-r", "openedr-php")
+            elif source_stdin:
+                entrypoint.append("--")
+            else:
+                entrypoint.extend(("-f", PROGRAM, "--"))
         elif fish:
             permissions = "0444"
             entrypoint = [str(FISH_EXECUTABLE), "--no-config", "--private"]
