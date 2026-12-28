@@ -12,6 +12,7 @@ from pathlib import Path
 from .mount_layout import export_location, export_mounts, regions_overlap
 from .nfs_exports import EXPORTFS, export_table, nfs_command, writable_export_regions
 from .samba_policy import SMBD, reject_samba_overlap, samba_configuration
+from .share_activation import share_activation_lock
 
 
 EXPORTS_DIRECTORY = Path("/etc/exports.d")
@@ -259,7 +260,8 @@ def main():
                 mode = "restore"
             elif options.revoke_writes is not None:
                 mode = "revoke"
-            count = apply_export_policy(options.directory, fragment, mode=mode)
+            with share_activation_lock():
+                count = apply_export_policy(options.directory, fragment, mode=mode)
             if mode == "revoke":
                 print(f"Verified write revocation on {options.directory}. {count} client selectors changed to read-only.")
             elif mode == "restore":
