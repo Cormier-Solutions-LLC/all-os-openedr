@@ -568,6 +568,13 @@ def sandbox(snapshot, arguments, timeout, script, on_created, *, streams=None, d
         project_files = None
         node_console = node and script[1] == ("console",)
         entrypoint = [program]
+        if script is None:
+            header = os.pread(fd, 11, 0)
+            if header.startswith(b"\x7fELF") and header[8:11] == b"AI\x02":
+                # The Type 2 runtime can unpack its own sealed image without FUSE
+                # or /proc/self/exe. All extraction happens in the private tmpfs.
+                shell_setup = ["--setenv", "APPIMAGE_EXTRACT_AND_RUN", "1",
+                               "--setenv", "TARGET_APPIMAGE", program, "--setenv", "TMPDIR", "/tmp"]
         source_stdin = script is not None and script[1][:1] == ("stdin",)
         if python:
             permissions = "0444"

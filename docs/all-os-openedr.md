@@ -861,6 +861,12 @@ Open a regular ELF or executable shebang script in Nautilus, or run it from the 
 
 Run the same workspace command with `--remove` to remove that directory from routing. The directory contents, other grants, and native IMA protection stay in place. Refresh the generated stock-interpreter policy after removal to retire that directory's read restrictions. The read-protected intake applies kernel read protection to ordinary users. [Debian path resolution](https://manpages.debian.org/trixie/manpages-dev/openat2.2.en.html)
 
+#### Run a managed Type 2 AppImage
+
+On Debian 13 amd64, a managed executable Type 2 AppImage can run from the enrolled Bash or the existing compatible ELF launch routes. The broker seals the whole image and applies its SHA-256 verdict before any embedded runtime code runs. The sandbox requests extract-and-run using the sealed in-sandbox file and private temporary storage. Use a Type 2 runtime that supports this mode and an explicit target image path. The host FUSE device and host process information remain unavailable to the app.
+
+The existing 32 MiB archive and 64 MiB private temporary filesystem limits apply. The extracted application and its child processes stay under the existing file, network, and resource controls while Wazuh is offline. For images that exceed those limits or require a different runtime, use an administrator-reviewed installation. Use `sha256sum FILE.AppImage` to identify the complete archive for the local catalog or a digest block. [AppImage extract-and-run](https://docs.appimage.org/user-guide/troubleshooting/fuse.html#extract-and-run-type-2-appimages)
+
 #### Contain standalone Node.js scripts
 
 On Debian 13 amd64, install Debian's `nodejs` package and grant the enrolled account access to the isolated runtime.
