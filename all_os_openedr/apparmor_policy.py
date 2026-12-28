@@ -13,6 +13,7 @@ from pathlib import Path
 WORKSPACE_POLICY = Path("/etc/apparmor.d/all-os-openedr-workspace")
 APPARMOR_PROFILES = Path("/sys/kernel/security/apparmor/profiles")
 JAVA_RUNTIME_EXECUTABLE = "/usr/lib/jvm/java-21-openjdk-amd64/bin/java"
+DEBIAN_AMD64_LOADER = "/usr/lib/x86_64-linux-gnu/ld-linux-x86-64.so.2"
 WORKSPACE_STOCK = "all-os-openedr-workspace-stock"
 AA_MAY_WRITE = 1 << 1
 AA_MAY_READ = 1 << 2
@@ -121,7 +122,10 @@ def render_workspace_interpreters(folders, *, include_node=False, include_perl=F
     zsh = ",zsh,zsh5" if include_zsh else ""
     interpreters = f"/{{usr/,}}bin/{{bash,dash,python3.13{node}{perl}{ruby}{zsh}}}"
     if include_java:
-        interpreters = "/{" + interpreters[1:] + "," + JAVA_RUNTIME_EXECUTABLE[1:] + "}"
+        # A loader started as a program must enter the same read restrictions.
+        # The kernel's normal ELF interpreter does not change the executable attachment.
+        paths = (interpreters, JAVA_RUNTIME_EXECUTABLE, DEBIAN_AMD64_LOADER)
+        interpreters = "/{" + ",".join(path[1:] for path in paths) + "}"
     lines = [
         "abi <abi/4.0>,",
         "",
@@ -176,6 +180,8 @@ def parse_workspace_interpreters(profile):
         # The oldest generated profile lacked mediation for sealed ELF snapshots.
         legacy = prior.replace(",attach_disconnected,mediate_deleted)", ",attach_disconnected)", 1)
         formats = (current, prior, legacy)
+        if java:
+            formats += tuple(candidate.replace(f",{DEBIAN_AMD64_LOADER[1:]}", "", 1) for candidate in formats)
         if folders and any(profile in (candidate, candidate.replace(RECOVERY_TRANSITION_DENIAL + "\n", "", 1))
                            for candidate in formats):
             return folders, node, perl, ruby, zsh, java

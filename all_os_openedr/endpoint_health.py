@@ -19,7 +19,7 @@ from .download_intake import intake_mount_flags
 from .evidence_log import exclusive_log, rotate_evidence
 from .apparmor_policy import (
     WORKSPACE_POLICY, WORKSPACE_STANDALONE, active_interpreter_folders, active_workspace_profiles,
-    kernel_restricts_folder_reads, parse_workspace_interpreters,
+    DEBIAN_AMD64_LOADER, kernel_restricts_folder_reads, parse_workspace_interpreters,
     trusted_file, workspace_profile_labels, workspace_runtime_grants,
 )
 from .ima_policy import BOOT_POLICY, boot_policy_bytes, has_denied_approval, select_filesystem
@@ -278,7 +278,7 @@ def workspace_health():
     included = {name for name, enabled in (("node", include_node), ("perl", include_perl),
                                           ("ruby", include_ruby), ("zsh", include_zsh),
                                           ("java", include_java)) if enabled}
-    if not runtimes <= included:
+    if not runtimes <= included or ("java" in runtimes and DEBIAN_AMD64_LOADER[1:] not in policy):
         return "interpreter_not_covered"
     try:
         if not kernel_restricts_folder_reads(enrolled_paths, standalone=standalone):

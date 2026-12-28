@@ -5655,7 +5655,7 @@ zsh_profile = enrollment.render_workspace_interpreters(("/home/alex/Apps",), inc
 assert "/{usr/,}bin/{bash,dash,python3.13,zsh,zsh5} flags=(enforce)" in zsh_profile
 assert enrollment.parse_workspace_interpreters(zsh_profile) == (["/home/alex/Apps"], False, False, False, True, False)
 java_profile = enrollment.render_workspace_interpreters(("/home/alex/Apps",), include_java=True)
-assert "/{{usr/,}bin/{bash,dash,python3.13},usr/lib/jvm/java-21-openjdk-amd64/bin/java} flags=(enforce)" in java_profile
+assert "/{{usr/,}bin/{bash,dash,python3.13},usr/lib/jvm/java-21-openjdk-amd64/bin/java,usr/lib/x86_64-linux-gnu/ld-linux-x86-64.so.2} flags=(enforce)" in java_profile
 assert enrollment.parse_workspace_interpreters(java_profile) == (["/home/alex/Apps"], False, False, False, False, True)
 
 with tempfile.TemporaryDirectory() as directory:
