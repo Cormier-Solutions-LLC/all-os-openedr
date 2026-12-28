@@ -3,8 +3,10 @@
 import argparse
 import os
 import re
+import shlex
 import stat
 import subprocess
+from dataclasses import dataclass
 from ipaddress import collapse_addresses, ip_network
 from pathlib import Path
 
@@ -13,6 +15,18 @@ EXPORTS_DIRECTORY = Path("/etc/exports.d")
 COMMON_OPTIONS = ("sync", "root_squash", "mountpoint", "no_subtree_check")
 TABLE_DEFAULTS = {"wdelay", "hide", "secure", "no_all_squash"}
 MAX_FRAGMENT_BYTES = 65536
+PATH_ESCAPE = re.compile(rb"\\([0-3][0-7]{2})")
+
+
+@dataclass(frozen=True)
+class ExportMount:
+    device: str
+    root: Path
+    point: Path
+
+
+def unescape_path(value):
+    return os.fsdecode(PATH_ESCAPE.sub(lambda match: bytes((int(match[1], 8),)), value))
 
 
 def export_path(value):
@@ -141,17 +155,83 @@ def live_exports(path):
     selected = {}
     unrelated = {}
     for line in nfs_command("/usr/sbin/exportfs", "-s").splitlines():
-        fields = line.split()
+        fields = shlex.split(line, posix=False)
         if not fields:
             continue
-        if fields[0] == str(path):
+        name = fields[0]
+        if name.startswith('"') and name.endswith('"'):
+            name = name[1:-1]
+        name = unescape_path(os.fsencode(name))
+        if name == str(path):
             rules = export_client_rules(fields[1:])
             if selected.keys() & rules.keys():
                 raise ValueError("The live export table repeats a client selector for this export")
             selected.update(rules)
         else:
-            unrelated.setdefault(fields[0], []).append(fields[1:])
+            unrelated.setdefault(name, []).append(fields[1:])
     return selected, unrelated
+
+
+def export_mounts(lines):
+    mounts = {}
+    for line in lines:
+        left, separator, _ = line.partition(b" - ")
+        fields = left.split()
+        if not separator or len(fields) < 6:
+            raise ValueError("Cannot verify the NFS server mount layout")
+        mounts[int(fields[0])] = ExportMount(
+            fields[2].decode("ascii"), Path(unescape_path(fields[3])), Path(unescape_path(fields[4]))
+        )
+    return mounts
+
+
+def export_location(path, mounts):
+    # Linux reports the selected mount on the opened directory, even for
+    # stacked mounts where the visible path alone cannot identify its root.
+    descriptor = os.open(path, os.O_PATH | os.O_DIRECTORY | os.O_NOFOLLOW | os.O_CLOEXEC)
+    try:
+        info = Path(f"/proc/self/fdinfo/{descriptor}").read_bytes()
+        match = re.search(rb"^mnt_id:\s*([0-9]+)$", info, re.MULTILINE)
+        mount = mounts.get(int(match[1])) if match else None
+        if mount is None or not path.is_relative_to(mount.point):
+            raise ValueError(f"Cannot verify the backing mount for NFS export {path}")
+        return mount, mount.root / path.relative_to(mount.point)
+    finally:
+        os.close(descriptor)
+
+
+def require_isolated_export(path, unrelated):
+    mounts = export_mounts(Path("/proc/self/mountinfo").read_bytes().splitlines())
+    protected_mount, protected_root = export_location(path, mounts)
+    if protected_mount.point != path:
+        raise ValueError("The protected NFS export must remain a dedicated mountpoint")
+
+    def overlaps(mount, root):
+        return mount.device == protected_mount.device and (
+            root.is_relative_to(protected_root) or protected_root.is_relative_to(root)
+        )
+
+    for name, entries in unrelated.items():
+        writers = []
+        for entry in entries:
+            for field in entry:
+                match = re.fullmatch(r".*\(([^()]*)\)", field)
+                if not match:
+                    raise ValueError(f"Cannot verify the live NFS options for {name}")
+                options = set(match[1].split(","))
+                if "rw" in options:
+                    writers.append(options)
+        if not writers:
+            continue
+        if not Path(name).is_absolute():
+            raise ValueError(f"Cannot verify the writable NFS export path {name!r}")
+        other = Path(name).resolve(strict=True)
+        mount, root = export_location(other, mounts)
+        if (overlaps(mount, root)
+                or (any("crossmnt" in options for options in writers)
+                    and any(child.point.is_relative_to(other) and overlaps(child, child.root)
+                            for child in mounts.values()))):
+            raise ValueError(f"Writable NFS export overlaps the protected export: {other}")
 
 
 def export_target(client, path):
@@ -179,6 +259,7 @@ def apply_export_policy(path, fragment, *, mode="freeze"):
     if any(options not in (frozen, base | {"rw"}) for options in active.values()):
         raise ValueError("The live export has a different security flavor or options outside the generated profile")
 
+    require_isolated_export(path, unrelated)
     desired = {client: options | TABLE_DEFAULTS for client, options in installed.items()}
     demoted = tuple(client for client in active if "rw" in active[client] and "ro" in desired[client])
     if mode == "revoke":
@@ -214,6 +295,7 @@ def apply_export_policy(path, fragment, *, mode="freeze"):
         raise ValueError("The live export table did not confirm the installed policy and client precedence")
     if unrelated != other_exports:
         raise ValueError("Other live export entries changed during activation")
+    require_isolated_export(path, other_exports)
     if installed_fragment(path, fragment, mode=mode) != (installed, security, writers):
         raise ValueError("The installed export fragment changed during activation")
     if mode == "revoke":

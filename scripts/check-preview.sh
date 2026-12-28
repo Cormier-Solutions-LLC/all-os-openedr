@@ -86,7 +86,10 @@ from all_os_openedr import containment_lookup, sandbox_audit
 from all_os_openedr.sandbox_audit import ActivityBudget, parse_event as parse_sandbox_activity
 from all_os_openedr.removal_guard import changed_since_boot, removal_blockers, workspace_profile_loaded
 from all_os_openedr.samba_policy import account_name, connected_trees, export_directory, render_share, share_name, verify_share_policy
-from all_os_openedr.nfs_policy import apply_export_policy, client_network, export_path, readers_shadow_writers, render_export
+from all_os_openedr.nfs_policy import (
+    ExportMount, apply_export_policy, client_network, export_mounts, export_path, live_exports,
+    readers_shadow_writers, render_export, require_isolated_export,
+)
 from all_os_openedr.tcp_observations import TCPTrace
 
 with TemporaryDirectory() as work:
@@ -685,6 +688,7 @@ with TemporaryDirectory() as temporary:
     frozen_options = {"sec=krb5p", "ro", "sync", "root_squash", "mountpoint", "no_subtree_check"}
     installed_freeze = dict.fromkeys(("192.0.2.7", "2001:db8::/64"), frozen_options)
     with (patch("all_os_openedr.nfs_policy.os.geteuid", return_value=0),
+          patch("all_os_openedr.nfs_policy.require_isolated_export"),
           patch("all_os_openedr.nfs_policy.installed_fragment", return_value=(installed_freeze, "krb5p", ())),
           patch("all_os_openedr.nfs_policy.nfs_command", side_effect=["", before, "", after]) as nfs):
         assert apply_export_policy(nfs_path, fragment) == 2
@@ -708,6 +712,51 @@ with TemporaryDirectory() as temporary:
             assert nfs.call_count == 2
         else:
             raise AssertionError("Activated an NFS freeze over a different live security flavor")
+    # Use mountinfo roots rather than lexical path prefixes for bind aliases.
+    mount_rows = [
+        rb"11 1 8:1 /data /srv/protected rw - ext4 /dev/fixture rw",
+        rb"12 1 8:1 /data/subtree /srv/alias\040name rw - ext4 /dev/fixture rw",
+        rb"13 1 8:1 /other /srv/unrelated rw - ext4 /dev/fixture rw",
+        rb"14 1 8:2 / /srv/container rw - ext4 /dev/parent rw",
+        rb"15 14 8:1 /data /srv/container/alias rw - ext4 /dev/fixture rw",
+    ]
+    mount_table = export_mounts(mount_rows)
+    assert mount_table[12].point == Path("/srv/alias name")
+    assert mount_table[12].root == Path("/data/subtree")
+    assert mount_table[12].device == "8:1"
+    protected_mount = mount_table[11]
+    mount_locations = {mount.point: (mount, mount.root) for mount in mount_table.values()}
+    with (patch("all_os_openedr.nfs_policy.export_mounts", return_value=mount_table),
+          patch("all_os_openedr.nfs_policy.export_location",
+                side_effect=lambda path, options: mount_locations[path]),
+          patch("all_os_openedr.nfs_policy.Path.resolve", autospec=True, side_effect=lambda path, **kw: path)):
+        require_isolated_export(protected_mount.point, {
+            "/srv/unrelated": [["192.0.2.7(sec=sys,rw)"]],
+            "/srv/container": [["192.0.2.7(sec=sys,ro,crossmnt)"]],
+            "/srv/alias name": [["192.0.2.7(sec=sys,ro)"]],
+        })
+        for exported, options in (("/srv/alias name", "sec=sys,rw"),
+                                  ("/srv/container", "sec=sys,rw,crossmnt")):
+            try:
+                require_isolated_export(protected_mount.point, {exported: [[f"192.0.2.7({options})"]]})
+            except ValueError as error:
+                assert "Writable NFS export overlaps" in str(error)
+            else:
+                raise AssertionError("Accepted an overlapping writable export")
+    with patch("all_os_openedr.nfs_policy.nfs_command", return_value=r'/srv/alias\040name 192.0.2.7(sec=sys,rw)'):
+        _, other = live_exports(protected_mount.point)
+        assert list(other) == ["/srv/alias name"]
+    with (patch("all_os_openedr.nfs_policy.os.geteuid", return_value=0),
+          patch("all_os_openedr.nfs_policy.installed_fragment", return_value=(installed_freeze, "krb5p", ())),
+          patch("all_os_openedr.nfs_policy.nfs_command", side_effect=["", before]) as nfs,
+          patch("all_os_openedr.nfs_policy.require_isolated_export", side_effect=ValueError("overlap"))):
+        try:
+            apply_export_policy(nfs_path, fragment)
+        except ValueError as error:
+            assert str(error) == "overlap"
+            assert nfs.call_count == 2
+        else:
+            raise AssertionError("Changed an export after the mount check failed")
     writer, reader = "2001:db8::4/126", "2001:db8::/124"
     writer_options = frozen_options - {"ro"} | {"rw"}
     installed_restore = {writer: writer_options, reader: frozen_options}
@@ -721,6 +770,7 @@ with TemporaryDirectory() as temporary:
     ))
     after_restore = before_restore.replace(f"{writer}({frozen_table_options})", f"{writer}({table_options})")
     with (patch("all_os_openedr.nfs_policy.os.geteuid", return_value=0),
+          patch("all_os_openedr.nfs_policy.require_isolated_export"),
           patch("all_os_openedr.nfs_policy.installed_fragment", return_value=(installed_restore, "krb5p", (writer,))),
           patch("all_os_openedr.nfs_policy.nfs_command", side_effect=["", before_restore, "", after_restore]) as nfs):
         assert apply_export_policy(nfs_path, fragment, mode="restore") == 1
@@ -742,6 +792,7 @@ with TemporaryDirectory() as temporary:
         f"[2001:db8::4]/126:{nfs_path}",
     )
     with (patch("all_os_openedr.nfs_policy.os.geteuid", return_value=0),
+          patch("all_os_openedr.nfs_policy.require_isolated_export"),
           patch("all_os_openedr.nfs_policy.installed_fragment", return_value=(installed_restore, "krb5p", (writer,))),
           patch("all_os_openedr.nfs_policy.nfs_command") as nfs):
         nfs.side_effect = ["", before_revoke, "", reordered, "", after_restore]
