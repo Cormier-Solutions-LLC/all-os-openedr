@@ -1168,17 +1168,19 @@ with patch.object(sys, "argv", ["launcher", "--catalog", "/etc/verdicts.json", "
     start.assert_not_called()
     report.assert_called_once_with({}, "blocked", "no_new_privileges_unavailable")
 
-# Standalone native approval is valid only for the catalog still active after its audit.
+# Standalone native approval requires the same catalog and installed file after its audit.
 with TemporaryDirectory() as temporary:
     program = Path(temporary) / "program"
-    program.write_bytes(b"\x7fELF test program")
+    original = b"\x7fELF test program"
+    program.write_bytes(original)
     program.chmod(0o700)
     digest = hashlib.sha256(program.read_bytes()).hexdigest()
     options = SimpleNamespace(program=program, arguments=[], catalog=program.with_name("catalog.json"),
                               execution_volume=None)
     approved = ("approved-catalog", {digest: "trusted"})
     for current, reason in ((approved, None), (("updated-catalog", {}), "catalog_changed"),
-                            ((None, {}), "catalog_unavailable")):
+                            ((None, {}), "catalog_unavailable"), (approved, "native_file_changed")):
+        program.write_bytes(original)
         event = {"openedr_event_id": "approval", "openedr_containment_launch_id": "native-launch"}
         report = Mock()
 
@@ -1187,6 +1189,8 @@ with TemporaryDirectory() as temporary:
                 return approved
             assert report.call_count == 1
             assert report.call_args.args[1:] == ("approved", "catalog_trusted")
+            if reason == "native_file_changed":
+                program.write_bytes(original + b" changed")
             return current
 
         with (patch("all_os_openedr.containment.trusted_location", return_value=True),
