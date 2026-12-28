@@ -758,7 +758,7 @@ def configure_ordinary_folder(account, folder, *, allow_python=False, allow_node
         workspace_folders, runtimes = workspace_apparmor_scope(policy)
         install_workspace_apparmor(workspace_folders, include_node="node" in runtimes, include_perl="perl" in runtimes,
                                    include_ruby="ruby" in runtimes, include_zsh="zsh" in runtimes,
-                                   preserve_folders=True)
+                                   include_java="java" in runtimes, preserve_folders=True)
     if before != folders.get(uid) or enable_python or update_node or update_optional or update_projects:
         write_launch_policy(policy, broker, group, previous=contents)
     elif enforce:
@@ -842,7 +842,8 @@ def refresh_workspace_apparmor():
         raise ValueError(f"Cannot verify the existing interpreter policy ({health})")
     folders, runtimes = workspace_apparmor_scope(policy)
     install_workspace_apparmor(folders, include_node="node" in runtimes, include_perl="perl" in runtimes,
-                               include_ruby="ruby" in runtimes, include_zsh="zsh" in runtimes, preserve_folders=True)
+                               include_ruby="ruby" in runtimes, include_zsh="zsh" in runtimes,
+                               include_java="java" in runtimes, preserve_folders=True)
 
 
 def load_workspace_policy(operation, contents):
@@ -875,9 +876,9 @@ def restore_workspace_apparmor():
     if len(contents) > MAX_POLICY:
         raise ValueError("Saved workspace AppArmor policy is too large")
     saved = contents.decode("utf-8").removesuffix("\n")
-    folders, node, perl, ruby, zsh = parse_workspace_interpreters(saved)
+    folders, node, perl, ruby, zsh, java = parse_workspace_interpreters(saved)
     current = render_workspace_interpreters(folders, include_node=node, include_perl=perl, include_ruby=ruby,
-                                            include_zsh=zsh)
+                                            include_zsh=zsh, include_java=java)
     if saved not in (current, current.replace(RECOVERY_TRANSITION_DENIAL + "\n", "", 1)):
         raise ValueError("Refresh the saved workspace policy before automatic recovery")
     _, policy = stored_policy()
@@ -885,7 +886,7 @@ def restore_workspace_apparmor():
         return
     active_folders, runtimes = workspace_apparmor_scope(policy)
     protected = set(map(Path, folders))
-    included = {name for name, enabled in (("node", node), ("perl", perl), ("ruby", ruby), ("zsh", zsh)) if enabled}
+    included = {name for name, enabled in (("node", node), ("perl", perl), ("ruby", ruby), ("zsh", zsh), ("java", java)) if enabled}
     if not runtimes <= included or any(
         protected.isdisjoint((path, *path.parents)) for path in map(Path, active_folders)
     ):
@@ -939,7 +940,7 @@ def invalidate_workspace_checkpoint(contents):
 
 
 def install_workspace_apparmor(folders, *, include_node=False, include_perl=False, include_ruby=False,
-                               include_zsh=False, preserve_folders=False):
+                               include_zsh=False, include_java=False, preserve_folders=False):
     trusted_file(WORKSPACE_POLICY.parent)
     if WORKSPACE_POLICY.parent.resolve(strict=True) != WORKSPACE_POLICY.parent:
         raise ValueError(f"Use a real AppArmor policy directory: {WORKSPACE_POLICY.parent}")
@@ -953,13 +954,14 @@ def install_workspace_apparmor(folders, *, include_node=False, include_perl=Fals
         previous = read_contents(WORKSPACE_POLICY, MAX_POLICY)
         if len(previous) > MAX_POLICY:
             raise ValueError("Existing workspace AppArmor policy is too large")
-        previous_folders, node, perl, ruby, zsh = parse_workspace_interpreters(previous.decode("utf-8").removesuffix("\n"))
+        previous_folders, node, perl, ruby, zsh, java = parse_workspace_interpreters(previous.decode("utf-8").removesuffix("\n"))
         if preserve_folders:
             folders = [*folders, *previous_folders]
         include_node |= node
         include_perl |= perl
         include_ruby |= ruby
         include_zsh |= zsh
+        include_java |= java
 
     existing = workspace_profile_labels(standalone=False)
     standalone_label = f"{WORKSPACE_STANDALONE} (enforce)"
@@ -969,7 +971,7 @@ def install_workspace_apparmor(folders, *, include_node=False, include_perl=Fals
     if active and (previous is None or active != expected_previous):
         raise ValueError("Existing workspace AppArmor profiles need operator review before replacement")
     profile = render_workspace_interpreters(folders, include_node=include_node, include_perl=include_perl,
-                                            include_ruby=include_ruby, include_zsh=include_zsh)
+                                            include_ruby=include_ruby, include_zsh=include_zsh, include_java=include_java)
     contents = (profile + "\n").encode("utf-8")
     if len(contents) > MAX_POLICY:
         raise ValueError("Workspace AppArmor policy is too large")
@@ -1010,7 +1012,7 @@ def install_workspace_apparmor(folders, *, include_node=False, include_perl=Fals
     save_workspace_checkpoint(contents)
     return {"status": "enforcing", "profile": str(WORKSPACE_POLICY),
             "workspaces": len(set(folders)), "node": include_node, "perl": include_perl,
-            "ruby": include_ruby, "zsh": include_zsh}
+            "ruby": include_ruby, "zsh": include_zsh, "java": include_java}
 
 
 def update_download_grants(account, **grants):
@@ -1286,6 +1288,7 @@ def main():
     workspace_apparmor.add_argument("--include-node", action="store_true", help="also restrict reads by Debian Node.js")
     workspace_apparmor.add_argument("--include-ruby", action="store_true", help="also restrict reads by Debian Ruby")
     workspace_apparmor.add_argument("--include-zsh", action="store_true", help="also restrict reads by Debian Zsh")
+    workspace_apparmor.add_argument("--include-java", action="store_true", help="also restrict reads by Debian OpenJDK 21")
     workspace_apparmor.add_argument("--include-perl", action="store_true", help="also restrict reads by Debian Perl")
     apply_profile = workspace_apparmor.add_mutually_exclusive_group()
     apply_profile.add_argument("--install", action="store_true", help="install or replace the active workspace policy")
@@ -1398,7 +1401,8 @@ def main():
                 options = {"include_node": args.include_node or "node" in runtimes,
                            "include_perl": args.include_perl or "perl" in runtimes,
                            "include_ruby": args.include_ruby or "ruby" in runtimes,
-                           "include_zsh": args.include_zsh or "zsh" in runtimes}
+                           "include_zsh": args.include_zsh or "zsh" in runtimes,
+                           "include_java": args.include_java or "java" in runtimes}
                 if args.install:
                     print(json.dumps(install_workspace_apparmor(folders, **options)))
                 else:

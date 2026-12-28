@@ -23,7 +23,7 @@ from contextlib import ExitStack, suppress
 from datetime import datetime, timezone
 from pathlib import Path, PurePosixPath
 
-from .apparmor_policy import trusted_file
+from .apparmor_policy import JAVA_RUNTIME_EXECUTABLE, trusted_file
 from .containment_control import OperatorStopped, stop_control
 from .containment_records import CREATE_EVENT, LIVE_ANCHOR_FIELDS, public_fields
 from .executable import (
@@ -68,8 +68,8 @@ PYTHON_LIBRARIES = (
     str(DEBIAN_AMD64_LIBRARIES / "libexpat.so.1"),
     str(DEBIAN_AMD64_LIBRARIES / "libz.so.1"),
 )
-JAVA_HOME = Path("/usr/lib/jvm/java-21-openjdk-amd64")
-JAVA_EXECUTABLE = JAVA_HOME / "bin/java"
+JAVA_EXECUTABLE = Path(JAVA_RUNTIME_EXECUTABLE)
+JAVA_HOME = JAVA_EXECUTABLE.parent.parent
 JAVA_CONFIGURATION = Path("/etc/java-21-openjdk")
 JAVA_LIBRARIES = tuple(str(DEBIAN_AMD64_LIBRARIES / name) for name in
                        ("libgcc_s.so.1", "libstdc++.so.6", "libz.so.1"))

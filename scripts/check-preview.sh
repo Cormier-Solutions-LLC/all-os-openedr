@@ -5627,10 +5627,10 @@ assert "  /** ix," in standalone_rules and "  deny change_profile," in standalon
 assert '  deny "/home/alex/Apps/**" r,' in standalone_rules
 prior_profile = enrollment.render_workspace_interpreters(("/home/alex/Project ws", "/home/alex/Apps"), standalone=False)
 assert enrollment.parse_workspace_interpreters(prior_profile) == (
-    ["/home/alex/Apps", "/home/alex/Project ws"], False, False, False, False,
+    ["/home/alex/Apps", "/home/alex/Project ws"], False, False, False, False, False,
 )
 assert enrollment.parse_workspace_interpreters(prior_profile.replace(",mediate_deleted)", ")", 1)) == (
-    ["/home/alex/Apps", "/home/alex/Project ws"], False, False, False, False,
+    ["/home/alex/Apps", "/home/alex/Project ws"], False, False, False, False, False,
 )
 node_profile = enrollment.render_workspace_interpreters(("/home/alex/Apps",), include_node=True)
 assert "/{usr/,}bin/{bash,dash,python3.13,node,nodejs} flags=(enforce)" in node_profile
@@ -5640,20 +5640,23 @@ assert "/{usr/,}bin/{bash,dash,python3.13,node,nodejs,perl,perl5.40.1,perl5.40-x
 assert '  deny "/home/alex/Apps/**" r,' in perl_profile
 assert not any("perl" in line and line.endswith(" ix,") for line in perl_profile.splitlines())
 assert enrollment.parse_workspace_interpreters(profile) == (
-    ["/home/alex/Apps", "/home/alex/Project ws"], False, False, False, False,
+    ["/home/alex/Apps", "/home/alex/Project ws"], False, False, False, False, False,
 )
 assert enrollment.RECOVERY_TRANSITION_DENIAL in profile
 assert enrollment.parse_workspace_interpreters(profile.replace(enrollment.RECOVERY_TRANSITION_DENIAL + "\n", "", 1)) == (
-    ["/home/alex/Apps", "/home/alex/Project ws"], False, False, False, False,
+    ["/home/alex/Apps", "/home/alex/Project ws"], False, False, False, False, False,
 )
-assert enrollment.parse_workspace_interpreters(node_profile) == (["/home/alex/Apps"], True, False, False, False)
-assert enrollment.parse_workspace_interpreters(perl_profile) == (["/home/alex/Apps"], True, True, False, False)
+assert enrollment.parse_workspace_interpreters(node_profile) == (["/home/alex/Apps"], True, False, False, False, False)
+assert enrollment.parse_workspace_interpreters(perl_profile) == (["/home/alex/Apps"], True, True, False, False, False)
 ruby_profile = enrollment.render_workspace_interpreters(("/home/alex/Apps",), include_ruby=True)
 assert "/{usr/,}bin/{bash,dash,python3.13,ruby,ruby3.3} flags=(enforce)" in ruby_profile
-assert enrollment.parse_workspace_interpreters(ruby_profile) == (["/home/alex/Apps"], False, False, True, False)
+assert enrollment.parse_workspace_interpreters(ruby_profile) == (["/home/alex/Apps"], False, False, True, False, False)
 zsh_profile = enrollment.render_workspace_interpreters(("/home/alex/Apps",), include_zsh=True)
 assert "/{usr/,}bin/{bash,dash,python3.13,zsh,zsh5} flags=(enforce)" in zsh_profile
-assert enrollment.parse_workspace_interpreters(zsh_profile) == (["/home/alex/Apps"], False, False, False, True)
+assert enrollment.parse_workspace_interpreters(zsh_profile) == (["/home/alex/Apps"], False, False, False, True, False)
+java_profile = enrollment.render_workspace_interpreters(("/home/alex/Apps",), include_java=True)
+assert "/{{usr/,}bin/{bash,dash,python3.13},usr/lib/jvm/java-21-openjdk-amd64/bin/java} flags=(enforce)" in java_profile
+assert enrollment.parse_workspace_interpreters(java_profile) == (["/home/alex/Apps"], False, False, False, False, True)
 
 with tempfile.TemporaryDirectory() as directory:
     launch_policy = Path(directory) / "launch.json"
@@ -5757,7 +5760,7 @@ with tempfile.TemporaryDirectory() as directory:
         health.return_value = "workspace_not_covered"
         enrollment.refresh_workspace_apparmor()
         install.assert_called_once_with(["/home/alex/Downloads"], include_node=False, include_perl=True,
-                                        include_ruby=False, include_zsh=False, preserve_folders=True)
+                                        include_ruby=False, include_zsh=False, include_java=False, preserve_folders=True)
 
 with tempfile.TemporaryDirectory() as directory:
     installed = Path(directory) / "all-os-openedr-workspace"
