@@ -749,8 +749,9 @@ with TemporaryDirectory() as temporary:
     protected_mount = mount_table[11]
     mount_locations = {mount.point: (mount, mount.root) for mount in mount_table.values()}
     with (patch("all_os_openedr.samba_policy.export_mounts", return_value=mount_table),
-          patch("all_os_openedr.samba_policy.export_location",
+          patch("all_os_openedr.mount_layout.export_location",
                 side_effect=lambda path, options: mount_locations[path]),
+          patch("all_os_openedr.samba_policy.optional_export_table", return_value={}) as nfs_table,
           patch("all_os_openedr.samba_policy.Path.resolve", autospec=True, side_effect=lambda path, **kw: path)):
         sections = {
             "global": {"read only": "Yes"},
@@ -767,10 +768,31 @@ with TemporaryDirectory() as temporary:
                 assert "Writable Samba share overlaps" in str(error)
             else:
                 raise AssertionError("Accepted a writable Samba bind or nested mount alias")
+        del sections["writable-alias"]
+        nfs_table.return_value = {
+            "/srv/unrelated": [["192.0.2.7(sec=sys,rw)"]],
+            "/srv/alias name": [["192.0.2.7(sec=sys,ro)"]],
+            "/srv/container": [["192.0.2.7(sec=sys,rw)"]],
+        }
+        verify_share_backing("protected", sections)
+        for path, options in (("/srv/alias name", "sec=sys,rw"), ("/srv/container", "sec=sys,rw,crossmnt")):
+            nfs_table.return_value = {path: [[f"192.0.2.7({options})"]]}
+            try:
+                verify_share_backing("protected", sections)
+            except ValueError as error:
+                assert "Writable NFS export overlaps the protected Samba share" in str(error)
+            else:
+                raise AssertionError("Accepted a writable NFS export overlapping Samba")
     with (patch("all_os_openedr.nfs_policy.export_mounts", return_value=mount_table),
           patch("all_os_openedr.nfs_policy.export_location",
                 side_effect=lambda path, options: mount_locations[path]),
+          patch("all_os_openedr.mount_layout.export_location",
+                side_effect=lambda path, options: mount_locations[path]),
+          patch("all_os_openedr.nfs_policy.SMBD", SimpleNamespace(is_file=lambda: True)),
+          patch("all_os_openedr.nfs_policy.samba_configuration", return_value=sections),
           patch("all_os_openedr.nfs_policy.Path.resolve", autospec=True, side_effect=lambda path, **kw: path)):
+        # The SMB service in the preceding scenario points at the protected data.
+        del sections["protected"]
         require_isolated_export(protected_mount.point, {
             "/srv/unrelated": [["192.0.2.7(sec=sys,rw)"]],
             "/srv/container": [["192.0.2.7(sec=sys,ro,crossmnt)"]],
@@ -784,6 +806,14 @@ with TemporaryDirectory() as temporary:
                 assert "Writable NFS export overlaps" in str(error)
             else:
                 raise AssertionError("Accepted an overlapping writable export")
+        for path in ("/srv/alias name", "/srv/container"):
+            sections["writers"] = {"path": path, "read only": "yes", "write list": "@writers"}
+            try:
+                require_isolated_export(protected_mount.point, {})
+            except ValueError as error:
+                assert "Writable Samba share overlaps the protected export" in str(error)
+            else:
+                raise AssertionError("Accepted a writable Samba share overlapping NFS")
     with patch("all_os_openedr.nfs_policy.nfs_command", return_value=r'/srv/alias\040name 192.0.2.7(sec=sys,rw)'):
         _, other = live_exports(protected_mount.point)
         assert list(other) == ["/srv/alias name"]

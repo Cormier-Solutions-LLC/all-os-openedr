@@ -11,11 +11,13 @@ import subprocess
 import time
 from pathlib import Path
 
-from .mount_layout import export_location, export_mounts
+from .mount_layout import backing_regions, export_mounts, regions_overlap
+from .nfs_exports import optional_export_table, writable_export_regions
 
 
 MUTATION_OPERATIONS = "create_file mkdirat renameat unlinkat linkat ftruncate pwrite pwrite_send pwrite_recv"
 SMB_CONFIG = Path("/etc/samba/smb.conf")
+SMBD = Path("/usr/sbin/smbd")
 
 
 def share_name(value):
@@ -127,29 +129,15 @@ def share_backing_regions(value, mounts):
     path = Path(value)
     if not path.is_absolute() or "%" in value:
         raise ValueError("Expected a literal absolute Samba share path")
-    root = path.resolve(strict=True)
-    mount, location = export_location(root, mounts)
-    regions = {(mount.device, location)}
-    # SMB paths can traverse filesystem mounts below the configured directory.
-    # Resolve each distinct mount point so only the currently visible mount counts.
-    descendants = {entry.point for entry in mounts.values()
-                   if entry.point != root and entry.point.is_relative_to(root)}
-    for point in descendants:
-        child, child_location = export_location(point, mounts)
-        regions.add((child.device, child_location))
-    return regions
+    return backing_regions(path.resolve(strict=True), mounts, cross_mounts=True)
 
 
-def verify_share_backing(name, sections):
+def reject_samba_overlap(protected, mounts, sections, *, excluded=None, protected_kind="share"):
+    if "global" not in sections:
+        raise ValueError("Cannot verify Samba global settings")
     defaults = sections["global"]
-    mounts = export_mounts(Path("/proc/self/mountinfo").read_bytes().splitlines())
-    target = defaults | sections[name]
-    try:
-        protected = share_backing_regions(target.get("path", ""), mounts)
-    except (OSError, RuntimeError, ValueError) as error:
-        raise ValueError(f"Cannot verify the backing path of protected Samba share {name}: {error}") from error
     for service, settings in sections.items():
-        if service in {"global", "ipc$", name}:
+        if service in {"global", "ipc$", excluded}:
             continue
         effective = defaults | settings
         if effective.get("available", "").casefold() == "no":
@@ -165,12 +153,24 @@ def verify_share_backing(name, sections):
             other = share_backing_regions(effective.get("path", ""), mounts)
         except (OSError, RuntimeError, ValueError) as error:
             raise ValueError(f"Cannot verify the backing path of writable Samba share {service}: {error}") from error
-        if any(device == other_device and (path.is_relative_to(other_path) or other_path.is_relative_to(path))
-               for device, path in protected for other_device, other_path in other):
-            raise ValueError(f"Writable Samba share overlaps the protected share: {service}")
+        if regions_overlap(protected, other):
+            raise ValueError(f"Writable Samba share overlaps the protected {protected_kind}: {service}")
 
 
-def verify_share_policy(name, *, mode="freeze"):
+def verify_share_backing(name, sections):
+    targets = sections["global"] | sections[name]
+    mounts = export_mounts(Path("/proc/self/mountinfo").read_bytes().splitlines())
+    try:
+        protected = share_backing_regions(targets.get("path", ""), mounts)
+    except (OSError, RuntimeError, ValueError) as error:
+        raise ValueError(f"Cannot verify the backing path of protected Samba share {name}: {error}") from error
+    reject_samba_overlap(protected, mounts, sections, excluded=name)
+    for other, regions in writable_export_regions(optional_export_table(), mounts):
+        if regions_overlap(protected, regions):
+            raise ValueError(f"Writable NFS export overlaps the protected Samba share: {other}")
+
+
+def samba_configuration():
     sections = {}
     settings = {}
     for line in samba_command("testparm", "-s", "-v", str(SMB_CONFIG)).splitlines():
@@ -181,6 +181,11 @@ def verify_share_policy(name, *, mode="freeze"):
             key, separator, value = line.partition("=")
             if separator:
                 settings[key.strip().casefold()] = value.strip()
+    return sections
+
+
+def verify_share_policy(name, *, mode="freeze"):
+    sections = samba_configuration()
     if name not in sections or "global" not in sections:
         raise ValueError(f"Samba has no configured share named {name}")
     effective = sections["global"] | sections[name]
