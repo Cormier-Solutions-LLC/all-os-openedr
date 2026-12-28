@@ -366,7 +366,7 @@ def parse_policy(value):
     staged = {"filesystem", "uuid", "applications"}
     download_settings = {"download_uids", "download_libraries", "download_python", "download_python_uids", "download_node_uids",
                          "download_node_project_folders", "download_ruby_project_folders", "download_perl_uids", "download_ruby_uids",
-                         "download_shell_tools_uids", "download_zsh_uids", "download_java_uids", "download_fish_uids",
+                         "download_shell_tools_uids", "download_zsh_uids", "download_java_uids", "download_fish_uids", "download_php_uids",
                          "download_intakes", "download_pending_uids", "download_withdrawing_uid", "download_native",
                          "download_graphical", "download_graphical_session_seconds", "download_x11_uids",
                          "download_graphical_folders", "download_workspace_folders", "download_desktop_native",
@@ -402,7 +402,7 @@ def parse_policy(value):
             raise ValueError("Python requires a list of enrolled download UIDs or the legacy global permission")
         download_app["python_uids"] = python_uids
     for key, runtime in (("node_uids", "Node.js"), ("perl_uids", "Perl"), ("ruby_uids", "Ruby"), ("zsh_uids", "Zsh"),
-                         ("shell_tools_uids", "Shell tools"), ("java_uids", "Java"), ("fish_uids", "Fish")):
+                         ("shell_tools_uids", "Shell tools"), ("java_uids", "Java"), ("fish_uids", "Fish"), ("php_uids", "PHP")):
         if f"download_{key}" in value:
             uids = value[f"download_{key}"]
             if not valid_uids(uids) or len(set(uids)) != len(uids) or not set(uids) <= set(download_uids):
@@ -517,7 +517,7 @@ def parse_policy(value):
     if not isinstance(applications, dict):
         raise ValueError("Invalid launch policy applications")
     required = {"program", "uids", "arguments"}
-    boolean_options = (*IO_OPTIONS, "python", "node", "perl", "ruby", "zsh", "contain_only",
+    boolean_options = (*IO_OPTIONS, "python", "node", "perl", "ruby", "zsh", "php", "contain_only",
                        "desktop_default", "x11", "shell_tools")
     desktop_defaults = set()
     for name, app in applications.items():
@@ -1048,7 +1048,7 @@ def select_shell(path, descriptor, mode):
         if identity is None or file_identity(metadata) != identity:
             route, identity = LAUNCH_FAILED, None
         elif route == INTAKE_NOT_ENROLLED:
-            if mode in {"node-operand", "perl-operand", "ruby-operand", "zsh-operand", "java-operand", "fish-operand"}:
+            if mode in {"node-operand", "perl-operand", "ruby-operand", "zsh-operand", "java-operand", "fish-operand", "php-operand"}:
                 # Keep interpreter startup and module loading inside the sandbox.
                 return LAUNCH_FAILED
             require_admin = mode in {"python-operand", "stock-shell-operand"}
@@ -1496,7 +1496,7 @@ def verify_project_members(connection, directory, root, uid, entry, identity, fi
 
 SCRIPT_OPERANDS = {"bash_operand": "bash", "dash_operand": "dash", "python_operand": "python3.13",
                    "node_operand": "node", "perl_operand": "perl", "ruby_operand": "ruby", "zsh_operand": "zsh",
-                   "java_operand": "java", "fish_operand": "fish"}
+                   "java_operand": "java", "fish_operand": "fish", "php_operand": "php"}
 
 
 def matches_document_format(snapshot, name, document_format):
@@ -1829,6 +1829,7 @@ def service(connection, *, intake_only=False, audit_sink=None):
         allow_ruby=app.get("ruby", False) or uid in app.get("ruby_uids", ()),
         allow_zsh=app.get("zsh", False) or uid in app.get("zsh_uids", ()),
         allow_java=uid in app.get("java_uids", ()),
+        allow_php=app.get("php", False) or uid in app.get("php_uids", ()),
         allow_fish=uid in app.get("fish_uids", ()),
         allow_shell_tools=app.get("shell_tools", False) or uid in app.get("shell_tools_uids", ()),
     )
@@ -1843,6 +1844,7 @@ def service(connection, *, intake_only=False, audit_sink=None):
     if ((python_source and not options.allow_python) or (node_source and not options.allow_node)
             or (perl_source and not options.allow_perl) or (ruby_source and not options.allow_ruby)
             or (operand_field == "java_operand" and not options.allow_java)
+            or (operand_field == "php_operand" and not options.allow_php)
             or ((operand_field == "fish_operand" or fish_console or shell_source and shell == "fish")
                 and not options.allow_fish)
             or ((zsh_console or shell_source and shell == "zsh") and not options.allow_zsh)):
@@ -2382,6 +2384,7 @@ def client_main(args=None, *, input_enabled=True, expected_document=None, report
                     "--match-node-operand": "node-operand", "--match-perl-operand": "perl-operand",
                     "--match-ruby-operand": "ruby-operand", "--match-zsh-operand": "zsh-operand",
                     "--match-java-operand": "java-operand", "--match-fish-operand": "fish-operand",
+                    "--match-php-operand": "php-operand",
                     "--match-stock-shell-operand": "stock-shell-operand",
                     "--match-bash-source": "source", "--match-bash-startup": "startup"}
     if len(args) == 3 and args[0] in shell_checks:
@@ -2392,7 +2395,7 @@ def client_main(args=None, *, input_enabled=True, expected_document=None, report
             if args[2] == "-1":
                 return LAUNCH_FAILED
         if args[2] == "-1" and shell_checks[args[0]] in {
-            "python-operand", "node-operand", "perl-operand", "ruby-operand", "zsh-operand", "java-operand", "fish-operand",
+            "python-operand", "node-operand", "perl-operand", "ruby-operand", "zsh-operand", "java-operand", "fish-operand", "php-operand",
         }:
             # An unsuccessful file open can only establish that the account has no enrollment.
             route = match_graphical_intake(args[1], ordinary=True, terminal=True, bash_operand=True)
@@ -2402,7 +2405,7 @@ def client_main(args=None, *, input_enabled=True, expected_document=None, report
                   "--run-python-operand": "--python-operand", "--run-node-operand": "--node-operand",
                   "--run-perl-operand": "--perl-operand", "--run-ruby-operand": "--ruby-operand",
                   "--run-zsh-operand": "--zsh-operand", "--run-java-operand": "--java-operand",
-                  "--run-fish-operand": "--fish-operand"}
+                  "--run-fish-operand": "--fish-operand", "--run-php-operand": "--php-operand"}
     if len(args) >= 4 and args[0] in shell_runs and args[3] == "--":
         return run_shell_selection(args[2], args[1], args[4:], operand_option=shell_runs[args[0]])
     if len(args) in (2, 3) and args[0] == "--match-desktop-descriptor":

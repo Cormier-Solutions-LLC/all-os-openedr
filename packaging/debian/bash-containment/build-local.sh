@@ -14,6 +14,7 @@ case ${1-} in
     --ruby-operand-version) printf '%s\n' 1; exit ;;
     --zsh-operand-version) printf '%s\n' 1; exit ;;
     --zsh-source-version) printf '%s\n' 1; exit ;;
+    --php-operand-version) printf '%s\n' 1; exit ;;
     --fish-operand-version) printf '%s\n' 1; exit ;;
     --java-operand-version) printf '%s\n' 1; exit ;;
     --zsh-console-version) printf '%s\n' 1; exit ;;

@@ -256,7 +256,9 @@ def workspace_health():
             return "policy_unverified"
         trusted_file(WORKSPACE_POLICY)
         policy = read_local_file(WORKSPACE_POLICY, MAX_POLICY).decode("utf-8").removesuffix("\n")
-        protected, include_node, include_perl, include_ruby, include_zsh, include_java, include_fish = parse_workspace_interpreters(policy)
+        protected, include_node, include_perl, include_ruby, include_zsh, include_java, include_fish, include_php = (
+            parse_workspace_interpreters(policy)
+        )
     except (OSError, ValueError, RuntimeError):
         return "policy_unverified"
     if any(os.path.lexists(WORKSPACE_POLICY.parent / mode / WORKSPACE_POLICY.name)
@@ -277,8 +279,8 @@ def workspace_health():
     runtimes = workspace_runtime_grants(downloads)
     included = {name for name, enabled in (("node", include_node), ("perl", include_perl),
                                           ("ruby", include_ruby), ("zsh", include_zsh),
-                                          ("java", include_java), ("fish", include_fish)) if enabled}
-    if not runtimes <= included or (runtimes & {"java", "fish"} and DEBIAN_AMD64_LOADER[1:] not in policy):
+                                          ("java", include_java), ("fish", include_fish), ("php", include_php)) if enabled}
+    if not runtimes <= included or (runtimes & {"java", "fish", "php"} and DEBIAN_AMD64_LOADER[1:] not in policy):
         return "interpreter_not_covered"
     try:
         if not kernel_restricts_folder_reads(enrolled_paths, standalone=standalone):

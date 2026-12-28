@@ -75,6 +75,11 @@ JAVA_HOME = JAVA_EXECUTABLE.parent.parent
 JAVA_CONFIGURATION = Path("/etc/java-21-openjdk")
 JAVA_LIBRARIES = tuple(str(DEBIAN_AMD64_LIBRARIES / name) for name in
                        ("libgcc_s.so.1", "libstdc++.so.6", "libz.so.1"))
+PHP_EXECUTABLE = Path("/usr/bin/php8.4")
+PHP_LIBRARIES = tuple(str(DEBIAN_AMD64_LIBRARIES / name) for name in (
+    "libxml2.so.2", "libssl.so.3", "libcrypto.so.3", "libpcre2-8.so.0", "libz.so.1",
+    "libsodium.so.23", "libargon2.so.1", "liblzma.so.5", "libzstd.so.1",
+))
 FISH_EXECUTABLE = Path("/usr/bin/fish")
 FISH_LIBRARIES = tuple(str(DEBIAN_AMD64_LIBRARIES / name) for name in
                        ("libpcre2-8.so.0", "libpcre2-32.so.0", "libgcc_s.so.1"))
@@ -140,6 +145,10 @@ SCRIPT_PATHS = {
     b"/usr/bin/dash": "dash",
     b"/bin/bash": "bash",
     b"/usr/bin/bash": "bash",
+    b"/bin/php": "php",
+    b"/usr/bin/php": "php",
+    b"/bin/php8.4": "php",
+    b"/usr/bin/php8.4": "php",
     b"/bin/fish": "fish",
     b"/usr/bin/fish": "fish",
     b"/bin/zsh": "zsh",
@@ -162,13 +171,14 @@ SCRIPT_PATHS = {
 SCRIPT_NAMES = {
     b"sh": "dash", b"dash": "dash", b"bash": "bash", b"python3": "python3.13", b"python3.13": "python3.13",
     b"node": "node", b"nodejs": "node", b"perl": "perl", b"ruby": "ruby", b"ruby3.3": "ruby", b"zsh": "zsh",
-    b"fish": "fish",
+    b"fish": "fish", b"php": "php", b"php8.4": "php",
 }
 SCRIPT_OPTIONS = {
     "dash": (b"-e", b"-u", b"-eu", b"-ue"),
     "bash": (b"-e", b"-u", b"-eu", b"-ue"),
     "zsh": (b"-e", b"-u", b"-eu", b"-ue"),
     "fish": (b"-N", b"--no-config"),
+    "php": (b"-n",),
     "python3.13": (b"-u",),
     "perl": (b"-w",),
     "ruby": (),
@@ -467,6 +477,16 @@ def java_runtime_bindings():
     return [*bindings, *runtime_library_bindings(JAVA_LIBRARIES)]
 
 
+def php_runtime_bindings():
+    trusted_file(PHP_EXECUTABLE.parent)
+    trusted_file(PHP_EXECUTABLE)
+    if (PHP_EXECUTABLE.resolve(strict=True) != PHP_EXECUTABLE or not PHP_EXECUTABLE.is_file()
+            or not os.access(PHP_EXECUTABLE, os.X_OK)):
+        raise ValueError("The Debian PHP CLI requires its canonical executable")
+    binary = str(PHP_EXECUTABLE)
+    return ["--ro-bind", binary, binary, *runtime_library_bindings(PHP_LIBRARIES)]
+
+
 def fish_runtime_bindings():
     if FISH_EXECUTABLE.resolve(strict=True) != FISH_EXECUTABLE or not FISH_EXECUTABLE.is_file():
         raise ValueError("The Debian Fish runtime requires a canonical executable")
@@ -568,6 +588,7 @@ def sandbox(snapshot, arguments, timeout, script, on_created, *, streams=None, d
     node = script is not None and script[0] == "node"
     ruby = script is not None and script[0] == "ruby"
     fish = script is not None and script[0] == "fish"
+    php = script is not None and script[0] == "php"
     zsh = script is not None and script[0] == "zsh"
     java = script is not None and script[0] == "java"
     zsh_console = zsh and script[1] == ("console",)
@@ -596,6 +617,12 @@ def sandbox(snapshot, arguments, timeout, script, on_created, *, streams=None, d
         except (OSError, ValueError, RuntimeError):
             return LAUNCH_FAILED, "ruby_runtime_unavailable", None
         libraries = tuple(library for library in libraries if library not in RUBY_LIBRARIES)
+    if php:
+        try:
+            bindings.extend(php_runtime_bindings())
+        except (OSError, ValueError, RuntimeError):
+            return LAUNCH_FAILED, "php_runtime_unavailable", None
+        libraries = tuple(library for library in libraries if library not in PHP_LIBRARIES)
     if fish:
         try:
             bindings.extend(fish_runtime_bindings())
@@ -728,6 +755,9 @@ def sandbox(snapshot, arguments, timeout, script, on_created, *, streams=None, d
                 "-XX:-UsePerfData", "-Djava.io.tmpdir=/tmp", "-Duser.home=/tmp", "-Djava.awt.headless=true",
                 "-jar", program,
             ]
+        elif php:
+            permissions = "0444"
+            entrypoint = [str(PHP_EXECUTABLE), "-n", "-f", PROGRAM, "--"]
         elif fish:
             permissions = "0444"
             entrypoint = [str(FISH_EXECUTABLE), "--no-config", "--private"]
@@ -1003,7 +1033,7 @@ def contain_snapshot(snapshot, options, event, report, *, delegated, streams=Non
             else:
                 script_input = getattr(options, "script_input", ())
                 script = (operand, script_input)
-                if (operand in ("perl", "ruby", "zsh", "fish") and script_input[:1] != ("command",)
+                if (operand in ("perl", "ruby", "zsh", "fish", "php") and script_input[:1] != ("command",)
                         and os.pread(snapshot.fileno(), 5, 0).startswith((b"#!", b"\xef\xbb\xbf#!"))):
                     # Check the declared interpreter against the selected runtime.
                     recorded = script_runtime(snapshot)
@@ -1021,7 +1051,7 @@ def contain_snapshot(snapshot, options, event, report, *, delegated, streams=Non
         if script[0] == "node" and not getattr(options, "allow_node", False):
             report(event, "blocked", "interpreter_not_allowed")
             return LAUNCH_FAILED
-        if script[0] in ("perl", "ruby", "zsh", "java", "fish") and not getattr(options, f"allow_{script[0]}", False):
+        if script[0] in ("perl", "ruby", "zsh", "java", "fish", "php") and not getattr(options, f"allow_{script[0]}", False):
             report(event, "blocked", "interpreter_not_allowed")
             return LAUNCH_FAILED
     shell_tools = script is not None and script[0] in ("dash", "bash") and getattr(options, "allow_shell_tools", False)
@@ -1334,6 +1364,7 @@ def main():
     parser.add_argument("--allow-python", action="store_true", help="allow contained Debian Python 3.13 scripts")
     parser.add_argument("--allow-node", action="store_true", help="allow contained Debian Node.js scripts")
     parser.add_argument("--allow-ruby", action="store_true", help="allow contained Debian Ruby scripts")
+    parser.add_argument("--allow-php", action="store_true", help="allow contained Debian PHP CLI scripts")
     parser.add_argument("--allow-fish", action="store_true", help="allow contained Debian Fish scripts")
     parser.add_argument("--allow-zsh", action="store_true", help="allow contained Debian Zsh scripts")
     parser.add_argument("--allow-perl", action="store_true", help="allow contained Debian base Perl scripts")
