@@ -4825,11 +4825,34 @@ with patch("all_os_openedr.launch_broker.read_policy", return_value=(
     assert probe_broker(intake_only=True)["broker"] == "ready"
     canary.assert_called_once()
     assert canary.call_args.args[3] == ("python3.13", ())
+    marker, = canary.call_args.args[1]
+    assert Path(marker).parent == Path("/tmp") and Path(marker).name.startswith("openedr-health-")
+    assert not Path(marker).exists()
     for code, state in ((38, "network_isolation_failed"), (39, "process_isolation_failed"),
-                        (1, "canary_failed")):
+                        (40, "filesystem_isolation_failed"), (1, "canary_failed")):
         canary.return_value = (code, "isolated", 99)
         assert probe_broker(intake_only=True)["broker"] == state
 from all_os_openedr.launch_broker import HEALTH_CANARY
+
+health_program = "/run/openedr/program"
+health_marker = "/tmp/openedr-health-fixture"
+for visible, readonly in (
+        ({"/etc/passwd"}, {"/", health_program}),
+        ({health_marker}, {"/", health_program}),
+        (set(), {health_program}),
+        (set(), {"/"})):
+    with (patch.object(sys, "argv", [health_program, health_marker]),
+          patch.object(os.path, "lexists", side_effect=visible.__contains__),
+          patch.object(os, "statvfs", side_effect=lambda path:
+                       SimpleNamespace(f_flag=os.ST_RDONLY if path in readonly else 0)),
+          patch("builtins.open") as scratch):
+        try:
+            exec(HEALTH_CANARY, {})
+        except SystemExit as result:
+            assert result.code == 40
+        else:
+            raise AssertionError("The broker health canary accepted an invalid filesystem layout")
+        scratch.assert_not_called()
 
 isolation_denied = PermissionError(errno.EPERM, "sandbox denied")
 for socket_result, pidfd_result, code in (
@@ -4838,7 +4861,9 @@ for socket_result, pidfd_result, code in (
     (Mock(), isolation_denied, 38),
     (isolation_denied, 17, 39),
 ):
-    with patch("os.path.lexists", return_value=False), patch("builtins.open", return_value=StringIO()), \
+    with patch.object(sys, "argv", [health_program, health_marker]), \
+            patch.object(os, "statvfs", return_value=SimpleNamespace(f_flag=os.ST_RDONLY)), \
+            patch("os.path.lexists", return_value=False), patch("builtins.open", return_value=StringIO()), \
             patch("socket.socket", side_effect=[isolation_denied, socket_result]) as open_socket, \
             patch.object(os, "pidfd_open", side_effect=[pidfd_result]) as open_pidfd, patch("os.close") as close_fd:
         try:
@@ -4885,7 +4910,7 @@ with patch("all_os_openedr.endpoint_health.socket.socket") as client, \
     assert broker_health() == ("broker_protocol_error", "unknown")
     receive.return_value = {"broker": "ready", "ima": "unknown"}
     assert broker_health(intake=True) == ("ready", "unknown")
-    for state in ("network_isolation_failed", "process_isolation_failed"):
+    for state in ("network_isolation_failed", "process_isolation_failed", "filesystem_isolation_failed"):
         receive.return_value = {"broker": state, "ima": "unknown"}
         assert broker_health(intake=True) == (state, "unknown")
     connection.connect.assert_called_with(INTAKE_SOCKET_PATH)
@@ -5081,6 +5106,16 @@ with patch("all_os_openedr.endpoint_health.broker_health", return_value=("ready"
         workspace_failure = sample()
     assert workspace_failure["openedr_health_workspace"] == "workspace_not_covered"
     assert workspace_failure["openedr_health_local"] == "degraded"
+    with (patch("all_os_openedr.endpoint_health.sensor_health", return_value={"process": "active"}),
+          patch("all_os_openedr.endpoint_health.forwarder_health", return_value="disconnected")):
+        for socket_field, check, response in (
+                ("broker", "broker_health", ("filesystem_isolation_failed", "enforcing")),
+                ("intake", "intake_broker_health", "filesystem_isolation_failed")):
+            with patch(f"all_os_openedr.endpoint_health.{check}", return_value=response):
+                isolation_failure = sample()
+            assert isolation_failure[f"openedr_health_{socket_field}"] == "filesystem_isolation_failed"
+            assert isolation_failure["openedr_health_local"] == "degraded"
+            assert isolation_failure["openedr_health_forwarder"] == "disconnected"
     with (patch("all_os_openedr.endpoint_health.sensor_health", return_value={"process": "active"}),
           patch("all_os_openedr.endpoint_health.approval_health", return_value="denied_approval_present")):
         approval_failure = sample()

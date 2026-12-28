@@ -121,6 +121,7 @@ ORDINARY_ROUTES = {"elf": ORDINARY_GRAPHICAL_DOWNLOAD, "script": ORDINARY_DESKTO
 HEALTH_CANARY = b"""import errno
 import os
 import socket
+import sys
 
 
 def require_denied(operation, close, failure):
@@ -134,8 +135,13 @@ def require_denied(operation, close, failure):
     raise SystemExit(failure)
 
 
-if os.path.lexists("/etc/passwd"):
-    raise SystemExit(2)
+try:
+    if any(os.path.lexists(path) for path in ("/etc/passwd", sys.argv[1])):
+        raise SystemExit(40)
+    if not all(os.statvfs(path).f_flag & os.ST_RDONLY for path in ("/", sys.argv[0])):
+        raise SystemExit(40)
+except OSError:
+    raise SystemExit(40)
 with open("/tmp/openedr-health", "x+", encoding="ascii") as scratch:
     scratch.write("probe")
     scratch.seek(0)
@@ -147,7 +153,9 @@ for family in (socket.AF_INET, socket.AF_INET6):
 require_denied(lambda: os.pidfd_open(os.getpid()), os.close, 39)
 raise SystemExit(37)
 """
-HEALTH_CANARY_OUTCOMES = {37: "ready", 38: "network_isolation_failed", 39: "process_isolation_failed"}
+HEALTH_CANARY_OUTCOMES = {
+    37: "ready", 38: "network_isolation_failed", 39: "process_isolation_failed", 40: "filesystem_isolation_failed",
+}
 HEALTH_RESULTS = frozenset({
     *HEALTH_CANARY_OUTCOMES.values(), "policy_invalid", "catalog_invalid", "execution_volume_unavailable",
     "execution_volume_mismatch",
@@ -641,9 +649,10 @@ def probe_broker(*, intake_only=False):
             return {"broker": "control_unavailable", "ima": ima}
     try:
         descriptor = os.memfd_create("openedr-health", os.MFD_CLOEXEC | os.MFD_ALLOW_SEALING | MEMFD_NOEXEC)
-        with os.fdopen(descriptor, "w+b") as snapshot:
+        with (os.fdopen(descriptor, "w+b") as snapshot,
+              tempfile.TemporaryDirectory(prefix="openedr-health-", dir="/tmp") as marker):
             snapshot.write(HEALTH_CANARY)
-            code, reason, pid = sandbox(snapshot, (), 6, ("python3.13", ()), lambda _: None)
+            code, reason, pid = sandbox(snapshot, (marker,), 6, ("python3.13", ()), lambda _: None)
     except (OSError, ValueError, RuntimeError):
         return {"broker": "runtime_unavailable", "ima": ima}
     if pid is None:
