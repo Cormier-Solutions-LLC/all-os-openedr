@@ -42,11 +42,12 @@ rawtracepoint:sys_exit
       $operation != 76 && $operation != 77 &&
       $operation != 82 && $operation != 83 && $operation != 84 && $operation != 85 &&
       $operation != 86 && $operation != 87 && $operation != 88 &&
-      $operation != 90 && $operation != 91 && $operation != 101 &&
+      $operation != 90 && $operation != 91 && $operation != 101 && $operation != 132 &&
       $operation != 188 && $operation != 189 && $operation != 190 &&
       $operation != 197 && $operation != 198 && $operation != 199 &&
-      $operation != 257 && $operation != 258 && $operation != 263 && $operation != 264 &&
-      $operation != 265 && $operation != 266 && $operation != 268 &&
+      $operation != 235 && $operation != 257 && $operation != 258 && $operation != 261 &&
+      $operation != 263 && $operation != 264 && $operation != 265 && $operation != 266 &&
+      $operation != 268 && $operation != 280 && $operation != 285 &&
       $operation != 310 && $operation != 311 && $operation != 316 &&
       $operation != 437 && $operation != 452) {
     return;
