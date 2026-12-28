@@ -187,7 +187,7 @@ def write_boundary(event, host, boot_id, uid):
     })
 
 
-def main(args=None):
+def main(args=()):
     parser = argparse.ArgumentParser(prog="all-os-openedr-containment-audit")
     parser.add_argument("--record-stop", action="store_true", help="record the systemd service stop")
     options = parser.parse_args(args)
