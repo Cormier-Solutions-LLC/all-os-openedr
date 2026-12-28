@@ -42,7 +42,7 @@ from all_os_openedr.apparmor_policy import (
     AA_MAY_APPEND, AA_MAY_WRITE, main as apparmor_policy_cli, policy_path, profile_name, render_profile,
     render_workspace_interpreters, workspace_profile_labels,
 )
-from all_os_openedr.agent import PLUGINS
+from all_os_openedr.agent import PLUGINS, RotatingJsonLines
 from all_os_openedr.console_terminal import TerminalOutput, valid_dimensions
 from all_os_openedr.containment_records import LIVE_ANCHOR_FIELDS, public_fields
 from all_os_openedr.application_protocols import FTPRequests, HTTPRequests, PATH_LIMIT
