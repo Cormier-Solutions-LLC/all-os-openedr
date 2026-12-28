@@ -9,7 +9,7 @@ from contextlib import contextmanager
 from pathlib import Path
 
 from .containment import IMMUTABLE_SEALS, MEMFD_NOEXEC
-from .executable import MAX_EXECUTABLE_SIZE, file_version
+from .executable import MAX_EXECUTABLE_SIZE, check_executable_size, file_version
 from .ima_policy import select_filesystem
 
 
@@ -131,8 +131,7 @@ def intake_source(filesystem, volume, intake, requested, uid):
             try:
                 before = os.fstat(descriptor)
                 if (not stat.S_ISREG(before.st_mode) or before.st_dev != device or before.st_uid != uid
-                        or before.st_nlink != 1 or not before.st_mode & stat.S_IRUSR
-                        or before.st_size > MAX_EXECUTABLE_SIZE):
+                        or before.st_nlink != 1 or not before.st_mode & stat.S_IRUSR):
                     raise ValueError("The selected intake file is unsuitable")
                 source_fd = os.open(f"/proc/self/fd/{descriptor}", os.O_RDONLY | os.O_CLOEXEC | os.O_NONBLOCK)
                 with os.fdopen(source_fd, "rb") as source:
@@ -147,7 +146,7 @@ def intake_source(filesystem, volume, intake, requested, uid):
 
 @contextmanager
 def intake_snapshot(filesystem, volume, intake, requested, uid, *, identity=None, limit=MAX_EXECUTABLE_SIZE,
-                    require_executable=False):
+                    require_executable=False, appimage_limit=0):
     fd = os.memfd_create("openedr-intake", os.MFD_CLOEXEC | os.MFD_ALLOW_SEALING | MEMFD_NOEXEC)
     with os.fdopen(fd, "w+b") as snapshot:
         with intake_source(filesystem, volume, intake, requested, uid) as (source, before):
@@ -155,8 +154,7 @@ def intake_snapshot(filesystem, volume, intake, requested, uid, *, identity=None
                 raise ValueError("The selected intake file changed before it was opened")
             if require_executable and not before.st_mode & stat.S_IXUSR:
                 raise ValueError("The selected intake file must be executable by its owner")
-            if before.st_size > limit:
-                raise ValueError("The selected intake file exceeds its size limit")
+            check_executable_size(source.fileno(), before.st_size, limit=limit, appimage_limit=appimage_limit)
             remaining = before.st_size
             while remaining:
                 chunk = source.read(min(remaining, 65536))

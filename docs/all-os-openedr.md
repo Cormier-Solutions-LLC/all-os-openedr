@@ -865,7 +865,19 @@ Run the same workspace command with `--remove` to remove that directory from rou
 
 On Debian 13 amd64, a managed executable Type 2 AppImage can run from the enrolled Bash or the existing compatible ELF launch routes. The broker seals the whole image and applies its SHA-256 verdict before any embedded runtime code runs. The sandbox requests extract-and-run using the sealed in-sandbox file and private temporary storage. Use a Type 2 runtime that supports this mode and an explicit target image path. The host FUSE device and host process information remain unavailable to the app.
 
-The existing 32 MiB archive and 64 MiB private temporary filesystem limits apply. The extracted application and its child processes stay under the existing file, network, and resource controls while Wazuh is offline. For images that exceed those limits or require a different runtime, use an administrator-reviewed installation. Use `sha256sum FILE.AppImage` to identify the complete archive for the local catalog or a digest block. [AppImage extract-and-run](https://docs.appimage.org/user-guide/troubleshooting/fuse.html#extract-and-run-type-2-appimages)
+The existing 32 MiB archive and 64 MiB private temporary filesystem limits apply. The extracted application and its child processes stay under the existing file, network, and resource controls while Wazuh is offline. For images that require a different runtime, use an administrator-reviewed installation. Use `sha256sum FILE.AppImage` to identify the complete archive for the local catalog or a digest block. [AppImage extract-and-run](https://docs.appimage.org/user-guide/troubleshooting/fuse.html#extract-and-run-type-2-appimages)
+
+For larger images from an enrolled workspace, managed Downloads, or protected intake, set a root-owned systemd drop-in for each of `all-os-openedr-launch@.service` and `all-os-openedr-intake@.service`. For example:
+
+```ini
+[Service]
+Environment=OPENEDR_APPIMAGE_ARCHIVE_MIB=64
+Environment=OPENEDR_APPIMAGE_TMP_MIB=128
+```
+
+The archive setting accepts 32 to 256 MiB. The private scratch setting accepts 64 to 512 MiB. These settings apply to Type 2 images opened through the managed file routes. Ordinary ELF programs, interpreter inputs, and documents keep their existing limits. New broker instances use the settings after `systemctl daemon-reload`. Restore the defaults by removing the two settings and reloading systemd.
+
+The compressed snapshot, extracted files, and running process share the per-launch memory cgroup. The default broker limit is 256 MiB. Before choosing higher AppImage limits, allow for their combined size and the application's working memory within the broker and aggregate OpenEDR slice limits. An image over the configured archive limit reports `appimage_size_limit`. An extraction that exhausts private scratch or the memory budget ends inside the sandbox.
 
 #### Contain standalone Node.js scripts
 
