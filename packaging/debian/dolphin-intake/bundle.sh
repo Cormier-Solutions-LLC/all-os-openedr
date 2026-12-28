@@ -70,7 +70,8 @@ dpkg-deb -f "$work/packages/dolphin_${filename_version}_amd64.deb" Depends |
 install -m 0644 "$work/verified-source/debian/copyright" "$work/licenses/Dolphin-copyright"
 install -m 0644 "$work/verified-source/debian/openedr-activation.NOTICE" "$work/licenses/OpenEDR-patch-NOTICE"
 install -m 0644 "$work/verified-source/debian/openedr-activation.COPYING" "$work/licenses/OpenEDR-patch-GPL-2"
-grep -Fxq 'This software is subject to the terms of the Comodo Available Source License Agreement.' "$root/NOTICE.md"
+sed 's/\r$//' "$root/NOTICE.md" |
+    grep -Fxq 'This software is subject to the terms of the Comodo Available Source License Agreement.'
 install -m 0644 "$root/NOTICE.md" "$work/licenses/All-OS-OpenEDR-project-NOTICE.md"
 install -m 0644 "$root/LICENSE.md" "$work/licenses/All-OS-OpenEDR-project-LICENSE.md"
 name="all-os-openedr-dolphin-debian13-amd64-$version.tar.gz"
