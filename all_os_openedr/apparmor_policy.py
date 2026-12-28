@@ -157,8 +157,10 @@ def render_workspace_interpreters(folders, *, include_node=False, include_perl=F
             f"profile {name} {path} flags=({flags}) {{",
             "  allow all,",
             f"  /{{usr/,}}bin/{{sh,dash,python3,python3.13{node}}} ix,",
-            "}",
         ))
+        if standalone and name in ("all-os-openedr-workspace-client", "all-os-openedr-workspace-desktop"):
+            lines.append(STANDALONE_LAUNCH_TRANSITION)
+        lines.append("}")
     if standalone:
         # A system unit or the exact packaged launcher can select this profile.
         # Do not attach it to a general-purpose interpreter.
@@ -180,11 +182,13 @@ def parse_workspace_interpreters(profile):
         included = {"include_node": node, "include_perl": perl, "include_ruby": ruby,
                     "include_zsh": zsh, "include_java": java, "include_fish": fish}
         current = render_workspace_interpreters(folders, **included)
-        previous_standalone = current.replace(STANDALONE_LAUNCH_TRANSITION + "\n", "", 1)
+        transition = STANDALONE_LAUNCH_TRANSITION + "\n"
+        stock_only = "".join(current.rsplit(transition, 2))
+        previous_standalone = current.replace(transition, "")
         prior = render_workspace_interpreters(folders, standalone=False, **included)
         # The oldest generated profile lacked mediation for sealed ELF snapshots.
         legacy = prior.replace(",attach_disconnected,mediate_deleted)", ",attach_disconnected)", 1)
-        formats = (current, previous_standalone, prior, legacy)
+        formats = (current, stock_only, previous_standalone, prior, legacy)
         if java and not fish:
             formats += tuple(candidate.replace(f",{DEBIAN_AMD64_LOADER[1:]}", "", 1) for candidate in formats)
         if folders and any(profile in (candidate, candidate.replace(RECOVERY_TRANSITION_DENIAL + "\n", "", 1))

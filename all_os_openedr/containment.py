@@ -9,6 +9,7 @@ import io
 import json
 import os
 import platform
+import pwd
 import re
 import shlex
 import signal
@@ -23,11 +24,11 @@ from contextlib import ExitStack, suppress
 from datetime import datetime, timezone
 from pathlib import Path, PurePosixPath
 
-from .apparmor_policy import JAVA_RUNTIME_EXECUTABLE, trusted_file
+from .apparmor_policy import JAVA_RUNTIME_EXECUTABLE, WORKSPACE_STANDALONE, trusted_file
 from .containment_control import OperatorStopped, stop_control
 from .containment_records import CREATE_EVENT, LIVE_ANCHOR_FIELDS, public_fields
 from .executable import (
-    DEFAULT_SANDBOX_TMP_SIZE, MAX_EXECUTABLE_SIZE, SIGNED_CATALOG, SIGNED_CATALOG_EXPECTED,
+    DEFAULT_SANDBOX_TMP_SIZE, MAX_EXECUTABLE_SIZE, SHA256, SIGNED_CATALOG, SIGNED_CATALOG_EXPECTED,
     file_version, inspect_descriptor, is_type_2_appimage, read_catalog,
     read_catalog_payload, read_local_blocks, shared_catalog_target,
 )
@@ -1197,6 +1198,10 @@ def launch(options, event, *, delegated=False, reporter=None, streams=None, docu
                                   standalone=not delegated)
     if verdicts is None:
         return LAUNCH_FAILED
+    expected_catalog = getattr(options, "expected_native_catalog", None)
+    if expected_catalog is not None and event["openedr_executable_catalog_sha256"] != expected_catalog:
+        report(event, "blocked", "catalog_changed")
+        return LAUNCH_FAILED
     path = Path(options.program).resolve(strict=True)
     if volume_device is not None and not path.is_relative_to(root):
         report(event, "blocked", "execution_volume_mismatch")
@@ -1224,6 +1229,10 @@ def launch(options, event, *, delegated=False, reporter=None, streams=None, docu
         copy_fd = os.memfd_create("openedr-program", os.MFD_CLOEXEC | os.MFD_ALLOW_SEALING | MEMFD_NOEXEC)
         with os.fdopen(copy_fd, "w+b") as snapshot:
             event.update(inspect_descriptor(fd, snapshot=snapshot))
+            expected_digest = getattr(options, "expected_native_digest", None)
+            if expected_digest is not None and event.get("openedr_executable_sha256") != expected_digest:
+                report(event, "blocked", "native_file_changed")
+                return LAUNCH_FAILED
             if not check_verdict(event, verdicts, report, path=None if noexec else path):
                 return LAUNCH_FAILED
             if getattr(options, "require_trusted", False) and event["openedr_executable_verdict"] != "trusted":
@@ -1242,13 +1251,33 @@ def launch(options, event, *, delegated=False, reporter=None, streams=None, docu
                     verify_startup_catalog(options.catalog, event["openedr_executable_catalog_sha256"],
                                            local_expected=event.get("openedr_executable_local_blocks_sha256"),
                                            target=getattr(options, "catalog_target", None), standalone=True)
+                    if expected_digest is not None:
+                        from .launch_broker import read_policy
+
+                        if Path("/proc/self/attr/current").read_text().strip() != f"{WORKSPACE_STANDALONE} (enforce)":
+                            raise LaunchAuthorizationRejected("native_profile_unavailable")
+                        _, _, catalog, _, downloads = read_policy()
+                        uid = os.getuid()
+                        installed = downloads.get("desktop_native", {}).get(str(uid), {}).get(expected_digest)
+                        if (installed != str(path) or catalog != str(options.catalog)
+                                or uid in downloads.get("pending_uids", ())):
+                            raise LaunchAuthorizationRejected("launch_policy_changed")
                     if not trusted_location(path, metadata) or file_version(os.fstat(fd)) != file_version(metadata):
                         raise LaunchAuthorizationRejected("native_file_changed")
                 except LaunchAuthorizationRejected as error:
                     report({**event, "openedr_event_id": uuid.uuid4().hex}, "blocked", str(error))
                     return LAUNCH_FAILED
+                environment = os.environ
+                if expected_digest is not None:
+                    account = pwd.getpwuid(os.getuid())
+                    environment = {key: os.environ[key] for key in (
+                        "LANG", "LC_ALL", "LC_CTYPE", "WAYLAND_DISPLAY", "DBUS_SESSION_BUS_ADDRESS",
+                    ) if key in os.environ}
+                    environment.update(HOME=account.pw_dir, USER=account.pw_name, LOGNAME=account.pw_name,
+                                       PATH="/usr/bin:/bin", XDG_RUNTIME_DIR=f"/run/user/{account.pw_uid}",
+                                       XDG_SESSION_TYPE="wayland")
                 try:
-                    os.execve(fd, [str(path), *options.arguments], os.environ)
+                    os.execve(fd, [str(path), *options.arguments], environment)
                 except OSError:
                     report({**event, "openedr_event_id": uuid.uuid4().hex}, "blocked", "native_exec_failed")
                     return LAUNCH_FAILED
@@ -1297,6 +1326,8 @@ def main():
                              help="require containment for a staged program, including on a noexec execution volume")
     launch_mode.add_argument("--require-native", action="store_true",
                              help="require native approval for an administrator-controlled ELF")
+    parser.add_argument("--expected-native-digest", help=argparse.SUPPRESS)
+    parser.add_argument("--expected-native-catalog", help=argparse.SUPPRESS)
     parser.add_argument("--timeout", type=int, metavar="SECONDS", default=30)
     parser.add_argument("--allow-python", action="store_true", help="allow contained Debian Python 3.13 scripts")
     parser.add_argument("--allow-node", action="store_true", help="allow contained Debian Node.js scripts")
@@ -1312,6 +1343,10 @@ def main():
         parser.error("Run under a dedicated unprivileged account")
     if not options.program.is_absolute() or not Path(options.catalog).is_absolute():
         parser.error("Use absolute paths for the program and catalog")
+    if options.expected_native_digest is not None or options.expected_native_catalog is not None:
+        if not (options.require_native and SHA256.fullmatch(options.expected_native_digest or "")
+                and SHA256.fullmatch(options.expected_native_catalog or "")):
+            parser.error("A desktop approval requires paired SHA-256 identities and native-only mode")
     if options.contain_only and options.execution_volume is None:
         parser.error("--contain-only requires --execution-volume")
     if options.execution_volume is not None:
