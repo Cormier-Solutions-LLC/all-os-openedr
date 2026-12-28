@@ -1,0 +1,336 @@
+--- a/src/dolphinviewcontainer.cpp
++++ b/src/dolphinviewcontainer.cpp
+@@ -18,6 +18,7 @@
+ #include "filterbar/filterbar.h"
+ #include "global.h"
+ #include "kitemviews/kitemlistcontainer.h"
++#include "openedractivation.h"
+ #include "search/dolphinsearchbox.h"
+ #include "selectionmode/topbar.h"
+ #include "statusbar/dolphinstatusbar.h"
+@@ -729,6 +730,18 @@
+ 
+ void DolphinViewContainer::slotItemActivated(const KFileItem &item)
+ {
++    KFileItemList items;
++    items.append(item);
++    const auto modifiers = QGuiApplication::keyboardModifiers();
++    OpenedrActivation::open(this, items, [this, modifiers](const KFileItemList &nativeItems) {
++        openNativeItem(nativeItems.first(), modifiers);
++    }, [this](const QString &error) {
++        showMessage(error, KMessageWidget::Error);
++    });
++}
++
++void DolphinViewContainer::openNativeItem(const KFileItem &item, Qt::KeyboardModifiers modifiers)
++{
+     // It is possible to activate items on inactive views by
+     // drag & drop operations. Assure that activating an item always
+     // results in an active view.
+@@ -736,7 +749,6 @@
+ 
+     const QUrl &url = DolphinView::openItemAsFolderUrl(item, GeneralSettings::browseThroughArchives());
+     if (!url.isEmpty()) {
+-        const auto modifiers = QGuiApplication::keyboardModifiers();
+         // keep in sync with KUrlNavigator::slotNavigatorButtonClicked
+         if (modifiers & Qt::ControlModifier && modifiers & Qt::ShiftModifier) {
+             Q_EMIT activeTabRequested(url);
+@@ -760,6 +772,18 @@
+ 
+ void DolphinViewContainer::slotfileMiddleClickActivated(const KFileItem &item)
+ {
++    KFileItemList items;
++    items.append(item);
++    const auto modifiers = QGuiApplication::keyboardModifiers();
++    OpenedrActivation::open(this, items, [this, modifiers](const KFileItemList &nativeItems) {
++        openNativeAlternateItem(nativeItems.first(), modifiers);
++    }, [this](const QString &error) {
++        showMessage(error, KMessageWidget::Error);
++    });
++}
++
++void DolphinViewContainer::openNativeAlternateItem(const KFileItem &item, Qt::KeyboardModifiers modifiers)
++{
+     KService::List services = KApplicationTrader::queryByMimeType(item.mimetype());
+ 
+     int indexOfAppToOpenFileWith = 1;
+@@ -789,7 +813,6 @@
+     } else {
+         // If no 2nd service available, try to open archives in new tabs, regardless of the "Open archives as folder" setting.
+         const QUrl &url = DolphinView::openItemAsFolderUrl(item);
+-        const auto modifiers = QGuiApplication::keyboardModifiers();
+         if (!url.isEmpty()) {
+             // keep in sync with KUrlNavigator::slotNavigatorButtonClicked
+             if (modifiers & Qt::ShiftModifier) {
+@@ -804,9 +827,12 @@
+ void DolphinViewContainer::slotItemsActivated(const KFileItemList &items)
+ {
+     Q_ASSERT(items.count() >= 2);
+-
+-    KFileItemActions fileItemActions(this);
+-    fileItemActions.runPreferredApplications(items);
++    OpenedrActivation::open(this, items, [this](const KFileItemList &nativeItems) {
++        KFileItemActions fileItemActions(this);
++        fileItemActions.runPreferredApplications(nativeItems);
++    }, [this](const QString &error) {
++        showMessage(error, KMessageWidget::Error);
++    });
+ }
+ 
+ void DolphinViewContainer::showItemInfo(const KFileItem &item)
+--- a/src/dolphinviewcontainer.h
++++ b/src/dolphinviewcontainer.h
+@@ -411,6 +411,8 @@
+     void slotOpenUrlFinished(KJob *job);
+ 
+ private:
++    void openNativeItem(const KFileItem &item, Qt::KeyboardModifiers modifiers);
++    void openNativeAlternateItem(const KFileItem &item, Qt::KeyboardModifiers modifiers);
+     /**
+      * @return True if the URL protocol is a search URL (e. g. baloosearch:// or filenamesearch://).
+      */
+--- /dev/null
++++ b/src/openedractivation.h
+@@ -0,0 +1,242 @@
++// SPDX-License-Identifier: GPL-2.0-or-later
++
++#pragma once
++
++#include <KFileItem>
++#include <KLocalizedString>
++#include <QCoreApplication>
++#include <QMessageBox>
++#include <QProcess>
++#include <QRegularExpression>
++#include <QWidget>
++
++#include <functional>
++#include <grp.h>
++#include <unistd.h>
++#include <utility>
++
++namespace {
++
++bool openedrDesktopEnrolled()
++{
++    struct group entry;
++    struct group *group = nullptr;
++    char buffer[16384];
++    if (getgrnam_r("openedr-launch", &entry, buffer, sizeof buffer, &group) != 0) {
++        return true;
++    }
++    if (!group) {
++        return false;
++    }
++    if (getegid() == entry.gr_gid) {
++        return true;
++    }
++    const int count = getgroups(0, nullptr);
++    if (count < 0) {
++        return true;
++    }
++    QList<gid_t> groups(count);
++    if (getgroups(count, groups.data()) != count) {
++        return true;
++    }
++    return groups.contains(entry.gr_gid);
++}
++
++class OpenedrActivation final : public QObject
++{
++public:
++    using OpenNative = std::function<void(const KFileItemList &)>;
++    using ShowError = std::function<void(const QString &)>;
++
++    static void open(QWidget *parent, const KFileItemList &items, OpenNative native, ShowError error)
++    {
++        if (!openedrDesktopEnrolled()) {
++            native(items);
++            return;
++        }
++        auto *activation = new OpenedrActivation(parent, items, std::move(native), std::move(error));
++        activation->checkNext();
++    }
++
++private:
++    enum Route {
++        Intake = 0,
++        Native = 3,
++        Download = 4,
++        Script = 5,
++        Indirect = 6,
++        TextDocument = 9,
++        GraphicalDocument = 10,
++    };
++
++    struct ManagedItem {
++        int route;
++        QString path;
++        QString identity;
++    };
++
++    OpenedrActivation(QWidget *parent, KFileItemList items, OpenNative native, ShowError error)
++        : QObject(parent)
++        , m_parent(parent)
++        , m_items(std::move(items))
++        , m_native(std::move(native))
++        , m_error(std::move(error))
++    {
++    }
++
++    void refuse(const QString &message)
++    {
++        m_error(message);
++        deleteLater();
++    }
++
++    void checkNext()
++    {
++        while (m_index < m_items.size()) {
++            const KFileItem item = m_items.at(m_index++);
++            const QString selected = item.url().toLocalFile();
++            const QString target = item.targetUrl().toLocalFile();
++            if ((selected.isEmpty() && target.isEmpty()) || (item.isDir() && !item.isLink() && selected == target)) {
++                m_nativeItems.append(item);
++                continue;
++            }
++            const bool redirected = !target.isEmpty() && !selected.isEmpty() && target != selected;
++            const QString path = selected.isEmpty() ? target : selected;
++            const bool indirect = redirected || item.isLink() || path.endsWith(QLatin1String(".desktop"), Qt::CaseInsensitive);
++            QStringList arguments{QStringLiteral("--kill-after=1s"),
++                                  QStringLiteral("10s"),
++                                  QStringLiteral("/usr/bin/all-os-openedr-run"),
++                                  indirect ? QStringLiteral("--match-desktop-descriptor") : QStringLiteral("--match-desktop-activation"),
++                                  path};
++            if (redirected) {
++                arguments.append(target);
++            }
++
++            auto *selector = new QProcess(this);
++            selector->setStandardErrorFile(QProcess::nullDevice());
++            connect(selector, &QProcess::errorOccurred, this, [this](QProcess::ProcessError error) {
++                if (error == QProcess::FailedToStart) {
++                    refuse(i18n("OpenEDR could not start the desktop policy check."));
++                }
++            });
++            connect(selector, &QProcess::finished, this, [this, selector, item, path](int route, QProcess::ExitStatus status) {
++                const QByteArray reply = selector->readAllStandardOutput();
++                selector->deleteLater();
++                if (status != QProcess::NormalExit || !accept(item, path, route, reply)) {
++                    refuse(i18n("OpenEDR did not authorize the selected files to open."));
++                    return;
++                }
++                checkNext();
++            });
++            selector->start(QStringLiteral("/usr/bin/timeout"), arguments);
++            return;
++        }
++
++        for (const auto &item : std::as_const(m_managedItems)) {
++            launch(item);
++        }
++        if (!m_nativeItems.isEmpty()) {
++            m_native(m_nativeItems);
++        }
++        deleteLater();
++    }
++
++    bool accept(const KFileItem &item, const QString &path, int route, const QByteArray &output)
++    {
++        switch (route) {
++        case Native:
++            if (output.isEmpty()) {
++                m_nativeItems.append(item);
++                return true;
++            }
++            return false;
++        case Intake:
++            if (output.isEmpty()) {
++                m_managedItems.append({route, path, {}});
++                return true;
++            }
++            return false;
++        case Download:
++        case Script:
++        case TextDocument:
++        case GraphicalDocument: {
++            static const QRegularExpression identity(QStringLiteral("\\A[a-f0-9]{64}\\n\\z"));
++            const QString reply = QString::fromLatin1(output);
++            if ((route == TextDocument || route == GraphicalDocument) && m_items.size() != 1) {
++                return false;
++            }
++            if (identity.match(reply).hasMatch()) {
++                m_managedItems.append({route, path, reply.left(64)});
++                return true;
++            }
++            return false;
++        }
++        case Indirect:
++        default:
++            return false;
++        }
++    }
++
++    void launch(const ManagedItem &item)
++    {
++        QString program = QStringLiteral("/usr/lib/all-os-openedr/all-os-openedr-desktop-download");
++        QStringList args{QStringLiteral("--graphical")};
++        switch (item.route) {
++        case Intake:
++            args << QStringLiteral("--intake-only") << item.path;
++            break;
++        case Download:
++        case Script:
++            args << (item.route == Script ? QStringLiteral("--ordinary-script") : QStringLiteral("--ordinary-download")) << item.identity << item.path;
++            break;
++        case TextDocument:
++            program = QStringLiteral("/usr/bin/all-os-openedr-run");
++            args = {QStringLiteral("--run-desktop-document"), item.identity, item.path};
++            break;
++        case GraphicalDocument:
++            program = QStringLiteral("/usr/bin/all-os-openedr-run");
++            args = {QStringLiteral("--run-desktop-graphical-document"), QString::number(QCoreApplication::applicationPid()), item.identity, item.path};
++            break;
++        default:
++            return;
++        }
++        auto *process = new QProcess(m_parent);
++        const auto showError = m_error;
++        const bool text = item.route == TextDocument;
++        process->setStandardErrorFile(QProcess::nullDevice());
++        if (!text) {
++            process->setStandardOutputFile(QProcess::nullDevice());
++        }
++        connect(process, &QProcess::errorOccurred, m_parent, [process, showError](QProcess::ProcessError error) {
++            if (error == QProcess::FailedToStart) {
++                showError(i18n("OpenEDR could not start the contained application."));
++                process->deleteLater();
++            }
++        });
++        auto *parent = m_parent;
++        connect(process, &QProcess::finished, parent, [process, parent, showError, text](int status, QProcess::ExitStatus exitStatus) {
++            if (status != 0 || exitStatus != QProcess::NormalExit) {
++                showError(i18n("The contained application did not complete successfully."));
++            } else if (text) {
++                auto *message = new QMessageBox(parent);
++                message->setAttribute(Qt::WA_DeleteOnClose);
++                message->setTextFormat(Qt::PlainText);
++                message->setWindowTitle(i18n("OpenEDR contained document"));
++                message->setText(QString::fromUtf8(process->read(128 * 1024)));
++                message->open();
++            }
++            process->deleteLater();
++        });
++        process->start(program, args);
++    }
++
++    QWidget *m_parent;
++    const KFileItemList m_items;
++    const OpenNative m_native;
++    const ShowError m_error;
++    qsizetype m_index = 0;
++    KFileItemList m_nativeItems;
++    QList<ManagedItem> m_managedItems;
++};
++
++}
