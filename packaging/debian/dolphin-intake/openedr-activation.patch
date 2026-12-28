@@ -91,7 +91,7 @@
       */
 --- /dev/null
 +++ b/src/openedractivation.h
-@@ -0,0 +1,242 @@
+@@ -0,0 +1,270 @@
 +// SPDX-License-Identifier: GPL-2.0-or-later
 +
 +#pragma once
@@ -106,6 +106,7 @@
 +
 +#include <functional>
 +#include <grp.h>
++#include <memory>
 +#include <unistd.h>
 +#include <utility>
 +
@@ -167,6 +168,21 @@
 +        int route;
 +        QString path;
 +        QString identity;
++    };
++
++    struct LaunchOutput {
++        QByteArray text;
++        bool truncated = false;
++
++        void append(const QByteArray &chunk)
++        {
++            constexpr qsizetype limit = 128 * 1024;
++            text.append(chunk.right(limit));
++            truncated = truncated || chunk.size() > limit || text.size() > limit;
++            if (text.size() > limit) {
++                text.remove(0, text.size() - limit);
++            }
++        }
 +    };
 +
 +    OpenedrActivation(QWidget *parent, KFileItemList items, OpenNative native, ShowError error)
@@ -296,9 +312,16 @@
 +        }
 +        auto *process = new QProcess(m_parent);
 +        const auto showError = m_error;
-+        const bool text = item.route == TextDocument;
-+        process->setStandardErrorFile(QProcess::nullDevice());
-+        if (!text) {
++        const bool script = item.route == Script;
++        const bool capture = script || item.route == TextDocument;
++        const auto output = capture ? std::make_shared<LaunchOutput>() : nullptr;
++        if (capture) {
++            process->setProcessChannelMode(QProcess::MergedChannels);
++            connect(process, &QProcess::readyReadStandardOutput, m_parent, [process, output]() {
++                output->append(process->readAllStandardOutput());
++            });
++        } else {
++            process->setStandardErrorFile(QProcess::nullDevice());
 +            process->setStandardOutputFile(QProcess::nullDevice());
 +        }
 +        connect(process, &QProcess::errorOccurred, m_parent, [process, showError](QProcess::ProcessError error) {
@@ -308,15 +331,20 @@
 +            }
 +        });
 +        auto *parent = m_parent;
-+        connect(process, &QProcess::finished, parent, [process, parent, showError, text](int status, QProcess::ExitStatus exitStatus) {
++        connect(process, &QProcess::finished, parent, [process, parent, showError, output, script](int status, QProcess::ExitStatus exitStatus) {
 +            if (status != 0 || exitStatus != QProcess::NormalExit) {
 +                showError(i18n("The contained application did not complete successfully."));
-+            } else if (text) {
++            }
++            if (output) {
++                output->append(process->readAllStandardOutput());
++            }
++            if (output && (!output->text.isEmpty() || (status == 0 && exitStatus == QProcess::NormalExit))) {
 +                auto *message = new QMessageBox(parent);
 +                message->setAttribute(Qt::WA_DeleteOnClose);
 +                message->setTextFormat(Qt::PlainText);
-+                message->setWindowTitle(i18n("OpenEDR contained document"));
-+                message->setText(QString::fromUtf8(process->read(128 * 1024)));
++                message->setWindowTitle(script ? i18n("OpenEDR contained script") : i18n("OpenEDR contained document"));
++                const QString text = QString::fromUtf8(output->text);
++                message->setText(output->truncated ? i18n("Earlier output was omitted.\n\n%1", text) : text);
 +                message->open();
 +            }
 +            process->deleteLater();

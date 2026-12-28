@@ -2,7 +2,7 @@
 set -eu
 
 source_version=4:25.04.3-1+deb13u1
-package_version=$source_version+allosedr1
+package_version=$source_version+allosedr2
 selector_version=9
 patch_dir=$(CDPATH= cd -- "$(dirname -- "$0")" && pwd)
 
