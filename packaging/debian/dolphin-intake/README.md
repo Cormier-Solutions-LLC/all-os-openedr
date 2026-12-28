@@ -13,4 +13,12 @@ sh packaging/debian/dolphin-intake/build-local.sh ./dolphin-build
 
 The build produces Debian packages and their corresponding source in a new directory. The Dolphin package depends on OpenEDR and the desktop selector. Keep the matching Dolphin data and library packages together for testing.
 
+To prepare a versioned archive, pass the exact output directory reported by the build to the bundler.
+
+~~~sh
+sh packaging/debian/dolphin-intake/bundle.sh "$release_version" "$package_build_directory" ./dolphin-build
+~~~
+
+The archive contains the matching installation packages, corresponding Debian source, license notices, and a SHA-256 manifest.
+
 Test this candidate in a disposable Debian desktop. Use the Debian archive version of Dolphin and its matching packages to roll back the experiment. KDE session and offline protection qualification are tracked in [issue #631](https://github.com/Cormier-Solutions-LLC/all-os-openedr/issues/631).
