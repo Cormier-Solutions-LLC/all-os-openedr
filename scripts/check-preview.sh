@@ -46,6 +46,7 @@ from all_os_openedr.agent import PLUGINS
 from all_os_openedr.console_terminal import TerminalOutput, valid_dimensions
 from all_os_openedr.containment_records import LIVE_ANCHOR_FIELDS, public_fields
 from all_os_openedr.application_protocols import FTPRequests, HTTPRequests, PATH_LIMIT
+from all_os_openedr.dns_observations import DNSRequests
 from all_os_openedr.audit_rules import config_target, executable, login_uid, render_config_rules, render_rules
 from all_os_openedr.containment import AuditUnavailable, IMMUTABLE_SEALS, LAUNCH_FAILED, has_volume_approval, launch, launch_download, namespace_status, run_backend, sandbox_identity, script_runtime
 from all_os_openedr.containment import (
@@ -1457,6 +1458,62 @@ assert protocol_feed_xml.findtext("only-future-events") == "no"
 assert protocol_feed_xml.find("only-future-events").get("max-size") == "16MB"
 assert re.fullmatch(lifecycle_rules.findtext("rule[@id='110139']/field"), observed["openedr_event"])
 assert re.fullmatch(lifecycle_rules.findtext("rule[@id='110140']/field"), discontinuity["openedr_event"])
+def dns_frame(name, qtype=1, flags=0x0100, trailing=b""):
+    qname = b"".join(bytes([len(label)]) + label for label in name.split(b".")) + b"\0"
+    header = b"\x12\x34" + flags.to_bytes(2, "big") + b"\0\1" + b"\0" * 6
+    question = qname + qtype.to_bytes(2, "big") + b"\0\1"
+    body = header + question + trailing
+    return len(body).to_bytes(2, "big") + body
+
+
+dns = DNSRequests()
+a = dns_frame(b"Test.Example")
+aaaa = dns_frame(b"next.example", 28)
+assert list(dns.feed(0, a[:1])) == []
+assert list(dns.feed(0, a[1:17])) == []
+joined = list(dns.feed(0, a[17:] + aaaa))
+assert joined == [
+    {"openedr_dns_name": "test.example", "openedr_dns_type": "A"},
+    {"openedr_dns_name": "next.example", "openedr_dns_type": "AAAA"},
+]
+assert list(dns.feed(1, dns_frame(b"inbound.example"))) == []
+assert list(dns.feed(0, dns_frame(b"not-a-question.example", flags=0x8100))) == []
+assert list(dns.feed(0, dns_frame(b"other-type.example", 16))) == []
+large = dns_frame(b"large.example", trailing=b"x" * 8000)
+event, = dns.feed(0, large[:4096])
+assert event == {"openedr_dns_name": "large.example", "openedr_dns_type": "A"}
+assert len(dns.prefix) <= 271
+dns.skip(0, len(large) - 4096)
+assert list(dns.feed(0, a)) == joined[:1]
+for frame in (b"\0\x0b", a[:2] + a[2:14] + b"\xc0\x0c" + a[16:]):
+    try:
+        list(DNSRequests().feed(0, frame))
+    except ValueError:
+        pass
+    else:
+        raise AssertionError("Accepted invalid DNS frame")
+dns = DNSRequests()
+assert list(dns.feed(0, a[:4])) == []
+try:
+    dns.skip(0, 2)
+except ValueError:
+    pass
+else:
+    raise AssertionError("Accepted capture loss within a DNS question")
+protocol = ProtocolTrace("boot", "host", 100)
+packet.peer_port = 53
+assert protocol_feed(800, flags=SYN) == []
+assert protocol_feed(801, a[:1]) == []
+first_dns, second_dns = protocol_feed(802, a[1:] + aaaa)
+assert first_dns["openedr_event"] == "network.dns_query"
+assert first_dns["openedr_dns_name"] == "test.example"
+assert second_dns["openedr_dns_type"] == "AAAA"
+assert first_dns["openedr_network_transport"] == "tcp"
+assert first_dns["openedr_network_attribution"] == "socket_connect_actor"
+assert first_dns["openedr_file_actor_id"] == started["openedr_file_actor_id"]
+assert first_dns["openedr_network_socket_id"] == second_dns["openedr_network_socket_id"]
+assert first_dns["openedr_event_id"] != second_dns["openedr_event_id"]
+assert re.fullmatch(lifecycle_rules.findtext("rule[@id='110137']/field"), first_dns["openedr_event"])
 fixed_volume = Volume(Mount(51, "8:1", "/srv/fixed", "ext4", "/dev/sda1"), 8388609, "fixed-uuid", 101)
 usb_volume = Volume(Mount(52, "8:2", "/srv/USB volume", "ext4", "/dev/sdb1"), 8388610, "usb-uuid", 102, "media-id")
 transfer = TransferTrace(fixed_volume, usb_volume, "boot", "host")

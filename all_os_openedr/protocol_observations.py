@@ -1,4 +1,4 @@
-"""Collect process-attributed HTTP and FTP metadata from Linux TCP streams."""
+"""Collect process-attributed HTTP, FTP, and DNS metadata from Linux TCP streams."""
 
 import ctypes as c
 import errno
@@ -12,6 +12,7 @@ from contextlib import ExitStack
 from pathlib import Path
 
 from .application_protocols import FTPRequests, HTTPRequests
+from .dns_observations import DNS_PORT, DNSRequests
 from .evidence_log import exclusive_log, rotate_evidence
 from .ima_audit import append
 from .network_trace import LOG_BACKUPS, LOG_MAX_BYTES, NetworkTrace, ObservationBudget, identity
@@ -51,7 +52,7 @@ class Packet(c.Structure):
         if (
             header.cookie == 0 or header.stamp == 0 or header.ip_version not in {4, 6}
             or not 0 < header.actor.connected <= header.stamp
-            or header.peer_port not in {21, 80} or header.local_port == 0
+            or header.peer_port not in {21, DNS_PORT, 80} or header.local_port == 0
             or header.incoming not in {0, 1} or header.flags & ~SYN
             or header.captured != len(data) or header.length < len(data)
         ):
@@ -102,7 +103,8 @@ class Flow:
     def __init__(self, packet):
         self.endpoint = packet.tuple()
         self.uid = packet.actor.uid
-        self.parser = HTTPRequests() if packet.peer_port == 80 else FTPRequests()
+        self.parser = {21: FTPRequests, DNS_PORT: DNSRequests, 80: HTTPRequests}[packet.peer_port]()
+        self.event_type = "network.dns_query" if packet.peer_port == DNS_PORT else "network.application_request"
         self.streams = (Stream(), Stream())
         self.emitted = 0
 
@@ -119,6 +121,8 @@ class ProtocolTrace(NetworkTrace):
             self.flows.pop(CLOSED_SOCKET.unpack(raw), None)
             return
         packet, payload = Packet.unpack(raw)
+        if packet.peer_port == DNS_PORT and packet.incoming:
+            return
         socket_key = packet.cookie, packet.actor.connected
         flow = self.flows.get(socket_key)
         if flow is None:
@@ -139,7 +143,7 @@ class ProtocolTrace(NetworkTrace):
                 local, local_port, peer, peer_port = flow.endpoint
                 who = packet.actor
                 yield {
-                    **self.event("network.application_request",
+                    **self.event(flow.event_type,
                                  f"{packet.cookie}:{who.connected}:{packet.stamp}:{flow.emitted}"),
                     **self.actor(packet.stamp, who.netns, who.pid, who.uid, who.born, bytes(who.comm)),
                     "openedr_network_socket_id": identity(f"{self.boot_id}:socket-cookie:{packet.cookie}:{who.connected}"),
