@@ -3984,7 +3984,7 @@ with patch("all_os_openedr.launch_broker.PEER", SimpleNamespace(size=struct.calc
         service(worker, intake_only=True)
         assert receive_message(peer, 1)["exit_code"] == 0
         snapshot.assert_called_once_with(policy["filesystem"], policy["uuid"], "downloads/alex", intake_path, 1000,
-                                         identity=None, require_executable=False)
+                                         identity=None, require_executable=False, appimage_limit=MAX_EXECUTABLE_SIZE)
         assert run_download.call_args.args[0] == "sealed"
     shell_request = {**intake_request, "intake_shell": True, "interactive": True, "split_output": True,
                      "terminal_selection": "a" * 64}
@@ -4004,7 +4004,7 @@ with patch("all_os_openedr.launch_broker.PEER", SimpleNamespace(size=struct.calc
             send_message(peer, shell_request)
             service(worker, intake_only=True)
             opened.assert_called_once_with(policy["filesystem"], policy["uuid"], "downloads/alex", intake_path, 1000,
-                                           identity="a" * 64, require_executable=True)
+                                           identity="a" * 64, require_executable=True, appimage_limit=MAX_EXECUTABLE_SIZE)
             if interpreter == "blocked":
                 assert receive_message(peer, 1)["reason"] == "invalid_download_intake"
                 run_download.assert_not_called()
