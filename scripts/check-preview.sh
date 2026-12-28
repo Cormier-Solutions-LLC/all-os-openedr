@@ -2640,6 +2640,28 @@ tree["events"][0]["openedr_kernel_monotonic_ns"] = 48
 timeline, unattributed = containment_lookup.timeline_events(tree, activity)
 assert unattributed == 1 and "openedr_process_id" not in next(row for row in timeline if row["openedr_kernel_monotonic_ns"] == 47)
 
+parent_id, child_id = "c" * 64, "d" * 64
+child_fork = {**birth, "openedr_pid": 72, "openedr_process_id": child_id,
+              "openedr_parent_pid": 71, "openedr_parent_process_id": parent_id,
+              "openedr_kernel_monotonic_ns": 30}
+parent_exec = {**birth, "openedr_event": "process.exec", "openedr_process_id": parent_id,
+               "openedr_kernel_monotonic_ns": 15}
+launch_activity = [{**activity[0], "openedr_kernel_monotonic_ns": stamp} for stamp in (24, 35)]
+for fork, extra_events, expected in (
+    (child_fork, [], [parent_id, None]),
+    ({**child_fork, "openedr_parent_pid": 73}, [], [None, None]),
+    ({**child_fork, "openedr_parent_process_id": old_lifetime}, [], [None, None]),
+    (child_fork, [{**parent_exec, "openedr_event": "process.task_exit", "openedr_thread_group_leader": True,
+                   "openedr_kernel_monotonic_ns": 20}], [None, None]),
+):
+    live_tree = {"processes": [
+        {**birth, "openedr_process_id": parent_id, "openedr_kernel_monotonic_ns": 10}, fork,
+    ], "events": [parent_exec, *extra_events]}
+    timeline, unattributed = containment_lookup.timeline_events(live_tree, launch_activity)
+    assert [row.get("openedr_process_id") for row in timeline
+            if row["openedr_event"] == "executable.sandbox_activity"] == expected
+    assert unattributed == expected.count(None)
+
 network = parse_sandbox_activity(b"17 302 1065000 41 -1\n", "endpoint", boot, 999)
 assert network["openedr_containment_activity_class"] == "network"
 assert network["openedr_containment_activity_result"] == "failed"

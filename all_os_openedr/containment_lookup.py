@@ -279,6 +279,7 @@ def timeline_events(tree, activity):
         if birth is not None and pid is not None:
             lifetimes[process["openedr_process_id"]] = (pid, birth, birth)
 
+    leader_exits = set()
     for event in tree["events"]:
         process_id = event.get("openedr_process_id")
         stamp = positive_integer(event.get(MONOTONIC))
@@ -286,6 +287,19 @@ def timeline_events(tree, activity):
             pid, birth, last_seen = lifetimes[process_id]
             if event.get("openedr_pid") == pid:
                 lifetimes[process_id] = (pid, birth, max(last_seen, stamp))
+                if event.get("openedr_event") == "process.task_exit" and event.get("openedr_thread_group_leader") is True:
+                    leader_exits.add(process_id)
+
+    # A child's fork witnesses the parent identity recorded by the collector.
+    # Stop at that timestamp so later events still require lifecycle evidence.
+    for child in tree["processes"]:
+        parent_id = child.get("openedr_parent_process_id")
+        stamp = positive_integer(child.get(MONOTONIC))
+        if parent_id not in lifetimes or parent_id in leader_exits or stamp is None:
+            continue
+        pid, birth, last_seen = lifetimes[parent_id]
+        if child.get("openedr_parent_pid") == pid and child["openedr_process_id"] != parent_id:
+            lifetimes[parent_id] = (pid, birth, max(last_seen, stamp))
 
     by_pid = defaultdict(list)
     for process_id, (pid, birth, last_seen) in lifetimes.items():
