@@ -1252,6 +1252,9 @@ def launch(options, event, *, delegated=False, reporter=None, streams=None, docu
                 except OSError:
                     report({**event, "openedr_event_id": uuid.uuid4().hex}, "blocked", "native_exec_failed")
                     return LAUNCH_FAILED
+            if getattr(options, "require_native", False):
+                report(event, "blocked", "native_approval_required")
+                return LAUNCH_FAILED
             return contain_snapshot(snapshot, options, event, report, delegated=delegated, streams=streams,
                                     documents=documents, export=export, cancelled=cancelled, libraries=libraries,
                                     display=display)
@@ -1289,8 +1292,11 @@ def main():
     parser.add_argument("--catalog", required=True, help="administrator-owned SHA-256 verdict catalog")
     parser.add_argument("--execution-volume", nargs=2, metavar=("MOUNT", "UUID"),
                         help="bind launches to a dedicated ext4 execution volume and require IMA approval for native execution")
-    parser.add_argument("--contain-only", action="store_true",
-                        help="require containment for a staged program, including on a noexec execution volume")
+    launch_mode = parser.add_mutually_exclusive_group()
+    launch_mode.add_argument("--contain-only", action="store_true",
+                             help="require containment for a staged program, including on a noexec execution volume")
+    launch_mode.add_argument("--require-native", action="store_true",
+                             help="require native approval for an administrator-controlled ELF")
     parser.add_argument("--timeout", type=int, metavar="SECONDS", default=30)
     parser.add_argument("--allow-python", action="store_true", help="allow contained Debian Python 3.13 scripts")
     parser.add_argument("--allow-node", action="store_true", help="allow contained Debian Node.js scripts")

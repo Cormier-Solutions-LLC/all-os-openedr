@@ -431,6 +431,8 @@ Install `bubblewrap` and `python3-seccomp` on Debian 13 amd64. Configure a dedic
 
 Keep the service arguments and native environment under administrator control. Approve native execution only for applications that load administrator-controlled code. Keep interpreters and programs that accept user-supplied code out of the native approval catalog for this service.
 
+For a service that requires native execution, add `--require-native` to `all-os-openedr-launch`. The launcher requires a trusted catalog verdict for an administrator-controlled ELF and applies the existing startup checks. If the file is ineligible for native execution, the launch stops before starting a sandbox. An explicit catalog denial still records `catalog_denied`.
+
 The standalone launcher sets the kernel's `no_new_privs` bit before loading policy or starting a workload. If the kernel refuses it, the launch is blocked and the decision records `no_new_privileges_unavailable`. Approved native launches and sandbox descendants inherit the bit. Keep `NoNewPrivileges=yes` in the service unit to cover its startup. [Linux no new privileges](https://manpages.debian.org/trixie/manpages-dev/PR_SET_NO_NEW_PRIVS.2const.en.html)
 
 For an endpoint using [signed executable policy](#apply-a-signed-executable-verdict-policy), point the standalone service at `/etc/all-os-openedr-executable-verdicts.json`. The launcher reads the endpoint target and expected digest published by the signed policy installer. An enrolled service blocks launch if the target or digest is unavailable, the catalog fails either check, or the catalog reverts to the unsigned format. A separate administrator-owned local catalog can still use schema 1. Use the signed policy installer and the shared path for signed catalogs.
