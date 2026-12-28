@@ -2588,6 +2588,49 @@ with patch.object(containment_lookup, "retained_records", side_effect=[
     assert [node["openedr_process_id"] for node in local_tree["processes"]] == [root_id, child_id, grandchild_id]
     assert len(local_tree["events"]) == 1 and "openedr_executable_path" not in local_tree["events"][0]
 
+older = {**local_events[0], "openedr_kernel_monotonic_ns": 999999}
+retained_lifecycles = [*local_events, *([older] * 8)]  # Delivery order can differ from kernel order.
+
+
+def bounded_lifecycles(_path, matches, limit, **_kwargs):
+    selected = [row for row in retained_lifecycles if matches(row)]
+    return selected[-limit:], len(selected) > limit
+
+
+with patch.object(containment_lookup, "retained_records", side_effect=bounded_lifecycles), \
+        patch.object(containment_lookup, "LIFECYCLE_LIMIT", 5):
+    scoped = containment_lookup.launch_processes(launch_id, [local_anchor], False, containment_lookup.LIFECYCLE_LOG)
+    assert scoped["status"] == "observed" and not scoped["partial"] and len(scoped["processes"]) == 3
+    retained_lifecycles.append({**gap, "openedr_kernel_monotonic_ns": 999998})
+    with_gap = containment_lookup.launch_processes(launch_id, [local_anchor], False, containment_lookup.LIFECYCLE_LOG)
+    assert with_gap["status"] == "observed" and with_gap["partial"] and len(with_gap["processes"]) == 3
+
+with TemporaryDirectory() as directory:
+    scope = "endpoint", boot, 1000000
+    old_record = {**older, "openedr_source": "all-os-openedr"}
+    new_record = {**local_events[0], "openedr_source": "all-os-openedr"}
+    gap_record = {**gap, "openedr_source": "all-os-openedr"}
+    limit = max(len(json.dumps(row, separators=(",", ":"))) + 1 for row in (old_record, new_record, gap_record))
+    for mode in ("bounded", "gap", "previous_writer", "changed"):
+        output = Path(directory) / mode
+        sink = RotatingJsonLines(output, lifecycle=True)
+        sink.MAX_BYTES = limit
+        first = gap_record if mode == "gap" else old_record
+        sink.write([first])
+        if mode == "previous_writer":
+            sink = RotatingJsonLines(output, lifecycle=True)
+            sink.MAX_BYTES = limit
+        sink.write([new_record])
+        if mode == "changed":
+            with output.with_name(output.name + ".1").open("ab") as segment:
+                segment.write(b"{broken}\n")
+        with patch.object(containment_lookup, "trusted", side_effect=lambda metadata, owner: not metadata.st_mode & 0o022):
+            found, partial = containment_lookup.retained_records(output, lambda event: True, 8, lifecycle=scope)
+            expected = [new_record] if mode == "bounded" else [first, new_record]
+            assert found == expected and partial == (mode == "changed")
+            unfiltered, _ = containment_lookup.retained_records(output, lambda event: True, 8, raw=True)
+            assert [row for row, _ in unfiltered] == [first, new_record]
+
 live_anchor = public_fields({**local_anchor, "openedr_event_id": "8" * 32,
                              "openedr_containment_audit_session": 17}, LIVE_ANCHOR_FIELDS)
 with patch.object(containment_lookup, "read_control_record", return_value=live_anchor):
