@@ -100,8 +100,7 @@ jobs:
       github.actor_id == '7140126' && github.triggering_actor == 'cormierconsulting' &&
       vars.BETA_FLEET_CLUSTER == 'local-proxmox' &&
       vars.BETA_FLEET_CLUSTER_UID != '' && needs.candidate.outputs.beta_commit != ''
-    runs-on:
-      group: cormier-runners
+    runs-on: cormier-runners
     environment: beta
     timeout-minutes: 14
     permissions: { contents: read }
@@ -136,8 +135,7 @@ jobs:
       github.event_name == 'push' &&
       github.actor_id == '7140126' && github.triggering_actor == 'cormierconsulting' &&
       vars.PRODUCTION_RELEASE_HOLD != 'true'
-    runs-on:
-      group: cormier-runners
+    runs-on: cormier-runners
     environment: production
     timeout-minutes: 10
     permissions: { contents: write }
