@@ -711,6 +711,17 @@ def sandbox(snapshot, arguments, timeout, script, on_created, *, streams=None, d
                 bootstrap = (f"import runpy, sys; sys.path.insert(0, {PROGRAM!r}); "
                              "runpy.run_module(sys.argv.pop(1), run_name='__main__', alter_sys=True)")
                 entrypoint.extend(("-c", bootstrap, script[1][1]))
+            elif script[1] == ("source-file",):
+                bootstrap = (
+                    "import sys as _sys\n"
+                    "from importlib.machinery import SourceFileLoader as _SourceFileLoader\n"
+                    f"__file__ = _sys.argv[0] = {PROGRAM!r}\n"
+                    "__loader__ = _SourceFileLoader('__main__', __file__)\n"
+                    "__package__ = __spec__ = __cached__ = None\n"
+                    "del _sys, _SourceFileLoader\n"
+                    "exec(compile(open(__file__, 'rb').read(), __file__, 'exec'))"
+                )
+                entrypoint.extend(("-c", bootstrap))
             elif source_stdin:
                 if script[1][1]:
                     entrypoint.append(script[1][1])
@@ -1048,7 +1059,7 @@ def check_verdict(event, verdicts, report, *, path=None):
 
 
 def contain_snapshot(snapshot, options, event, report, *, delegated, streams=None, documents=(), export=None,
-                     cancelled=None, libraries=(), display=None, member_digests=()):
+                     cancelled=None, libraries=(), display=None, member_digests=(), python_source_only=False):
     x11 = getattr(options, "x11", False)
     if x11 and (display is None or event["openedr_executable_format"] != "elf"):
         report(event, "blocked", "unsupported_x11_application")
@@ -1077,6 +1088,9 @@ def contain_snapshot(snapshot, options, event, report, *, delegated, streams=Non
         if script[0] == "python3.13" and not options.allow_python:
             report(event, "blocked", "interpreter_not_allowed")
             return LAUNCH_FAILED
+        if script[0] == "python3.13" and python_source_only and script[1] in ((), ("-u",)):
+            # Keep Python's automatic archive loader exclusive to inputs the broker verified as archives.
+            script = ("python3.13", ("source-file",))
         if script[0] == "node" and not getattr(options, "allow_node", False):
             report(event, "blocked", "interpreter_not_allowed")
             return LAUNCH_FAILED
@@ -1243,7 +1257,7 @@ def launch_download(snapshot, options, event, *, reporter, streams=None, documen
                 return LAUNCH_FAILED
     return contain_snapshot(snapshot, options, event, reporter, delegated=True, streams=streams, documents=documents,
                             export=export, cancelled=cancelled, libraries=libraries, display=display,
-                            member_digests=member_digests)
+                            member_digests=member_digests, python_source_only=archive_start is None)
 
 
 def launch(options, event, *, delegated=False, reporter=None, streams=None, documents=(), export=None, cancelled=None,

@@ -4350,6 +4350,7 @@ with TemporaryDirectory() as directory:
                     patch("all_os_openedr.containment.contain_snapshot", return_value=17) as contain:
                 assert launch_download(snapshot, options, {}, reporter=Mock()) == 17
                 assert contain.call_args.kwargs["member_digests"] == set(members.values())
+                assert contain.call_args.kwargs["python_source_only"] is False
             with patch("all_os_openedr.containment.load_launch_catalog", return_value={helper_digest: "untrusted"}), \
                     patch("all_os_openedr.containment.contain_snapshot") as contain:
                 report = Mock()
@@ -4357,6 +4358,13 @@ with TemporaryDirectory() as directory:
                 contain.assert_not_called()
                 assert report.call_args.args[1:] == ("blocked", "catalog_denied")
                 assert report.call_args.kwargs["openedr_python_archive_denied_sha256"] == helper_digest
+    with sealed_snapshot("python-source-preview", (b"print('ordinary script')\n",)) as snapshot, \
+            patch("all_os_openedr.containment.load_launch_catalog", return_value={}), \
+            patch("all_os_openedr.containment.contain_snapshot", return_value=17) as contain:
+        options = SimpleNamespace(catalog=None, script_operand="python3.13")
+        assert launch_download(snapshot, options, {}, reporter=Mock()) == 17
+        assert contain.call_args.kwargs["python_source_only"] is True
+        assert contain.call_args.kwargs["member_digests"] == set()
     for entry in ("readme.txt", "__main__.pyc"):
         archive = BytesIO()
         with zipfile.ZipFile(archive, "w") as output:
