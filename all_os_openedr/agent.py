@@ -14,7 +14,7 @@ from contextlib import ExitStack
 from datetime import datetime, timezone
 from pathlib import Path
 
-from .evidence_log import exclusive_log, rotate_evidence
+from .evidence_log import LifecycleRange, exclusive_log, rotate_evidence
 from .executable import ExecutableOpen
 from .file_provenance import FileProvenance
 from .plugins import API_VERSION, Plugin, Registry
@@ -82,11 +82,12 @@ class RotatingJsonLines:
     MAX_BYTES = 16 * 1024 * 1024
     BACKUPS = 3
 
-    def __init__(self, output):
+    def __init__(self, output, *, lifecycle=False):
         output = Path(output)
         self.output = output.parent.resolve(strict=True) / output.name
         self.owner = os.geteuid()
         self.lock = self.output.with_name(f"{self.output.name}.lock")
+        self.lifecycle = LifecycleRange() if lifecycle else None
 
     def open_segment(self, stack):
         flags = os.O_WRONLY | os.O_APPEND | os.O_CREAT | os.O_NOFOLLOW | os.O_NONBLOCK | os.O_CLOEXEC
@@ -95,6 +96,8 @@ class RotatingJsonLines:
         if (not stat.S_ISREG(metadata.st_mode) or metadata.st_uid != self.owner
                 or metadata.st_mode & 0o022 or metadata.st_nlink != 1):
             raise ValueError("Expected a protected regular log file owned by its writer")
+        if self.lifecycle is not None:
+            self.lifecycle.opened(metadata)
         return stream, metadata.st_size
 
     def write(self, events):
@@ -107,11 +110,17 @@ class RotatingJsonLines:
                 if len(record) > self.MAX_BYTES:
                     raise ValueError("Event exceeds the log segment size")
                 if size + len(record) > self.MAX_BYTES:
+                    if self.lifecycle is not None:
+                        self.lifecycle.finished(stream, size, rotated=True)
                     stack.close()
                     rotate_evidence(self.output, len(record), self.MAX_BYTES, self.BACKUPS)
                     stream, size = self.open_segment(stack)
                 stream.write(record)
                 size += len(record)
+                if self.lifecycle is not None:
+                    self.lifecycle.record(event)
+            if self.lifecycle is not None:
+                self.lifecycle.finished(stream, size)
 
 
 PLUGINS = Registry({
@@ -154,7 +163,9 @@ def main():
         if options.executable_catalog is not None:
             collector_options["executable_catalog"] = options.executable_catalog
         collector = PLUGINS.create(options.collector, "collector", **collector_options)
-        sink = PLUGINS.create(options.sink, "sink", output=options.output)
+        sink_options = {"lifecycle": True} if (options.sink, options.collector) == (
+            "rotating-json-lines", "linux-proc-connector") else {}
+        sink = PLUGINS.create(options.sink, "sink", output=options.output, **sink_options)
         stream = getattr(collector, "stream", None)
         if callable(stream):
             if options.once:

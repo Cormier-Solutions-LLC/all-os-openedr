@@ -15,6 +15,7 @@ from .containment_records import (
     ACTIVITY_FIELDS, AUDIT_BOUNDARIES, CONTAINMENT_EVENTS, CONTAINMENT_FIELDS, CREATE_EVENT, DECISION_EVENT,
     LIVE_ANCHOR_FIELDS, MAX_ACTIVITY, activity_window, public_fields,
 )
+from .evidence_log import LIFECYCLE_KINDS, lifecycle_segment_precedes, segment_state
 from .process_tree import BOOT_ID, MONOTONIC, PROCESS_FIELDS, empty_tree, positive_integer, trace_process_tree
 from .sandbox_audit import LOG as ACTIVITY_LOG, LOG_BACKUPS, LOG_MAX_BYTES
 
@@ -39,7 +40,7 @@ def identity(metadata):
     return metadata.st_dev, metadata.st_ino
 
 
-def retained_records(path, matches, limit, *, private=False, raw=False):
+def retained_records(path, matches, limit, *, private=False, raw=False, lifecycle=None):
     records, partial = deque(maxlen=limit), False
     flags = os.O_RDONLY | os.O_NOFOLLOW | os.O_CLOEXEC
     with ExitStack() as handles:
@@ -72,13 +73,17 @@ def retained_records(path, matches, limit, *, private=False, raw=False):
             if not trusted(metadata, owner) or not stat.S_ISREG(metadata.st_mode) or metadata.st_nlink != 1:
                 raise ValueError("Evidence must be a regular file with one link and owner-only writes")
             segments[name] = source, metadata
-        seen = set()
-        for source, metadata in segments.values():
+        seen, skipped = set(), {}
+        for name, (source, metadata) in segments.items():
             key = identity(metadata)
             if key in seen:
                 partial = True
                 continue
             seen.add(key)
+            if (lifecycle is not None and name != path.name and metadata.st_size <= LOG_MAX_BYTES
+                    and lifecycle_segment_precedes(source, metadata, *lifecycle)):
+                skipped[name] = segment_state(metadata)
+                continue
             size = min(metadata.st_size, LOG_MAX_BYTES)
             offset = metadata.st_size - size
             source.seek(offset)
@@ -105,11 +110,14 @@ def retained_records(path, matches, limit, *, private=False, raw=False):
                     records.append((event, line) if raw else event)
         for name in names:
             try:
-                current = identity(os.stat(name, dir_fd=directory, follow_symlinks=False))
+                metadata = os.stat(name, dir_fd=directory, follow_symlinks=False)
             except FileNotFoundError:
-                current = None
+                metadata = None
+            current = identity(metadata) if metadata is not None else None
             previous = identity(segments[name][1]) if name in segments else None
             partial |= current != previous
+            if name in skipped and metadata is not None:
+                partial |= segment_state(metadata) != skipped[name]
     return list(records), partial
 
 
@@ -275,10 +283,19 @@ def launch_processes(launch_id, launches, partial, lifecycle_log):
         return {**empty_tree(launch_id, "creation_unavailable"), "partial": partial}
     recovered = anchor is decision
     host, boot = anchor.get("openedr_host"), anchor.get("openedr_boot_id")
-    lifecycle, lifecycle_partial = retained_records(lifecycle_log, lambda event:
-        event.get("openedr_host") == host and event.get("openedr_boot_id") == boot
-        and event.get("openedr_event") in {"process.fork", "process.exec", "process.task_exit", "process.stream_gap"},
-        LIFECYCLE_LIMIT, private=True)
+    start = positive_integer(anchor.get("openedr_containment_fork_after_ns")) or 0
+
+    def relevant_lifecycle(event):
+        if event.get("openedr_host") != host or event.get("openedr_boot_id") != boot:
+            return False
+        kind = event.get("openedr_event")
+        if kind == "process.stream_gap":
+            return True
+        stamp = positive_integer(event.get(MONOTONIC))
+        return kind in LIFECYCLE_KINDS and (stamp is None or stamp >= start)
+
+    lifecycle, lifecycle_partial = retained_records(
+        lifecycle_log, relevant_lifecycle, LIFECYCLE_LIMIT, private=True, lifecycle=(host, boot, start))
 
     def find(limit, exact, *, terms=(), window=None, ordered=False):
         matched = [event for event in lifecycle

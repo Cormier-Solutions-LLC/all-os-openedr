@@ -570,6 +570,8 @@ Containment audit records include `ptrace`, `process_vm_readv`, and `process_vm_
 
 With both lifecycle and containment audit collection enabled, use `--timeline` to inspect process starts, execs, exits, and redacted audit activity in kernel timestamp order. The launch decision appears separately with both source statuses. The command assigns a process ID to an audit event only when its PID and timestamp match exactly one observed lifetime. A child's recorded fork can confirm that its identified parent was still running at the time of the fork. Operations past the last observation count under `unattributed_activity`, including some operations from processes that are still running. The existing per-source result caps and evidence gap indicators apply.
 
+The local lifecycle lookup excludes process records with a verified kernel timestamp before the recorded launch window. The collector summarizes newly rotated log files so the lookup can skip closed segments with no matching lifecycle evidence. It scans older segments and segments with missing or outdated summaries normally. Stream gap markers still inform the timeline's `partial` indicator, including gaps that occurred before the launch. The JSON log format and Wazuh input stay the same.
+
 ```sh
 sudo all-os-openedr-containment-evidence LAUNCH_ID --timeline
 ```
