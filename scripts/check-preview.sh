@@ -2866,10 +2866,11 @@ assert write_attempt["openedr_containment_activity_errno"] == 2
 assert parse_sandbox_activity(b"17 302 1067000 257 -2 4\n", "endpoint", boot, 999) is None
 for probe, operation in (
     (76, "truncate"), (77, "ftruncate"), (82, "rename"), (83, "mkdir"), (84, "rmdir"),
-    (87, "unlink"), (90, "chmod"), (91, "fchmod"),
+    (86, "link"), (87, "unlink"), (88, "symlink"), (90, "chmod"), (91, "fchmod"),
     (188, "setxattr"), (189, "lsetxattr"), (190, "fsetxattr"),
     (197, "removexattr"), (198, "lremovexattr"), (199, "fremovexattr"),
-    (258, "mkdirat"), (263, "unlinkat"), (264, "renameat"), (268, "fchmodat"),
+    (258, "mkdirat"), (263, "unlinkat"), (264, "renameat"), (265, "linkat"),
+    (266, "symlinkat"), (268, "fchmodat"),
     (316, "renameat2"), (452, "fchmodat2"),
 ):
     for outcome in (0, -2):
