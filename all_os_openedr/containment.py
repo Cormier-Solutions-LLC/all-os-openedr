@@ -1242,6 +1242,8 @@ def launch(options, event, *, delegated=False, reporter=None, streams=None, docu
                     verify_startup_catalog(options.catalog, event["openedr_executable_catalog_sha256"],
                                            local_expected=event.get("openedr_executable_local_blocks_sha256"),
                                            target=getattr(options, "catalog_target", None), standalone=True)
+                    if not trusted_location(path, metadata) or file_version(os.fstat(fd)) != file_version(metadata):
+                        raise LaunchAuthorizationRejected("native_file_changed")
                 except LaunchAuthorizationRejected as error:
                     report({**event, "openedr_event_id": uuid.uuid4().hex}, "blocked", str(error))
                     return LAUNCH_FAILED
