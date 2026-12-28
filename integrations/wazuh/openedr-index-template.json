@@ -1,7 +1,7 @@
 {
   "index_patterns": ["openedr-alerts-v1-*"],
   "priority": 200,
-  "version": 34,
+  "version": 35,
   "template": {
     "mappings": {
       "dynamic": false,
@@ -163,6 +163,7 @@
             "openedr_containment_pid_namespace": {"type": "long"},
             "openedr_containment_monitor_pid": {"type": "long"},
             "openedr_containment_fork_after_ns": {"type": "long"},
+            "openedr_containment_audit_loss_after_ns": {"type": "long"},
             "openedr_containment_fork_before_ns": {"type": "long"},
             "openedr_containment_audit_session": {"type": "long"},
             "openedr_containment_activity_operation": {"type": "keyword"},

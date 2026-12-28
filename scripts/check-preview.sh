@@ -44,7 +44,7 @@ from all_os_openedr.apparmor_policy import (
 )
 from all_os_openedr.agent import PLUGINS, RotatingJsonLines
 from all_os_openedr.console_terminal import TerminalOutput, valid_dimensions
-from all_os_openedr.containment_records import LIVE_ANCHOR_FIELDS, public_fields
+from all_os_openedr.containment_records import AUDIT_BOUNDARIES, AUDIT_LOSS_START, AUDIT_LOST, LIVE_ANCHOR_FIELDS, public_fields
 from all_os_openedr.application_protocols import FTPRequests, HTTPRequests, PATH_LIMIT
 from all_os_openedr.dns_observations import DNSRequests
 from all_os_openedr.audit_rules import config_target, executable, login_uid, render_config_rules, render_rules
@@ -2460,8 +2460,8 @@ with TemporaryDirectory() as directory:
         launch_log.write_bytes(decision_line + b"{incomplete")
         refused(created_id)
 
-        started, stopped = containment_lookup.AUDIT_BOUNDARIES
-        stop_id, restart_id, unrelated_id = "4" * 64, "5" * 64, "6" * 64
+        started, stopped = AUDIT_BOUNDARIES
+        stop_id, restart_id, unrelated_id, loss_id = (digit * 64 for digit in "4567")
         closed = json_line(decision, decision_id, openedr_kernel_monotonic_ns=200)
         launch_log.with_suffix(".jsonl.1").write_bytes(
             json_line(creation, created_id, openedr_containment_fork_after_ns=100))
@@ -2470,16 +2470,24 @@ with TemporaryDirectory() as directory:
         del boundary["openedr_containment_audit_session"]
         stop_line = json_line(boundary, stop_id)
         restart_line = json_line(boundary, restart_id, openedr_event=started, openedr_kernel_monotonic_ns=180)
-        activity_log.with_suffix(".jsonl.2").write_bytes(activity_line + stop_line + restart_line)
+        loss_line = json_line(boundary, loss_id, openedr_event=AUDIT_LOST,
+                              openedr_kernel_monotonic_ns=240, **{AUDIT_LOSS_START: 90})
+        activity_log.with_suffix(".jsonl.2").write_bytes(activity_line + stop_line + restart_line + loss_line)
+        for start, report_stamp in ((201, 240), (20, 99), (180, 170), (0, 150)):
+            activity_log.write_bytes(json_line(boundary, unrelated_id, openedr_event=AUDIT_LOST,
+                                               openedr_kernel_monotonic_ns=report_stamp,
+                                               **{AUDIT_LOSS_START: start}))
+            refused(loss_id, unrelated_id)
         for changed in (
             {"openedr_kernel_monotonic_ns": 99}, {"openedr_kernel_monotonic_ns": 201},
             {"openedr_host": "other"}, {"openedr_boot_id": str(uuid.uuid4())}, {"openedr_uid": 1000},
         ):
             activity_log.write_bytes(json_line(boundary, unrelated_id, **changed))
             refused(stop_id, unrelated_id)
-        assert replay(restart_id, activity_id, stop_id, decision_id) == restart_line + activity_line + stop_line + closed
+        assert replay(restart_id, activity_id, loss_id, stop_id, decision_id) == (
+            restart_line + activity_line + loss_line + stop_line + closed)
         report = containment_lookup.lookup(launch_id, launch_log, activity_log)
-        assert report["coverage_event_ids"] == [stop_id, restart_id] and report["coverage_interrupted"]
+        assert report["coverage_event_ids"] == [stop_id, restart_id, loss_id] and report["coverage_interrupted"]
         activity_log.write_bytes(stop_line)
         refused(stop_id)
         activity_log.write_bytes(b"")
@@ -2684,11 +2692,11 @@ with patch.object(containment_lookup, "retained_records", side_effect=live_recor
     assert containment_lookup.lookup_timeline(launch_id)["status"] == "ambiguous_launch"
 
 boundary = {**endpoint, "openedr_source": "all-os-openedr", "openedr_uid": 999,
-            "openedr_event": containment_lookup.AUDIT_BOUNDARIES[1], "openedr_kernel_monotonic_ns": 1500000}
+            "openedr_event": AUDIT_BOUNDARIES[1], "openedr_kernel_monotonic_ns": 1500000}
 finished = {**final_decision, "openedr_kernel_monotonic_ns": 2000000}
 for marker, interrupted in (
     (boundary, True),
-    ({**boundary, "openedr_event": containment_lookup.AUDIT_BOUNDARIES[0]}, True),
+    ({**boundary, "openedr_event": AUDIT_BOUNDARIES[0]}, True),
     ({**boundary, "openedr_kernel_monotonic_ns": 999999}, False),
     ({**boundary, "openedr_kernel_monotonic_ns": 2000001}, False),
     ({**boundary, "openedr_uid": 998}, False),
@@ -2836,7 +2844,9 @@ with TemporaryDirectory() as directory, socket.socket(socket.AF_UNIX, socket.SOC
     receiver.bind(notify_path)
     receiver.settimeout(1)
     attached = (sandbox_audit.PROBES_ATTACHED + "\n").encode("ascii")
-    tracer = Mock(stdout=[b"unrelated tracer output\n", attached, attached])
+    sample = json.dumps({"type": "printf", "data": f"17 302 {sandbox_audit.time.monotonic_ns()} 90 -2 0\n"})
+    tracer = Mock(stdout=[b"unrelated tracer output\n", attached, attached,
+                          b'{"type":"lost_events","data":{"events":17}}\n', sample.encode("ascii")])
     tracer.poll.return_value = tracer.wait.return_value = 0
     with patch.dict(os.environ, {"NOTIFY_SOCKET": notify_path}), \
             patch.object(sandbox_audit.os, "geteuid", return_value=0), patch.object(sandbox_audit.os, "umask"), \
@@ -2849,9 +2859,15 @@ with TemporaryDirectory() as directory, socket.socket(socket.AF_UNIX, socket.SOC
         assert sandbox_audit.main() == 1  # An unexpected clean tracer exit must trigger recovery.
         assert sandbox_audit.main(["--record-stop"]) == 0
     markers = [call.args[0] for call in record.call_args_list]
-    assert [event["openedr_event"] for event in markers] == list(containment_lookup.AUDIT_BOUNDARIES)
+    started, stopped = AUDIT_BOUNDARIES
+    assert [event["openedr_event"] for event in markers] == [
+        started, AUDIT_LOST, "executable.sandbox_activity", stopped]
+    loss = markers[1]
+    assert 0 < loss[AUDIT_LOSS_START] <= loss["openedr_kernel_monotonic_ns"]
+    assert loss["openedr_missing_events"] == 17
     assert all(event["openedr_uid"] == 999 and event["openedr_kernel_monotonic_ns"] > 0 for event in markers)
-    assert len({event["openedr_event_id"] for event in markers}) == 2 and spawn.call_count == 1
+    assert len({event["openedr_event_id"] for event in markers}) == 4 and spawn.call_count == 1
+    assert spawn.call_args.args[0][4:6] == ["-f", "json"]
     assert spawn.call_args.args[0][-2:] == [sandbox_audit.SCRIPT, "999"]
     environment = spawn.call_args.kwargs["env"]
     assert "NOTIFY_SOCKET" not in environment and environment[sandbox_audit.PROBES_ATTACHED] == "1"
@@ -2951,7 +2967,8 @@ with patch.object(index, "execute", side_effect=[
 indexed_creation = {**legacy_creation, "openedr_containment_fork_after_ns": "1000000.000000"}
 with patch.object(index, "execute", side_effect=[
     [hit(indexed_creation)], [hit(write_attempt)], [hit({"openedr_kernel_monotonic_ns": "2000000.000000"})],
-    [hit(boundary)],
+    [hit({**boundary, "openedr_event": AUDIT_LOST, AUDIT_LOSS_START: 900000,
+          "openedr_kernel_monotonic_ns": 2500000})],
 ]) as query:
     activity = index.containment_activity(launch_id)
     assert activity["status"] == "observed" and activity["coverage_interrupted"] and activity["partial"]
@@ -2960,8 +2977,13 @@ with patch.object(index, "execute", side_effect=[
     for field, value in (("agent.id", "001"), ("data.openedr_host", "endpoint"),
                          ("data.openedr_boot_id", boot), ("data.openedr_uid", 999)):
         assert {"term": {field: value}} in filters
-    assert {"range": {"data.openedr_kernel_monotonic_ns": {"gte": 1000000, "lte": 2000000}}} in filters
-    assert {"terms": {"data.openedr_event": list(containment_lookup.AUDIT_BOUNDARIES)}} in filters
+    assert filters[-1]["bool"]["minimum_should_match"] == 1
+    lifecycle, loss = [clause["bool"]["filter"] for clause in filters[-1]["bool"]["should"]]
+    assert {"range": {"data.openedr_kernel_monotonic_ns": {"gte": 1000000, "lte": 2000000}}} in lifecycle
+    assert {"terms": {"data.openedr_event": list(AUDIT_BOUNDARIES)}} in lifecycle
+    assert {"term": {"data.openedr_event": AUDIT_LOST}} in loss
+    assert {"range": {"data.openedr_kernel_monotonic_ns": {"gte": 1000000}}} in loss
+    assert {"range": {f"data.{AUDIT_LOSS_START}": {"gte": 1, "lte": 2000000}}} in loss
 with patch.object(index, "execute", side_effect=[[hit(indexed_creation)], [hit(write_attempt)], [hit({})]]):
     assert "coverage_interrupted" not in index.containment_activity(launch_id)
 for header, expected in (

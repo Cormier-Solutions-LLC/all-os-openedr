@@ -14,7 +14,8 @@ from urllib.parse import urlencode, urlsplit
 from urllib.request import HTTPRedirectHandler, HTTPSHandler, ProxyHandler, Request, build_opener
 
 from .containment_records import (
-    ACTIVITY_FIELDS, AUDIT_BOUNDARIES, CONTAINMENT_EVENTS, CONTAINMENT_FIELDS, DECISION_EVENT,
+    ACTIVITY_FIELDS, AUDIT_BOUNDARIES, AUDIT_LOSS_START, AUDIT_LOST,
+    CONTAINMENT_EVENTS, CONTAINMENT_FIELDS, DECISION_EVENT,
     EVENT_FIELDS, MAX_ACTIVITY, activity_window,
 )
 from .process_tree import BOOT_ID, KERNEL_ORDER, MONOTONIC, containment_process_tree, positive_integer
@@ -282,10 +283,17 @@ class Index:
                 window = activity_window(creation, decisions[0].get("data", {}))
                 if window is not None:
                     start, end = window
-                    markers = search((), scope, 1, filters=(
-                        {"terms": {"data.openedr_event": list(AUDIT_BOUNDARIES)}},
-                        {"range": {f"data.{MONOTONIC}": {"gte": start, "lte": end}}},
-                    ))
+                    markers = search((), scope, 1, filters=({"bool": {"minimum_should_match": 1, "should": [
+                        {"bool": {"filter": [
+                            {"terms": {"data.openedr_event": list(AUDIT_BOUNDARIES)}},
+                            {"range": {f"data.{MONOTONIC}": {"gte": start, "lte": end}}},
+                        ]}},
+                        {"bool": {"filter": [
+                            {"term": {"data.openedr_event": AUDIT_LOST}},
+                            {"range": {f"data.{MONOTONIC}": {"gte": start}}},
+                            {"range": {f"data.{AUDIT_LOSS_START}": {"gte": 1, "lte": end}}},
+                        ]}},
+                    ]}},))
                     if markers:
                         result.update(partial=True, coverage_interrupted=True)
         return {

@@ -202,6 +202,13 @@
     <options>no_full_log</options>
     <group>openedr_containment,</group>
   </rule>
+  <rule id="110147" level="5">
+    <if_sid>110100</if_sid>
+    <field name="openedr_event" type="pcre2">^executable\.sandbox_audit_lost$</field>
+    <description>All OS OpenEDR containment Audit trace events lost</description>
+    <options>no_full_log</options>
+    <group>openedr_containment,</group>
+  </rule>
   <rule id="110133" level="5">
     <if_sid>110100</if_sid>
     <field name="openedr_event" type="pcre2">^file\.copy_(inferred|observed)$</field>
