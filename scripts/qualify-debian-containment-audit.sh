@@ -71,7 +71,9 @@ cleanup() {
         if [ -n "$fixture" ]; then
             runuser -u "$account" -- rm -f -- "$fixture/canary" "$fixture/canary.moved" "$fixture/canary.link"
             for directory in "$fixture/canary.dir" "$fixture/canary.new"; do
-                if [ -d "$directory" ]; then runuser -u "$account" -- rmdir -- "$directory"; fi
+                if runuser -u "$account" -- test -d "$directory"; then
+                    runuser -u "$account" -- rmdir -- "$directory"
+                fi
             done
             runuser -u "$account" -- rmdir -- "$fixture"
         fi
