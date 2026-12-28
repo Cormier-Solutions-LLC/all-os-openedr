@@ -85,9 +85,12 @@ from all_os_openedr.response import (
 from all_os_openedr import containment_lookup, sandbox_audit
 from all_os_openedr.sandbox_audit import ActivityBudget, parse_event as parse_sandbox_activity
 from all_os_openedr.removal_guard import changed_since_boot, removal_blockers, workspace_profile_loaded
-from all_os_openedr.samba_policy import account_name, connected_trees, export_directory, render_share, share_name, verify_share_policy
+from all_os_openedr.samba_policy import (
+    account_name, activate_share_policy, connected_trees, export_directory, render_share,
+    share_name, verify_share_backing, verify_share_policy,
+)
 from all_os_openedr.nfs_policy import (
-    ExportMount, apply_export_policy, client_network, export_mounts, export_path, live_exports,
+    apply_export_policy, client_network, export_mounts, export_path, live_exports,
     readers_shadow_writers, render_export, require_isolated_export,
 )
 from all_os_openedr.tcp_observations import TCPTrace
@@ -538,6 +541,24 @@ with TemporaryDirectory() as temporary:
     with patch("all_os_openedr.samba_policy.samba_command") as testparm:
         testparm.return_value = global_defaults + "\n".join(frozen)
         verify_share_policy("archive")
+        with patch("all_os_openedr.samba_policy.os.geteuid", return_value=0):
+            for rights in ("read only = no", "read only = yes\nwrite list = @other",
+                           "read only = yes\nadmin users = operator"):
+                testparm.reset_mock()
+                testparm.return_value = global_defaults + "\n".join(frozen) + f"\n[other]\npath = {archive}\n{rights}\n"
+                try:
+                    activate_share_policy("archive", mode="freeze")
+                except ValueError as error:
+                    assert "Writable Samba share overlaps" in str(error)
+                    testparm.assert_called_once_with("testparm", "-s", "-v", "/etc/samba/smb.conf")
+                else:
+                    raise AssertionError("Accepted a writable Samba share on the same backing directory")
+        testparm.return_value = global_defaults + "\n".join(frozen) + (
+            f"\n[read-only]\npath = {archive}\nread only = yes\nwrite list =\n"
+            f"\n[separate]\npath = {Path(temporary) / 'different'}\nread only = no\n"
+        )
+        (Path(temporary) / "different").mkdir()
+        verify_share_policy("archive")
         testparm.return_value = global_defaults + "\n".join(line for line in frozen if line != "    write list =")
         try:
             verify_share_policy("archive")
@@ -726,6 +747,25 @@ with TemporaryDirectory() as temporary:
     assert mount_table[12].device == "8:1"
     protected_mount = mount_table[11]
     mount_locations = {mount.point: (mount, mount.root) for mount in mount_table.values()}
+    with (patch("all_os_openedr.samba_policy.export_mounts", return_value=mount_table),
+          patch("all_os_openedr.samba_policy.export_location",
+                side_effect=lambda path, options: mount_locations[path]),
+          patch("all_os_openedr.samba_policy.Path.resolve", autospec=True, side_effect=lambda path, **kw: path)):
+        sections = {
+            "global": {"read only": "Yes"},
+            "protected": {"path": "/srv/protected"},
+            "other": {"path": "/srv/unrelated", "read only": "No"},
+            "read-only-alias": {"path": "/srv/alias name"},
+        }
+        verify_share_backing("protected", sections)
+        for alternate_path in ("/srv/alias name", "/srv/container"):
+            sections["writable-alias"] = {"path": alternate_path, "read only": "No"}
+            try:
+                verify_share_backing("protected", sections)
+            except ValueError as error:
+                assert "Writable Samba share overlaps" in str(error)
+            else:
+                raise AssertionError("Accepted a writable Samba bind or nested mount alias")
     with (patch("all_os_openedr.nfs_policy.export_mounts", return_value=mount_table),
           patch("all_os_openedr.nfs_policy.export_location",
                 side_effect=lambda path, options: mount_locations[path]),
