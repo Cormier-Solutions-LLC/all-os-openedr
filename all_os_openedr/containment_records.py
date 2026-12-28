@@ -1,5 +1,7 @@
 """Fields shared by endpoint and management containment lookups."""
 
+from .process_tree import MONOTONIC, positive_integer
+
 EVENT_FIELDS = (
     "openedr_source", "openedr_schema", "openedr_event", "openedr_event_id",
     "openedr_host", "openedr_observed_at", "openedr_pid", "openedr_process",
@@ -27,7 +29,18 @@ CREATE_EVENT = "executable.sandbox_created"
 DECISION_EVENT = "executable.launch_decision"
 EXPORT_DENIED_EVENT = "executable.export_denied"
 CONTAINMENT_EVENTS = (CREATE_EVENT, DECISION_EVENT, EXPORT_DENIED_EVENT)
+AUDIT_STARTED = "executable.sandbox_audit_started"
+AUDIT_STOPPED = "executable.sandbox_audit_stopped"
+AUDIT_BOUNDARIES = (AUDIT_STARTED, AUDIT_STOPPED)
 MAX_ACTIVITY = 128
+
+
+def activity_window(creation, decision):
+    start = positive_integer(creation.get("openedr_containment_fork_after_ns"))
+    end = positive_integer(decision.get(MONOTONIC)) if decision is not None else None
+    if start is None or (decision is not None and (end is None or end < start)):
+        return None
+    return start, end
 
 
 def public_fields(event, fields):

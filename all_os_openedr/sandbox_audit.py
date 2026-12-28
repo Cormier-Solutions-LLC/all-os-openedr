@@ -1,5 +1,6 @@
 """Translate scoped kernel syscall exit events into containment evidence."""
 
+import argparse
 import hashlib
 import json
 import os
@@ -12,6 +13,7 @@ import time
 from datetime import datetime, timezone
 from pathlib import Path
 
+from .containment_records import AUDIT_STARTED, AUDIT_STOPPED
 from .evidence_log import exclusive_log, rotate_evidence
 from .ima_audit import append
 
@@ -174,7 +176,21 @@ def notify_ready(address):
         channel.sendto(b"READY=1\nSTATUS=Containment audit probes attached", address)
 
 
-def main():
+def write_boundary(event, host, boot_id, uid):
+    stamp = time.monotonic_ns()
+    write_activity({
+        "openedr_source": "all-os-openedr", "openedr_schema": 1, "openedr_event": event,
+        "openedr_event_id": hashlib.sha256(f"{boot_id}:{event}:{stamp}".encode()).hexdigest(),
+        "openedr_host": host, "openedr_boot_id": boot_id, "openedr_uid": uid,
+        "openedr_observed_at": datetime.now(timezone.utc).isoformat(timespec="milliseconds"),
+        "openedr_kernel_monotonic_ns": stamp,
+    })
+
+
+def main(args=None):
+    parser = argparse.ArgumentParser(prog="all-os-openedr-containment-audit")
+    parser.add_argument("--record-stop", action="store_true", help="record the systemd service stop")
+    options = parser.parse_args(args)
     if os.geteuid() != 0 or platform.machine() != "x86_64":
         raise ValueError("Containment activity collection requires root on Linux amd64")
     uid = pwd.getpwnam("openedr-broker").pw_uid
@@ -183,6 +199,10 @@ def main():
     os.umask(0o077)
     host = socket.gethostname()
     boot_id = Path("/proc/sys/kernel/random/boot_id").read_text().strip()
+    if options.record_stop:
+        with exclusive_log(LOG):
+            write_boundary(AUDIT_STOPPED, host, boot_id, uid)
+        return 0
     command = ["/usr/bin/bpftrace", "-q", "-B", "line"]
     probe = subprocess.run([command[0], "-l", "fentry:do_sys_openat2"], capture_output=True, check=False)
     if probe.returncode == 0 and b"fentry:vmlinux:do_sys_openat2" in probe.stdout.splitlines():
@@ -199,6 +219,7 @@ def main():
         try:
             for line in tracer.stdout:
                 if notify_socket and line == (PROBES_ATTACHED + "\n").encode("ascii"):
+                    write_boundary(AUDIT_STARTED, host, boot_id, uid)
                     notify_ready(notify_socket)
                     notify_socket = ""
                     continue

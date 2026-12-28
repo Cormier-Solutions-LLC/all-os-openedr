@@ -26,7 +26,7 @@ from pathlib import Path, PurePosixPath
 
 from .apparmor_policy import JAVA_RUNTIME_EXECUTABLE, WORKSPACE_STANDALONE, trusted_file
 from .containment_control import OperatorStopped, stop_control
-from .containment_records import CREATE_EVENT, LIVE_ANCHOR_FIELDS, public_fields
+from .containment_records import CREATE_EVENT, DECISION_EVENT, LIVE_ANCHOR_FIELDS, public_fields
 from .executable import (
     DEFAULT_SANDBOX_TMP_SIZE, MAX_EXECUTABLE_SIZE, SHA256, SIGNED_CATALOG, SIGNED_CATALOG_EXPECTED,
     file_version, inspect_descriptor, is_type_2_appimage, read_catalog,
@@ -903,6 +903,8 @@ def write_record(event, *, sink=None):
         **event,
         "openedr_observed_at": datetime.now(timezone.utc).isoformat(timespec="milliseconds"),
     }
+    if observed.get("openedr_event") == DECISION_EVENT:
+        observed["openedr_kernel_monotonic_ns"] = time.monotonic_ns()
     record = json.dumps(observed, separators=(",", ":")) + "\n"
     if sink is None:
         sys.stderr.write(record)

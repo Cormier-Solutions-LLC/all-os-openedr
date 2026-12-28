@@ -12,8 +12,8 @@ from pathlib import Path
 
 from .containment_control import LIVE_ANCHOR, LIVE_ANCHOR_LIMIT, read_control_record
 from .containment_records import (
-    ACTIVITY_FIELDS, CONTAINMENT_EVENTS, CONTAINMENT_FIELDS, CREATE_EVENT, DECISION_EVENT,
-    LIVE_ANCHOR_FIELDS, MAX_ACTIVITY, public_fields,
+    ACTIVITY_FIELDS, AUDIT_BOUNDARIES, CONTAINMENT_EVENTS, CONTAINMENT_FIELDS, CREATE_EVENT, DECISION_EVENT,
+    LIVE_ANCHOR_FIELDS, MAX_ACTIVITY, activity_window, public_fields,
 )
 from .process_tree import BOOT_ID, MONOTONIC, PROCESS_FIELDS, empty_tree, positive_integer, trace_process_tree
 from .sandbox_audit import LOG as ACTIVITY_LOG, LOG_BACKUPS, LOG_MAX_BYTES
@@ -218,7 +218,15 @@ def launch_activity(launch_id, launches, partial, activity_log):
     if anchor is decision:
         result.update(anchor_source="retained_decision", partial=True)
 
+    window = activity_window(anchor, by_type.get(DECISION_EVENT))
+
     def matches_activity(event):
+        if (window is not None and event.get("openedr_event") in AUDIT_BOUNDARIES
+                and tuple(event.get(field) for field in CORRELATION[:-1]) == session[:-1]):
+            start, end = window
+            stamp = positive_integer(event.get(MONOTONIC))
+            if stamp is not None and stamp >= start and (end is None or stamp <= end):
+                result.update(partial=True, coverage_interrupted=True)
         return event.get("openedr_event") == "executable.sandbox_activity" and audit_session(event) == session
 
     activity, partial_activity = retained_records(activity_log, matches_activity, MAX_ACTIVITY + 2)
@@ -362,6 +370,7 @@ def lookup_timeline(launch_id, launch_log=LAUNCH_LOG, activity_log=ACTIVITY_LOG,
         "launch_id": launch_id, "status": "observed" if timeline else audit["status"], "launch": audit["launch"],
         **({"anchor_source": anchor_source} if anchor_source is not None or live_anchor is not None else {}),
         "root_process_id": tree["root_process_id"], "process_tree_status": tree["status"], "audit_status": audit["status"],
+        **({"coverage_interrupted": True} if audit.get("coverage_interrupted") else {}),
         "partial": audit["partial"] or tree["partial"], "truncated": audit["truncated"] or tree["truncated"],
         "unattributed_activity": unattributed, "timeline": timeline,
     }

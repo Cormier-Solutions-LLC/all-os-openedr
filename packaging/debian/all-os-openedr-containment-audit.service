@@ -7,6 +7,7 @@ Type=notify
 NotifyAccess=main
 TimeoutStartSec=45s
 ExecStart=/usr/lib/all-os-openedr/all-os-openedr-containment-audit
+ExecStopPost=/usr/lib/all-os-openedr/all-os-openedr-containment-audit --record-stop
 LogsDirectory=all-os-openedr-containment-audit
 LogsDirectoryMode=0750
 UMask=0077
