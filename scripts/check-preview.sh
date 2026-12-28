@@ -6244,6 +6244,7 @@ with tempfile.TemporaryDirectory() as directory:
         enrollment.refresh_workspace_apparmor()
         install.assert_called_once_with(["/home/alex/Downloads"], include_node=False, include_perl=True,
                                         include_ruby=False, include_zsh=False, include_java=False, include_fish=False,
+                                        include_php=False,
                                         preserve_folders=True)
 
 with tempfile.TemporaryDirectory() as directory:
