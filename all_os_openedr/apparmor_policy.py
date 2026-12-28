@@ -115,16 +115,18 @@ def render_profile(name, executables, libraries, reads, writes, protected_trees=
 
 
 def render_workspace_interpreters(folders, *, include_node=False, include_perl=False, include_ruby=False,
-                                  include_zsh=False, include_java=False, standalone=True):
+                                  include_zsh=False, include_java=False, include_fish=False, standalone=True):
     node = ",node,nodejs" if include_node else ""
     perl = ",perl,perl5.40.1,perl5.40-x86_64-linux-gnu" if include_perl else ""
     ruby = ",ruby,ruby3.3" if include_ruby else ""
     zsh = ",zsh,zsh5" if include_zsh else ""
-    interpreters = f"/{{usr/,}}bin/{{bash,dash,python3.13{node}{perl}{ruby}{zsh}}}"
-    if include_java:
+    fish = ",fish" if include_fish else ""
+    interpreters = f"/{{usr/,}}bin/{{bash,dash,python3.13{node}{perl}{ruby}{zsh}{fish}}}"
+    if include_java or include_fish:
         # A loader started as a program must enter the same read restrictions.
         # The kernel's normal ELF interpreter does not change the executable attachment.
-        paths = (interpreters, JAVA_RUNTIME_EXECUTABLE, DEBIAN_AMD64_LOADER)
+        paths = (interpreters, JAVA_RUNTIME_EXECUTABLE) if include_java else (interpreters,)
+        paths = (*paths, DEBIAN_AMD64_LOADER)
         interpreters = "/{" + ",".join(path[1:] for path in paths) + "}"
     lines = [
         "abi <abi/4.0>,",
@@ -172,19 +174,19 @@ def render_workspace_interpreters(folders, *, include_node=False, include_perl=F
 
 def parse_workspace_interpreters(profile):
     folders = sorted(set(re.findall(r'^  deny "([^"\n]+)/\*\*" r,$', profile, re.MULTILINE)))
-    for node, perl, ruby, zsh, java in product((False, True), repeat=5):
+    for node, perl, ruby, zsh, java, fish in product((False, True), repeat=6):
         included = {"include_node": node, "include_perl": perl, "include_ruby": ruby,
-                    "include_zsh": zsh, "include_java": java}
+                    "include_zsh": zsh, "include_java": java, "include_fish": fish}
         current = render_workspace_interpreters(folders, **included)
         prior = render_workspace_interpreters(folders, standalone=False, **included)
         # The oldest generated profile lacked mediation for sealed ELF snapshots.
         legacy = prior.replace(",attach_disconnected,mediate_deleted)", ",attach_disconnected)", 1)
         formats = (current, prior, legacy)
-        if java:
+        if java and not fish:
             formats += tuple(candidate.replace(f",{DEBIAN_AMD64_LOADER[1:]}", "", 1) for candidate in formats)
         if folders and any(profile in (candidate, candidate.replace(RECOVERY_TRANSITION_DENIAL + "\n", "", 1))
                            for candidate in formats):
-            return folders, node, perl, ruby, zsh, java
+            return folders, node, perl, ruby, zsh, java, fish
     raise ValueError("Existing workspace AppArmor policy differs from the generated policy")
 
 
@@ -195,7 +197,7 @@ def active_interpreter_folders(downloads):
 
 def workspace_runtime_grants(downloads):
     accounts = active_interpreter_folders(downloads).keys()
-    return {runtime for runtime in ("node", "perl", "ruby", "zsh", "java")
+    return {runtime for runtime in ("node", "perl", "ruby", "zsh", "java", "fish")
             if not accounts.isdisjoint(downloads.get(f"{runtime}_uids", ()))}
 
 
