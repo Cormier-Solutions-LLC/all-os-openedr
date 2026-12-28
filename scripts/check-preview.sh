@@ -2460,6 +2460,34 @@ with TemporaryDirectory() as directory:
         launch_log.write_bytes(decision_line + b"{incomplete")
         refused(created_id)
 
+        started, stopped = containment_lookup.AUDIT_BOUNDARIES
+        stop_id, restart_id, unrelated_id = "4" * 64, "5" * 64, "6" * 64
+        closed = json_line(decision, decision_id, openedr_kernel_monotonic_ns=200)
+        launch_log.with_suffix(".jsonl.1").write_bytes(
+            json_line(creation, created_id, openedr_containment_fork_after_ns=100))
+        launch_log.write_bytes(closed)
+        boundary = {**identity, "openedr_event": stopped, "openedr_kernel_monotonic_ns": 140}
+        del boundary["openedr_containment_audit_session"]
+        stop_line = json_line(boundary, stop_id)
+        restart_line = json_line(boundary, restart_id, openedr_event=started, openedr_kernel_monotonic_ns=180)
+        activity_log.with_suffix(".jsonl.2").write_bytes(activity_line + stop_line + restart_line)
+        for changed in (
+            {"openedr_kernel_monotonic_ns": 99}, {"openedr_kernel_monotonic_ns": 201},
+            {"openedr_host": "other"}, {"openedr_boot_id": str(uuid.uuid4())}, {"openedr_uid": 1000},
+        ):
+            activity_log.write_bytes(json_line(boundary, unrelated_id, **changed))
+            refused(stop_id, unrelated_id)
+        assert replay(restart_id, activity_id, stop_id, decision_id) == restart_line + activity_line + stop_line + closed
+        report = containment_lookup.lookup(launch_id, launch_log, activity_log)
+        assert report["coverage_event_ids"] == [stop_id, restart_id] and report["coverage_interrupted"]
+        activity_log.write_bytes(stop_line)
+        refused(stop_id)
+        activity_log.write_bytes(b"")
+        for decision_bytes in (b"", decision_line):
+            launch_log.write_bytes(decision_bytes)
+            refused(stop_id)
+            assert replay(activity_id) == activity_line
+
 assert PROCESSES_ROUTE.fullmatch("/v1/containment/" + launch_id + "/processes")
 assert ACTIVITY_ROUTE.fullmatch("/v1/containment/" + launch_id + "/activity")
 creation = {

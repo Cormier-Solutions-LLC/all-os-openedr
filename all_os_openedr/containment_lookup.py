@@ -149,6 +149,15 @@ def conflicting_decision(anchor, decision):
                for field in PROCESS_BINDING if field in anchor)
 
 
+def audit_boundary_matches(event, session, window):
+    if (window is None or event.get("openedr_event") not in AUDIT_BOUNDARIES
+            or tuple(event.get(field) for field in CORRELATION[:-1]) != session[:-1]):
+        return False
+    start, end = window
+    stamp = positive_integer(event.get(MONOTONIC))
+    return stamp is not None and stamp >= start and (end is None or stamp <= end)
+
+
 def replay_records(launch_id, event_ids, launch_log=LAUNCH_LOG, activity_log=ACTIVITY_LOG):
     wanted = set(event_ids)
     if (not 0 < len(event_ids) <= MAX_ACTIVITY + len(CONTAINMENT_EVENTS) or len(event_ids) != len(wanted)
@@ -167,12 +176,19 @@ def replay_records(launch_id, event_ids, launch_log=LAUNCH_LOG, activity_log=ACT
     if activity_ids:
         anchor = retained_anchor(by_type)
         session = audit_session(anchor or {})
-        if session is None or conflicting_decision(anchor, by_type.get(DECISION_EVENT)):
+        decision = by_type.get(DECISION_EVENT)
+        if session is None or conflicting_decision(anchor, decision):
             raise ValueError("A verified kernel Audit session is required to recover activity")
-        activity, partial = retained_records(activity_log, lambda event:
-            event.get("openedr_event") == "executable.sandbox_activity"
-            and isinstance(event.get("openedr_event_id"), str) and event["openedr_event_id"] in activity_ids
-            and audit_session(event) == session, len(activity_ids), raw=True)
+        window = activity_window(anchor, decision) if decision is not None else None
+
+        def selected_activity(event):
+            event_id = event.get("openedr_event_id")
+            return isinstance(event_id, str) and event_id in activity_ids and (
+                (event.get("openedr_event") == "executable.sandbox_activity" and audit_session(event) == session)
+                or audit_boundary_matches(event, session, window)
+            )
+
+        activity, partial = retained_records(activity_log, selected_activity, len(activity_ids), raw=True)
         if partial:
             raise ValueError("The retained activity evidence is incomplete. Retry or inspect the source files.")
         candidates = [*launches, *activity]
@@ -219,21 +235,26 @@ def launch_activity(launch_id, launches, partial, activity_log):
         result.update(anchor_source="retained_decision", partial=True)
 
     window = activity_window(anchor, by_type.get(DECISION_EVENT))
+    coverage_ids = []
 
     def matches_activity(event):
-        if (window is not None and event.get("openedr_event") in AUDIT_BOUNDARIES
-                and tuple(event.get(field) for field in CORRELATION[:-1]) == session[:-1]):
-            start, end = window
-            stamp = positive_integer(event.get(MONOTONIC))
-            if stamp is not None and stamp >= start and (end is None or stamp <= end):
-                result.update(partial=True, coverage_interrupted=True)
+        if audit_boundary_matches(event, session, window):
+            result.update(partial=True, coverage_interrupted=True)
+            event_id = event.get("openedr_event_id")
+            if isinstance(event_id, str) and len(event_id) == 64 and EVENT_ID.fullmatch(event_id):
+                if len(coverage_ids) < MAX_ACTIVITY:
+                    coverage_ids.append(event_id)
+                else:
+                    result["truncated"] = True
         return event.get("openedr_event") == "executable.sandbox_activity" and audit_session(event) == session
 
     activity, partial_activity = retained_records(activity_log, matches_activity, MAX_ACTIVITY + 2)
     visible = [event for event in activity if event.get("openedr_containment_activity_result") != "limit_reached"]
     return {
         **result, "status": "observed" if activity else "activity_unavailable",
-        "partial": result["partial"] or partial_activity, "truncated": len(visible) != len(activity) or len(visible) > MAX_ACTIVITY,
+        **({"coverage_event_ids": coverage_ids} if coverage_ids else {}),
+        "partial": result["partial"] or partial_activity,
+        "truncated": result["truncated"] or len(visible) != len(activity) or len(visible) > MAX_ACTIVITY,
         "activity": [public_fields(event, ACTIVITY_FIELDS) for event in visible[:MAX_ACTIVITY]],
     }
 
@@ -371,6 +392,7 @@ def lookup_timeline(launch_id, launch_log=LAUNCH_LOG, activity_log=ACTIVITY_LOG,
         **({"anchor_source": anchor_source} if anchor_source is not None or live_anchor is not None else {}),
         "root_process_id": tree["root_process_id"], "process_tree_status": tree["status"], "audit_status": audit["status"],
         **({"coverage_interrupted": True} if audit.get("coverage_interrupted") else {}),
+        **({"coverage_event_ids": audit["coverage_event_ids"]} if "coverage_event_ids" in audit else {}),
         "partial": audit["partial"] or tree["partial"], "truncated": audit["truncated"] or tree["truncated"],
         "unattributed_activity": unattributed, "timeline": timeline,
     }
