@@ -88,10 +88,10 @@ local_fixture=$(runuser -u "$account" -- mktemp -d "$local_dir/openedr-audit.XXX
 share_fixture=$(runuser -u "$account" -- mktemp -d "$share_dir/openedr-audit.XXXXXXXX")
 local_file="$local_fixture/canary"
 share_file="$share_fixture/canary"
-canary_mtime=1700000000
+initial_mtime=1700000000
 for path in "$local_file" "$share_file"; do
+    runuser -u "$account" -- touch -m -d "@$initial_mtime" -- "$path"
     runuser -u "$account" -- sh -c 'printf "baseline\n" > "$1"' sh "$path"
-    runuser -u "$account" -- touch -m -d "@$canary_mtime" -- "$path"
     runuser -u "$account" -- mkdir -- "$path.dir"
 done
 backing_file=
@@ -102,15 +102,28 @@ if [ -n "$backing_dir" ]; then
         exit 2
     fi
 fi
+written_mtime() {
+    # SMB may apply the initial write's timestamp after the writer closes.
+    for attempt in 1 2 3 4 5 6 7 8 9 10; do
+        observed=$(stat --cached=never -c '%Y|%y' -- "$1")
+        if [ "${observed%%|*}" != "$initial_mtime" ]; then
+            printf '%s\n' "${observed#*|}"
+            return
+        fi
+        sleep 1
+    done
+    echo "Timed out waiting for the test canary's initial write timestamp." >&2
+    return 1
+}
+local_mtime=$(written_mtime "$local_file")
+if [ -n "$backing_file" ]; then backing_mtime=$(written_mtime "$backing_file"); fi
+share_mtime=$(written_mtime "$share_file")
 check_mtime() {
-    if [ "$(stat -c %Y -- "$1")" != "$canary_mtime" ]; then
+    if [ "$(stat --cached=never -c %y -- "$1")" != "$2" ]; then
         echo "The test canary's modification time did not match its baseline." >&2
         exit 1
     fi
 }
-check_mtime "$local_file"
-check_mtime "$share_file"
-if [ -n "$backing_file" ]; then check_mtime "$backing_file"; fi
 
 cat > "$work/probe.c" <<'C'
 #define _GNU_SOURCE
@@ -523,8 +536,8 @@ for route, path, options in (("launch", ordinary, []), ("intake", protected, ["-
     print(f"{route}: six redacted shared mmap results matched the app and child.")
     print(f"{route}: {len(metadata)} redacted timestamp and allocation results matched the app and child.")
 PY
-check_mtime "$local_file"
-check_mtime "$share_file"
+check_mtime "$local_file" "$local_mtime"
+check_mtime "$share_file" "$share_mtime"
 for path in "$local_file" "$share_file"; do
     printf 'baseline\n' | runuser -u "$account" -- cmp - "$path"
     runuser -u "$account" -- test ! -e "$path.link"
@@ -534,7 +547,7 @@ for path in "$local_file" "$share_file"; do
     runuser -u "$account" -- test -d "$path.dir"
 done
 if [ -n "$backing_file" ]; then
-    check_mtime "$backing_file"
+    check_mtime "$backing_file" "$backing_mtime"
     printf 'baseline\n' | cmp - "$backing_file"
     test ! -e "$backing_file.link"
     test ! -L "$backing_file.link"
