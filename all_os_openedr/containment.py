@@ -68,6 +68,11 @@ PYTHON_LIBRARIES = (
     str(DEBIAN_AMD64_LIBRARIES / "libexpat.so.1"),
     str(DEBIAN_AMD64_LIBRARIES / "libz.so.1"),
 )
+JAVA_HOME = Path("/usr/lib/jvm/java-21-openjdk-amd64")
+JAVA_EXECUTABLE = JAVA_HOME / "bin/java"
+JAVA_CONFIGURATION = Path("/etc/java-21-openjdk")
+JAVA_LIBRARIES = tuple(str(DEBIAN_AMD64_LIBRARIES / name) for name in
+                       ("libgcc_s.so.1", "libstdc++.so.6", "libz.so.1"))
 ZSH_EXECUTABLE = Path("/usr/bin/zsh")
 ZSH_LIBRARIES = tuple(str(DEBIAN_AMD64_LIBRARIES / name) for name in ("libcap.so.2", "libtinfo.so.6"))
 ZSH_CONSOLE_SOURCE = b"""import fcntl
@@ -419,6 +424,29 @@ def python_runtime_bindings():
             "--ro-bind", str(PYTHON_STDLIB), str(PYTHON_STDLIB)]
 
 
+def java_runtime_bindings():
+    bindings = []
+    for path in (JAVA_EXECUTABLE, JAVA_HOME / "lib", JAVA_HOME / "conf", JAVA_CONFIGURATION):
+        trusted_file(path)
+        if path.resolve(strict=True) != path:
+            raise ValueError(f"The Debian Java runtime requires a canonical path: {path}")
+        if path == JAVA_EXECUTABLE:
+            if not path.is_file() or not os.access(path, os.X_OK):
+                raise ValueError("The Debian Java launcher must be executable")
+        else:
+            if not path.is_dir():
+                raise ValueError(f"The Debian Java runtime requires a directory: {path}")
+            for member in path.rglob("*"):
+                metadata = member.lstat()
+                if metadata.st_uid != 0 or (not stat.S_ISLNK(metadata.st_mode) and metadata.st_mode & 0o022):
+                    raise ValueError(f"Expected a root-controlled Java runtime member: {member}")
+                if not (stat.S_ISDIR(metadata.st_mode) or stat.S_ISREG(metadata.st_mode)
+                        or stat.S_ISLNK(metadata.st_mode)):
+                    raise ValueError(f"Unexpected Java runtime member type: {member}")
+        bindings.extend(("--ro-bind", str(path), str(path)))
+    return [*bindings, *runtime_library_bindings(JAVA_LIBRARIES)]
+
+
 def zsh_runtime_bindings():
     if ZSH_EXECUTABLE.resolve(strict=True) != ZSH_EXECUTABLE or not ZSH_EXECUTABLE.is_file():
         raise ValueError("The Debian Zsh runtime requires a canonical executable")
@@ -510,6 +538,7 @@ def sandbox(snapshot, arguments, timeout, script, on_created, *, streams=None, d
     node = script is not None and script[0] == "node"
     ruby = script is not None and script[0] == "ruby"
     zsh = script is not None and script[0] == "zsh"
+    java = script is not None and script[0] == "java"
     zsh_console = zsh and script[1] == ("console",)
     if python or zsh_console:
         try:
@@ -541,6 +570,12 @@ def sandbox(snapshot, arguments, timeout, script, on_created, *, streams=None, d
         except (OSError, ValueError, RuntimeError):
             return LAUNCH_FAILED, "zsh_runtime_unavailable", None
         libraries = tuple(library for library in libraries if library not in ZSH_LIBRARIES)
+    if java:
+        try:
+            bindings.extend(java_runtime_bindings())
+        except (OSError, ValueError, RuntimeError):
+            return LAUNCH_FAILED, "java_runtime_unavailable", None
+        libraries = tuple(library for library in libraries if library not in JAVA_LIBRARIES)
     if libraries:
         try:
             bindings.extend(runtime_library_bindings(libraries))
@@ -639,6 +674,14 @@ def sandbox(snapshot, arguments, timeout, script, on_created, *, streams=None, d
                 if script[1] == ("esm-file",):
                     program = PROGRAM + ".mjs"
                 entrypoint.extend(("--", program))
+        elif java:
+            permissions = "0444"
+            program = PROGRAM + ".jar"
+            entrypoint = [
+                str(JAVA_EXECUTABLE), "-Xint", "-Xmx128m", "-XX:+UseSerialGC", "-XX:ActiveProcessorCount=1",
+                "-XX:-UsePerfData", "-Djava.io.tmpdir=/tmp", "-Duser.home=/tmp", "-Djava.awt.headless=true",
+                "-jar", program,
+            ]
         elif zsh:
             permissions = "0444"
             if zsh_console:
@@ -919,7 +962,7 @@ def contain_snapshot(snapshot, options, event, report, *, delegated, streams=Non
         if script[0] == "node" and not getattr(options, "allow_node", False):
             report(event, "blocked", "interpreter_not_allowed")
             return LAUNCH_FAILED
-        if script[0] in ("perl", "ruby", "zsh") and not getattr(options, f"allow_{script[0]}", False):
+        if script[0] in ("perl", "ruby", "zsh", "java") and not getattr(options, f"allow_{script[0]}", False):
             report(event, "blocked", "interpreter_not_allowed")
             return LAUNCH_FAILED
     shell_tools = script is not None and script[0] in ("dash", "bash") and getattr(options, "allow_shell_tools", False)
@@ -1022,7 +1065,12 @@ def launch_download(snapshot, options, event, *, reporter, streams=None, documen
     script_input = getattr(options, "script_input", ())
     if getattr(options, "script_operand", None):
         module_archive = script_input[:1] in {("module",), ("project",)}
-        if not module_archive and (evidence.get("openedr_executable_format") == "elf" or b"\0" in os.pread(fd, 80, 0)):
+        prefix = os.pread(fd, 80, 0)
+        if options.script_operand == "java":
+            valid_program = prefix.startswith(b"PK\x03\x04")
+        else:
+            valid_program = module_archive or (evidence.get("openedr_executable_format") != "elf" and b"\0" not in prefix)
+        if not valid_program:
             reporter(event, "blocked", "unsupported_program")
             return LAUNCH_FAILED
         event["openedr_executable_format"] = "script"

@@ -26,7 +26,7 @@ from .apparmor_policy import (
 )
 from .containment import (
     node_runtime_bindings, perl_runtime_bindings, python_runtime_bindings, ruby_runtime_bindings,
-    runtime_library_bindings, zsh_runtime_bindings,
+    java_runtime_bindings, runtime_library_bindings, zsh_runtime_bindings,
 )
 from .download_intake import file_identity, intake_mount_flags
 from .endpoint_health import broker_health, intake_health, workspace_health
@@ -618,7 +618,7 @@ def withdraw(account):
     policy.pop("download_python_uids", None)
     if grants:
         policy["download_python_uids"] = grants
-    for key in ("node_uids", "perl_uids", "ruby_uids", "zsh_uids", "x11_uids"):
+    for key in ("node_uids", "perl_uids", "ruby_uids", "zsh_uids", "java_uids", "x11_uids"):
         scoped_grants = [user for user in downloads.get(key, ()) if user != uid]
         if scoped_grants:
             policy[f"download_{key}"] = scoped_grants
@@ -634,7 +634,7 @@ def withdraw(account):
 
 
 def configure_ordinary_folder(account, folder, *, allow_python=False, allow_node=None, allow_node_project=None,
-                              allow_perl=None, allow_ruby=None, allow_ruby_project=None, allow_zsh=None,
+                              allow_perl=None, allow_ruby=None, allow_ruby_project=None, allow_zsh=None, allow_java=None,
                               workspace=False, remove=False):
     broker, group = broker_ids([account])
     published_file(POLICY_PATH, 0o640, gid=broker.pw_gid, read_group=group)
@@ -708,7 +708,8 @@ def configure_ordinary_folder(account, folder, *, allow_python=False, allow_node
     update_optional = False
     for runtime, allowed, verify_runtime in (("perl", allow_perl, perl_runtime_bindings),
                                              ("ruby", allow_ruby, ruby_runtime_bindings),
-                                             ("zsh", allow_zsh, zsh_runtime_bindings)):
+                                             ("zsh", allow_zsh, zsh_runtime_bindings),
+                                             ("java", allow_java, java_runtime_bindings)):
         current_grants = set(downloads.get(f"{runtime}_uids", ()))
         granted = account.pw_uid in current_grants
         optional_grants[runtime] = granted if allowed is None else allowed
@@ -767,7 +768,8 @@ def configure_ordinary_folder(account, folder, *, allow_python=False, allow_node
                       "download_python": enable_python or account.pw_uid in grants,
                       "download_node": account.pw_uid in node_grants, "node_project": enrolled_projects["node"],
                       "download_perl": optional_grants["perl"], "download_ruby": optional_grants["ruby"],
-                      "ruby_project": enrolled_projects["ruby"], "download_zsh": optional_grants["zsh"]}))
+                      "ruby_project": enrolled_projects["ruby"], "download_zsh": optional_grants["zsh"],
+                      "download_java": optional_grants["java"]}))
 
 
 def use_signed_catalog():
@@ -1350,6 +1352,10 @@ def main():
                             help="allow sandboxed Zsh scripts for this enrolled account")
         action.add_argument("--deny-zsh", dest="allow_zsh", action="store_false",
                             help="withdraw this account's sandboxed Zsh permission")
+        action.add_argument("--allow-java", action="store_true", default=None,
+                            help="allow sandboxed Java archives for this enrolled account")
+        action.add_argument("--deny-java", dest="allow_java", action="store_false",
+                            help="withdraw this account's sandboxed Java permission")
     args = parser.parse_args()
     if args.command == "prepare-volume" and args.size_mib is not None and not 64 <= args.size_mib <= 65536:
         parser.error("--size-mib must be between 64 and 65536")
@@ -1434,12 +1440,13 @@ def main():
                 update_download_grants(account, shell_tools=not args.disable)
             elif args.command == "desktop-downloads":
                 configure_ordinary_folder(account, args.folder, allow_python=args.allow_python,
-                                          allow_ruby=args.allow_ruby, allow_zsh=args.allow_zsh)
+                                          allow_ruby=args.allow_ruby, allow_zsh=args.allow_zsh,
+                                          allow_java=args.allow_java)
             else:
                 configure_ordinary_folder(account, args.folder, allow_python=args.allow_python, allow_node=args.allow_node,
                                           allow_node_project=args.allow_node_project, allow_perl=args.allow_perl,
                                           allow_ruby=args.allow_ruby, allow_ruby_project=args.allow_ruby_project,
-                                          allow_zsh=args.allow_zsh, workspace=True, remove=args.remove)
+                                          allow_zsh=args.allow_zsh, allow_java=args.allow_java, workspace=True, remove=args.remove)
     except KeyboardInterrupt:
         parser.exit(130, "all-os-openedr-enroll-intake: interrupted\n")
     except (argparse.ArgumentTypeError, KeyError, OSError, ValueError, RuntimeError, subprocess.SubprocessError) as error:

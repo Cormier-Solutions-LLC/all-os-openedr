@@ -10,7 +10,7 @@
 +#include <sys/wait.h>
 
  #if !defined (errno)
-@@ -5948,4 +5953,950 @@
+@@ -5948,4 +5953,989 @@
  /* Call execve (), handling interpreting shell scripts, and handling
     exec failures. */
 +static char *const openedr_environment[] = {"PATH=/usr/bin:/bin", "LANG=C.UTF-8", (char *) 0};
@@ -781,6 +781,39 @@
 +  return stat (path, &installed) == 0 && installed.st_dev == selected->st_dev && installed.st_ino == selected->st_ino;
 +}
 +
++static int
++openedr_java_archive (int interpreter, char **args, char **env)
++{
++  char identity[66];
++  int route, selected;
++
++  route = openedr_selection ("", -1, "--match-shell-command", identity);
++  if (route == OPENEDR_UNENROLLED)
++    {
++      execveat (interpreter, "", args, env, AT_EMPTY_PATH);
++      return EX_NOEXEC;
++    }
++  if (route != OPENEDR_CONTAINED || privileged_mode || restricted || args[1] == 0)
++    return EX_NOEXEC;
++  if (args[2] == 0 && (STREQ (args[1], "-version") || STREQ (args[1], "--version")))
++    {
++      execveat (interpreter, "", args, openedr_environment, AT_EMPTY_PATH);
++      return EX_NOEXEC;
++    }
++  if (STREQ (args[1], "-jar") == 0 || args[2] == 0 || args[2][0] == 0)
++    return EX_NOEXEC;
++
++  selected = open (args[2], O_PATH | O_CLOEXEC);
++  if (selected < 0)
++    return EX_NOEXEC;
++  route = openedr_selection (args[2], selected, "--match-java-operand", identity);
++  close (selected);
++  if (route != OPENEDR_CONTAINED || identity[0] == 0)
++    return EX_NOEXEC;
++  return openedr_client_launch ("--run-java-operand", args[2], identity, args + 3);
++}
++
++
 +/* Return 0 when Bash should use its normal execution path. */
 +static int
 +openedr_exec (const char *command, char **args, char **env)
@@ -826,6 +859,12 @@
 +      openedr_same_executable (&metadata, "/usr/bin/zsh5"))
 +    {
 +      route = trusted_runtime ? openedr_zsh_operand (selected, args) : EX_NOEXEC;
++      close (selected);
++      return route;
++    }
++  if (openedr_same_executable (&metadata, "/usr/lib/jvm/java-21-openjdk-amd64/bin/java"))
++    {
++      route = trusted_runtime ? openedr_java_archive (selected, args, env) : EX_NOEXEC;
 +      close (selected);
 +      return route;
 +    }
@@ -961,7 +1000,7 @@
 +
  int
  shell_execve (command, args, env)
-@@ -5956,4 +6898,14 @@
+@@ -5956,4 +6937,14 @@
    char sample[HASH_BANG_BUFSIZ];
    int sample_len;
 +
@@ -976,7 +1015,7 @@
 +    return i;
 
    SETOSTYPE (0);		/* Some systems use for USG/POSIX semantics */
-@@ -5962,4 +6923,11 @@
+@@ -5962,4 +6962,11 @@
    CHECK_TERMSIG;
    SETOSTYPE (1);
 +

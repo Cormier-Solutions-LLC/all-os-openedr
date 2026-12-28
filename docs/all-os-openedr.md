@@ -957,6 +957,12 @@ With the matching core and Bash packages and the Zsh grant, run `zsh -c 'COMMAND
 
 The broker measures the exact UTF-8 source bytes before execution and applies the local catalog and emergency block list even with Wazuh offline. Inline source is limited to 131,071 bytes and piped source to 1 MiB. [Zsh invocation reference](https://zsh.sourceforge.io/Doc/Release/Invocation.html)
 
+#### Contain Java 21 archives
+
+On Debian 13 amd64 install `openjdk-21-jre-headless` and the matching OpenEDR core and Bash packages. Use `all-os-openedr-enroll-intake workspace USER DIRECTORY --allow-java` to grant archive launches for the account. Inside enrolled Bash, run `java -jar /path/to/managed/app.jar ARG`. The archive must be a single managed file in an enrolled workspace, Downloads folder, or protected intake. Use `sha256sum /path/to/managed/app.jar` to prepare a signed verdict or local digest block.
+
+The broker seals the archive before launching Debian's headless runtime inside the sandbox. The application receives literal arguments and standard input. The broker does not honor inherited JVM options, host class paths, or additional JVM flags. The runtime uses an interpreted JVM with a 128 MiB Java heap. Only the headless JVM and its Debian configuration are available, with a private working directory and no access to host files or network shares. Direct launch paths outside the enrolled shell require separate coverage. Use `--deny-java` on the enrollment command to withdraw the account's grant. [Debian Java launcher](https://manpages.debian.org/trixie/openjdk-21-jre-headless/java.1.en.html)
+
 #### Contain interactive Zsh consoles
 
 With the matching core and Bash packages and the Zsh grant, run `zsh` or `zsh -i` in an enrolled foreground terminal. Input and output must use that terminal. The broker verifies the installed console bootstrap before starting Zsh on a private terminal. Use `all-os-openedr-run --zsh-console-digest` to get the bootstrap digest for a signed verdict or local block. The endpoint audits the console launch. Typed commands execute inside the sandbox.
