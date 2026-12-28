@@ -857,7 +857,10 @@ ELF or executable shebang script from the enrolled workspace. The local
 selector checks the selection and the launch broker verifies its identity.
 The application runs in an Xfce terminal. Ordinary documents keep their
 registered handlers. Thunar applies its usual Open or Execute preference
-for managed executable scripts. For the protected intake, the broker
+for managed executable scripts. Open shows a bounded read-only text
+preview. Choose **Inspect with All OS OpenEDR** to view managed ELF files
+as hexadecimal bytes. Other Open With handlers are refused for managed
+executables. For the protected intake, the broker
 checks the file type without giving Thunar access to the contents.
 Thunar honors the script preference there as well. Use an approved
 protected-intake viewer to inspect files the endpoint protects from

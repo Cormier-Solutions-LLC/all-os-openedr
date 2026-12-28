@@ -12,16 +12,15 @@
  
  #include "thunar/thunar-action-manager.h"
  #include "thunar/thunar-application.h"
-@@ -306,6 +311,8 @@
+@@ -306,6 +311,7 @@
  {
    GList                              *files_to_poke; /* List of thunar-files */
    GList                              *files_poked;   /* List of thunar-files */
 +  GPtrArray                          *openedr_commands;
-+  GList                              *openedr_view_files;
    GFile                              *location_to_poke;
    ThunarDevice                       *device_to_poke;
    GAppInfo                           *application_to_use;
-@@ -1211,6 +1218,223 @@
+@@ -1211,6 +1217,222 @@
  
  
  
@@ -156,6 +155,7 @@
 +  OpenedrProbe *probe = g_task_get_task_data (task);
 +  ThunarActionManager *manager = THUNAR_ACTION_MANAGER (source);
 +  const gint route = g_task_propagate_int (task, NULL);
++  gboolean inspect = FALSE;
 +
 +  if (manager->widget == NULL || route < 0)
 +    {
@@ -174,21 +174,19 @@
 +
 +  if (probe->batch->application_to_use != NULL)
 +    {
-+      if (route == 0 || route == 11)
++      const gchar *handler = g_app_info_get_id (probe->batch->application_to_use);
++      if (route == 0 || route == 11 || g_strcmp0 (handler, "all-os-openedr-inspect.desktop") != 0)
 +        {
-+          thunar_dialogs_show_error (manager->widget, NULL,
-+                                    _("Use an approved protected intake viewer to inspect this file."));
++          const gchar *message = route == 0 || route == 11
++              ? _("Use an approved protected intake viewer to inspect this file.")
++              : _("Choose Inspect with All OS OpenEDR to view managed executable files.");
++          thunar_dialogs_show_error (manager->widget, NULL, "%s", message);
 +          thunar_action_manager_poke_data_free (probe->batch);
 +          return;
 +        }
-+
-+      probe->batch->openedr_view_files = g_list_prepend (probe->batch->openedr_view_files,
-+                                                        g_object_ref (probe->target));
-+      thunar_action_manager_poke_file_checked (THUNAR_BROWSER (source), NULL, probe->batch);
-+      return;
++      inspect = TRUE;
 +    }
-+
-+  if (route == 5 || route == 11)
++  else if (route == 5 || route == 11)
 +    {
 +      gboolean ask = FALSE;
 +      gint choice = THUNAR_FILE_ASK_EXECUTE_RESPONSE_OPEN;
@@ -224,10 +222,7 @@
 +              thunar_action_manager_poke_data_free (probe->batch);
 +              return;
 +            }
-+          probe->batch->openedr_view_files = g_list_prepend (probe->batch->openedr_view_files,
-+                                                            g_object_ref (probe->target));
-+          thunar_action_manager_poke_file_checked (THUNAR_BROWSER (source), NULL, probe->batch);
-+          return;
++          inspect = TRUE;
 +        }
 +    }
 +
@@ -236,7 +231,10 @@
 +  gchar *command[] = { "/usr/bin/xfce4-terminal", "--disable-server", "--execute",
 +                       "/usr/lib/all-os-openedr/all-os-openedr-desktop-download",
 +                       "--terminal", (gchar *) option, probe->identity, probe->path, NULL };
-+  g_ptr_array_add (probe->batch->openedr_commands, g_strdupv (command));
++  gchar *view[] = { "/usr/bin/xfce4-terminal", "--disable-server", "--execute",
++                    "/usr/lib/all-os-openedr/all-os-openedr-desktop-download",
++                    "--inspect-file", probe->identity, probe->path, NULL };
++  g_ptr_array_add (probe->batch->openedr_commands, g_strdupv (inspect ? view : command));
 +  thunar_action_manager_poke_file_checked (THUNAR_BROWSER (source), NULL, probe->batch);
 +}
 +
@@ -245,7 +243,7 @@
  static void
  thunar_action_manager_poke_files_finish (ThunarBrowser *browser,
                                           ThunarFile    *file,
-@@ -1219,24 +1443,76 @@
+@@ -1219,24 +1441,76 @@
                                           gpointer       user_data)
  {
    ThunarActionManagerPokeData *poke_data = user_data;
@@ -329,10 +327,11 @@
  
    /* release and remove the just poked file from the list */
    g_object_unref (poke_data->files_to_poke->data);
-@@ -1263,6 +1539,48 @@
+@@ -1262,6 +1536,41 @@
+ 
                /* check if we should try to execute the file */
                executable = (executable && (thunar_file_can_execute (lp->data, &ask_for_exec) || thunar_file_is_desktop_file (lp->data)));
-             }
++            }
 +        }
 +
 +      if (poke_data->application_to_use != NULL)
@@ -367,18 +366,10 @@
 +              g_list_free (files);
 +              thunar_action_manager_poke_data_free (poke_data);
 +              return;
-+            }
-+        }
-+
-+      if (poke_data->openedr_view_files != NULL)
-+        {
-+          poke_data->openedr_view_files = g_list_reverse (poke_data->openedr_view_files);
-+          thunar_action_manager_open_files (THUNAR_ACTION_MANAGER (browser), poke_data->openedr_view_files,
-+                                            poke_data->application_to_use);
+             }
          }
  
-       /* check if we have any directories to process */
-@@ -1310,31 +1628,13 @@
+@@ -1310,31 +1619,13 @@
        /* check if we have any files to process */
        if (G_LIKELY (files != NULL))
          {
@@ -411,7 +402,7 @@
              {
                /* try to open all files */
                thunar_action_manager_open_files (THUNAR_ACTION_MANAGER (browser), files, poke_data->application_to_use);
-@@ -1371,6 +1671,7 @@
+@@ -1371,6 +1662,7 @@
    data = g_slice_new0 (ThunarActionManagerPokeData);
    data->files_to_poke = thunar_g_list_copy_deep (files_to_poke);
    data->files_poked = NULL;
@@ -419,11 +410,10 @@
    data->application_to_use = application_to_use;
  
    if (location_to_poke != NULL)
-@@ -1396,6 +1697,8 @@
+@@ -1396,6 +1688,7 @@
  
    thunar_g_list_free_full (data->files_to_poke);
    thunar_g_list_free_full (data->files_poked);
-+  thunar_g_list_free_full (data->openedr_view_files);
 +  g_ptr_array_unref (data->openedr_commands);
  
    if (data->location_to_poke != NULL)

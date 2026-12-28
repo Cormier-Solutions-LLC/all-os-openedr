@@ -1,4 +1,15 @@
 #!/bin/sh
+if [ "${1-}" = --inspect-file ]; then
+    shift
+    /usr/bin/all-os-openedr-run --inspect-managed-file "$@"
+    status=$?
+    if [ -t 0 ] && [ -t 2 ]; then
+        printf '\nPress Enter to close this window.\n' >&2
+        IFS= read -r ignored || :
+    fi
+    exit "$status"
+fi
+
 if [ "${1-}" = --graphical ] && [ "${2-}" = --ordinary-script ]; then
     shift 2
     if [ "$#" -ne 1 ] && [ "$#" -ne 2 ]; then

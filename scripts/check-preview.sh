@@ -3322,6 +3322,14 @@ with TemporaryDirectory() as temporary:
         with redirect_stdout(StringIO()) as selection:
             assert client_main(["--match-file-manager-open", str(managed_script)]) == ORDINARY_DESKTOP_SCRIPT
         assert selection.getvalue().strip() == file_identity(managed_script.stat())
+        with redirect_stdout(StringIO()) as inspection:
+            assert client_main(["--inspect-managed-file", file_identity(managed_script.stat()), str(managed_script)]) == 0
+        assert inspection.getvalue().startswith("OpenEDR read-only inspection\n#!")
+        with redirect_stdout(StringIO()) as inspection:
+            assert client_main(["--inspect-managed-file", file_identity(managed_executable.stat()), str(managed_executable)]) == 0
+        assert "0000  7f 45 4c 46" in inspection.getvalue()
+        assert client_main(["--inspect-managed-file", "0" * 64, str(managed_script)]) == LAUNCH_FAILED
+        assert client_main(["--inspect-managed-file", str(document)]) == LAUNCH_FAILED
         assert match_graphical_intake(str(plain_shell), ordinary=True, scripts=True) == INTAKE_NOT_ENROLLED
         assert match_graphical_intake(str(binary_text), ordinary=True, terminal=True, shell_fallback=True) == LAUNCH_FAILED
         assert match_graphical_intake(str(document), ordinary=True, terminal=True, shell_fallback=True) == LAUNCH_FAILED
@@ -5267,7 +5275,7 @@ bash_shell_stdin_version=$(sh packaging/debian/bash-containment/build-local.sh -
 stock_shell_operand_version=$(sh packaging/debian/bash-containment/build-local.sh --stock-shell-operand-version)
 login_shell_version=$(sh packaging/debian/bash-containment/build-local.sh --login-shell-version)
 test "$(dpkg-deb --field "$package" Provides)" = \
-    "all-os-openedr-graphical-intake-selector (= $selector_version), all-os-openedr-shell-selector (= $bash_selector_version), all-os-openedr-shell-operands (= $bash_operand_version), all-os-openedr-shell-source-policy (= $bash_source_policy_version), all-os-openedr-shell-startup-policy (= $bash_startup_policy_version), all-os-openedr-shell-python-operand (= $bash_python_operand_version), all-os-openedr-shell-node-operand (= $bash_node_operand_version), all-os-openedr-shell-perl-operand (= $bash_perl_operand_version), all-os-openedr-shell-ruby-operand (= $bash_ruby_operand_version), all-os-openedr-shell-zsh-operand (= $bash_zsh_operand_version), all-os-openedr-shell-zsh-source (= $bash_zsh_source_version), all-os-openedr-shell-zsh-console (= $bash_zsh_console_version), all-os-openedr-shell-java-operand (= $bash_java_operand_version), all-os-openedr-shell-fish-operand (= $bash_fish_operand_version), all-os-openedr-shell-ruby-source (= $bash_ruby_source_version), all-os-openedr-shell-ruby-console (= $bash_ruby_console_version), all-os-openedr-shell-perl-source (= $bash_perl_source_version), all-os-openedr-shell-node-source (= $bash_node_source_version), all-os-openedr-shell-python-command (= $bash_python_command_version), all-os-openedr-shell-python-stdin (= $bash_python_stdin_version), all-os-openedr-shell-python-console (= $bash_python_console_version), all-os-openedr-shell-python-module (= $bash_python_module_version), all-os-openedr-shell-command (= $bash_shell_command_version), all-os-openedr-shell-stdin (= $bash_shell_stdin_version), all-os-openedr-stock-shell-operand (= $stock_shell_operand_version), all-os-openedr-login-shell (= $login_shell_version), all-os-openedr-file-manager-selector (= 2)"
+    "all-os-openedr-graphical-intake-selector (= $selector_version), all-os-openedr-shell-selector (= $bash_selector_version), all-os-openedr-shell-operands (= $bash_operand_version), all-os-openedr-shell-source-policy (= $bash_source_policy_version), all-os-openedr-shell-startup-policy (= $bash_startup_policy_version), all-os-openedr-shell-python-operand (= $bash_python_operand_version), all-os-openedr-shell-node-operand (= $bash_node_operand_version), all-os-openedr-shell-perl-operand (= $bash_perl_operand_version), all-os-openedr-shell-ruby-operand (= $bash_ruby_operand_version), all-os-openedr-shell-zsh-operand (= $bash_zsh_operand_version), all-os-openedr-shell-zsh-source (= $bash_zsh_source_version), all-os-openedr-shell-zsh-console (= $bash_zsh_console_version), all-os-openedr-shell-java-operand (= $bash_java_operand_version), all-os-openedr-shell-fish-operand (= $bash_fish_operand_version), all-os-openedr-shell-ruby-source (= $bash_ruby_source_version), all-os-openedr-shell-ruby-console (= $bash_ruby_console_version), all-os-openedr-shell-perl-source (= $bash_perl_source_version), all-os-openedr-shell-node-source (= $bash_node_source_version), all-os-openedr-shell-python-command (= $bash_python_command_version), all-os-openedr-shell-python-stdin (= $bash_python_stdin_version), all-os-openedr-shell-python-console (= $bash_python_console_version), all-os-openedr-shell-python-module (= $bash_python_module_version), all-os-openedr-shell-command (= $bash_shell_command_version), all-os-openedr-shell-stdin (= $bash_shell_stdin_version), all-os-openedr-stock-shell-operand (= $stock_shell_operand_version), all-os-openedr-login-shell (= $login_shell_version), all-os-openedr-file-manager-selector (= 3)"
 previous=
 for version in 0.1.0-nightly.20260101.gffffffffffff 0.1.0-nightly.20260101.r.9.gffffffffffff \
     0.1.0-nightly.20260101.r.10.g000000000000 0.1.0; do
@@ -5294,6 +5302,9 @@ python3 scripts/test-systemd-config-diff.py "$work/package/usr/lib/all-os-opened
 test -x "$work/package/usr/bin/all-os-openedr-ima"
 test -x "$work/package/usr/bin/all-os-openedr-launch"
 test -x "$work/package/usr/bin/all-os-openedr-run"
+test -f "$work/package/usr/share/applications/all-os-openedr-inspect.desktop"
+grep -Fxq 'Exec=/usr/lib/all-os-openedr/all-os-openedr-desktop-download --inspect-file %f' \
+    "$work/package/usr/share/applications/all-os-openedr-inspect.desktop"
 test -f "$work/package/usr/share/applications/all-os-openedr-contain-download.desktop"
 grep -Fxq 'Exec=/usr/lib/all-os-openedr/all-os-openedr-desktop-download %f' \
     "$work/package/usr/share/applications/all-os-openedr-contain-download.desktop"

@@ -1375,6 +1375,32 @@ def open_account_download(path, *, route=None, identity=None):
         yield directory, stream, file_identity(before)
 
 
+def inspect_managed_file(path, identity=None):
+    limit = 4096
+    try:
+        if identity is not None and not FILE_IDENTITY.fullmatch(identity):
+            raise ValueError("Invalid inspection identity")
+        with open_account_download(str(Path(path).absolute()), identity=identity) as (_, source, observed):
+            contents = source.read(limit + 1)
+            route = desktop_download_route(contents[:32], source.fileno())
+            if route not in (ORDINARY_GRAPHICAL_DOWNLOAD, ORDINARY_DESKTOP_SCRIPT):
+                raise ValueError("Expected a managed executable or script")
+            if observed != file_identity(os.fstat(source.fileno())):
+                raise ValueError("The file changed during inspection")
+    except (OSError, ValueError, RuntimeError):
+        print("OpenEDR could not inspect the selected managed executable", file=sys.stderr)
+        return LAUNCH_FAILED
+    print("OpenEDR read-only inspection")
+    if route == ORDINARY_DESKTOP_SCRIPT:
+        print_output(contents[:limit].decode("utf-8", "replace") + "\n")
+    else:
+        for offset in range(0, min(len(contents), limit), 16):
+            print(f"{offset:04x}  {contents[offset:offset + 16].hex(' ')}")
+    if len(contents) > limit:
+        print(f"Preview limited to the first {limit} bytes.")
+    return 0
+
+
 def capture_ruby_selection(path, directory, stream, identity, sources, *, direct):
     if path.suffix not in PROJECT_FORMATS["ruby"].scripts:
         return None
@@ -2269,6 +2295,8 @@ def client_main(args=None, *, input_enabled=True, expected_document=None, report
         return run_desktop_document(args[1], args[2])
     if len(args) == 4 and args[0] == "--run-desktop-graphical-document":
         return run_desktop_document(args[2], args[3], parent_pid=args[1])
+    if len(args) in (2, 3) and args[0] == "--inspect-managed-file":
+        return inspect_managed_file(args[-1], args[1] if len(args) == 3 else None)
     if len(args) == 2 and args[0] == "--match-file-manager-open":
         return select_terminal(args[1], file_manager=True)
     if len(args) == 2 and args[0] == "--match-terminal-open":
