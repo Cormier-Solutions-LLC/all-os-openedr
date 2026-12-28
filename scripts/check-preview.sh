@@ -3707,6 +3707,9 @@ assert terminal_output.feed(b"Kline\r\n\x1b]52;ignored") == b"\x1b[2Kline\r\n"
 assert terminal_output.feed(b"\x1b\\\x1bPignored\x1b\\\x1b[?25l\x1b[99999G\xe2\x82") == b""
 assert terminal_output.feed(b"\xac", final=True) == "\u20ac".encode("utf-8")
 assert terminal_output.feed(b"\x1b[2J\x1b[1;2H\x1b[3A\x1b[8m\x1b[81G\x1b[0J\x1b[33m") == b"\x1b[0K\x1b[33m"
+assert terminal_output.feed(b"\x1b(") == b""
+assert terminal_output.feed(b"Bvisible\x1b%G text") == b"visible text"
+assert terminal_output.feed(b"\x1b(\x1b[31mred") == b"\x1b[31mred"
 assert valid_dimensions(24, 80)
 assert not valid_dimensions(True, 80)
 assert not valid_dimensions(24, 1001)

@@ -169,7 +169,14 @@ class TerminalOutput:
                     self.state = "csi"
                 elif char in "]P^_X":
                     self.state = "string"
+                elif " " <= char <= "/":
+                    self.state = "escape_intermediate"
                 else:
+                    self.state = "text"
+            elif self.state == "escape_intermediate":
+                if char == "\x1b":
+                    self.state = "escape"
+                elif not " " <= char <= "/":
                     self.state = "text"
             elif self.state in {"csi", "skip_csi"}:
                 if "@" <= char <= "~":
