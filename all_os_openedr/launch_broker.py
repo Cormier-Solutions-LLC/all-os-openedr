@@ -698,7 +698,7 @@ def query_intake_file_kind(path, identity):
         connection.connect(INTAKE_SOCKET_PATH)
         require_root_launch_peer(connection)
         send_message(connection, {"intake_file_kind": path, "terminal_selection": identity})
-        reply = receive_message(connection, 3)
+        reply = receive_message(connection, 7)
     if not isinstance(reply, dict) or reply.keys() != {"kind"} or reply["kind"] not in ("elf", "script"):
         raise ValueError("Protected intake did not identify a supported executable")
     return reply["kind"]
