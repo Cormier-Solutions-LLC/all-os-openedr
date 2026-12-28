@@ -1176,7 +1176,7 @@ with TemporaryDirectory() as temporary:
     program.chmod(0o700)
     digest = hashlib.sha256(program.read_bytes()).hexdigest()
     options = SimpleNamespace(program=program, arguments=[], catalog=program.with_name("catalog.json"),
-                              execution_volume=None)
+                              execution_volume=None, require_native=True)
     approved = ("approved-catalog", {digest: "trusted"})
     for current, reason in ((approved, None), (("updated-catalog", {}), "catalog_changed"),
                             ((None, {}), "catalog_unavailable"), (approved, "native_file_changed")):
@@ -1208,6 +1208,33 @@ with TemporaryDirectory() as temporary:
             execute.assert_not_called()
         else:
             execute.assert_called_once()
+
+
+# Native-only callers get a denial when an executable cannot run under native approval.
+with TemporaryDirectory() as temporary:
+    program = Path(temporary) / "program"
+    options = SimpleNamespace(program=program, arguments=[], catalog=program.with_name("catalog.json"),
+                              execution_volume=None, require_native=True)
+    for source, verdict, trusted, reason in (
+        (b"\x7fELF fixture", "unknown", True, "native_approval_required"),
+        (b"\x7fELF fixture", "trusted", False, "native_approval_required"),
+        (b"\x7fELF fixture", "untrusted", True, "catalog_denied"),
+        (b"#!/bin/sh\nexit 0\n", "trusted", True, "native_approval_required"),
+    ):
+        program.write_bytes(source)
+        program.chmod(0o700)
+        digest = hashlib.sha256(source).hexdigest()
+        verdicts = {} if verdict == "unknown" else {digest: verdict}
+        report = Mock()
+        with (patch("all_os_openedr.containment.trusted_location", return_value=trusted),
+              patch("all_os_openedr.containment.read_launch_catalog", return_value=("catalog", verdicts)),
+              patch("all_os_openedr.containment.read_local_blocks", return_value=(None, set())),
+              patch("all_os_openedr.containment.os.execve") as execute,
+              patch("all_os_openedr.containment.contain_snapshot") as sandbox):
+            assert launch(options, {}, reporter=report) == LAUNCH_FAILED
+            execute.assert_not_called()
+            sandbox.assert_not_called()
+        assert [entry.args[1:] for entry in report.call_args_list] == [("blocked", reason)]
 
 
 usb_disk = SimpleNamespace(device_type="disk", device_number=os.makedev(8, 0), sys_path="/sys/usb1/sda", sys_name="sda",
