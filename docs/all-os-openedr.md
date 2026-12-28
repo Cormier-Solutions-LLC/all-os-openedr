@@ -1043,6 +1043,18 @@ With the matching core and Bash packages and the Zsh grant, run `zsh -c 'COMMAND
 
 The broker measures the exact UTF-8 source bytes before execution and applies the local catalog and emergency block list even with Wazuh offline. Inline source is limited to 131,071 bytes and piped source to 1 MiB. [Zsh invocation reference](https://zsh.sourceforge.io/Doc/Release/Invocation.html)
 
+#### Contain managed PHP CLI scripts
+
+Install Debian's `php8.4-cli` and `tzdata` packages and the matching OpenEDR core and Bash packages on Debian 13 amd64. Grant PHP to an enrolled account and refresh its workspace protections with the existing enrollment command.
+
+```sh
+sudo all-os-openedr-enroll-intake workspace USER /home/USER/Apps --allow-php
+```
+
+From enrolled Bash, use `php FILE ARG` or `php -f FILE -- ARG`. A managed executable can also use a `#!/usr/bin/php`, `#!/usr/bin/php8.4`, or `#!/usr/bin/env php` shebang. The broker checks the selected file and its verdict before it seals the script and runs it with Debian PHP's built-in modules, UTC timezone data, and configuration loading disabled. The script receives arguments and has private scratch storage. Use `--deny-php` to withdraw the grant. Explicit CLI file launches require an enrolled workspace, managed Downloads, or protected intake file.
+
+Inline commands, PHP's interactive shell, server mode, FPM, Composer, and application dependencies beyond the selected file need separate support. The managed PHP command rejects unsupported modes. Use the normal Debian PHP CLI with its usual configuration on unenrolled accounts. [PHP command-line options](https://www.php.net/commandline.options)
+
 #### Contain managed Fish scripts and terminal sessions
 
 On Debian 13 amd64, install Debian's Fish package and the matching OpenEDR core and Bash packages. Grant Fish to the enrolled account with the `workspace` or `desktop-downloads` command.

@@ -10,7 +10,7 @@
 +#include <sys/wait.h>
 
  #if !defined (errno)
-@@ -5948,4 +5953,1066 @@
+@@ -5948,4 +5953,1110 @@
  /* Call execve (), handling interpreting shell scripts, and handling
     exec failures. */
 +static char *const openedr_environment[] = {"PATH=/usr/bin:/bin", "LANG=C.UTF-8", (char *) 0};
@@ -782,6 +782,44 @@
 +}
 +
 +static int
++openedr_php_operand (char **args)
++{
++  char identity[66] = {0};
++  const char *source;
++  char **arguments;
++  int index = 1, selected, route;
++
++  route = openedr_selection ("", -1, "--match-shell-command", identity);
++  if (route == OPENEDR_UNENROLLED)
++    return 0;
++  if (route != OPENEDR_CONTAINED || privileged_mode || restricted)
++    return EX_NOEXEC;
++  if (args[index] && STREQ (args[index], "-n"))
++    index++;
++  if (args[index] && STREQ (args[index], "-f"))
++    index++;
++  source = args[index];
++  if (source == 0 || source[0] == 0 || source[0] == '-')
++    return EX_NOEXEC;
++
++  selected = open (source, O_PATH | O_CLOEXEC);
++  if (selected < 3)
++    {
++      if (selected >= 0)
++        close (selected);
++      return EX_NOEXEC;
++    }
++  route = openedr_selection (source, selected, "--match-php-operand", identity);
++  close (selected);
++  if (route != OPENEDR_CONTAINED || identity[0] == 0)
++    return EX_NOEXEC;
++  arguments = args + index + 1;
++  if (*arguments && STREQ (*arguments, "--"))
++    arguments++;
++  return openedr_client_launch ("--run-php-operand", source, identity, arguments);
++}
++
++static int
 +openedr_fish_operand (int interpreter, char **args)
 +{
 +  char identity[66] = {0};
@@ -933,6 +971,12 @@
 +      close (selected);
 +      return route;
 +    }
++  if (openedr_same_executable (&metadata, "/usr/bin/php8.4"))
++    {
++      route = trusted_runtime ? openedr_php_operand (args) : EX_NOEXEC;
++      close (selected);
++      return route;
++    }
 +  if (openedr_same_executable (&metadata, "/usr/bin/fish"))
 +    {
 +      route = trusted_runtime ? openedr_fish_operand (selected, args) : EX_NOEXEC;
@@ -1077,7 +1121,7 @@
 +
  int
  shell_execve (command, args, env)
-@@ -5956,4 +7014,14 @@
+@@ -5956,4 +7058,14 @@
    char sample[HASH_BANG_BUFSIZ];
    int sample_len;
 +
@@ -1092,7 +1136,7 @@
 +    return i;
 
    SETOSTYPE (0);		/* Some systems use for USG/POSIX semantics */
-@@ -5962,4 +7039,11 @@
+@@ -5962,4 +7083,11 @@
    CHECK_TERMSIG;
    SETOSTYPE (1);
 +

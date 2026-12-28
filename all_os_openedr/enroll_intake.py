@@ -26,7 +26,8 @@ from .apparmor_policy import (
 )
 from .containment import (
     node_runtime_bindings, perl_runtime_bindings, python_runtime_bindings, ruby_runtime_bindings,
-    fish_runtime_bindings, java_runtime_bindings, runtime_library_bindings, trusted_location, zsh_runtime_bindings,
+    fish_runtime_bindings, java_runtime_bindings, php_runtime_bindings, runtime_library_bindings,
+    trusted_location, zsh_runtime_bindings,
 )
 from .download_intake import file_identity, intake_mount_flags
 from .endpoint_health import broker_health, intake_health, workspace_health
@@ -618,7 +619,7 @@ def withdraw(account):
     policy.pop("download_python_uids", None)
     if grants:
         policy["download_python_uids"] = grants
-    for key in ("node_uids", "perl_uids", "ruby_uids", "zsh_uids", "java_uids", "fish_uids", "x11_uids"):
+    for key in ("node_uids", "perl_uids", "ruby_uids", "zsh_uids", "java_uids", "fish_uids", "php_uids", "x11_uids"):
         scoped_grants = [user for user in downloads.get(key, ()) if user != uid]
         if scoped_grants:
             policy[f"download_{key}"] = scoped_grants
@@ -674,7 +675,7 @@ def configure_desktop_native(account, program, *, remove=False):
 
 def configure_ordinary_folder(account, folder, *, allow_python=False, allow_node=None, allow_node_project=None,
                               allow_perl=None, allow_ruby=None, allow_ruby_project=None, allow_zsh=None, allow_java=None,
-                              allow_fish=None, workspace=False, remove=False):
+                              allow_fish=None, allow_php=None, workspace=False, remove=False):
     broker, group = broker_ids([account])
     published_file(POLICY_PATH, 0o640, gid=broker.pw_gid, read_group=group)
     contents, policy = stored_policy()
@@ -749,7 +750,8 @@ def configure_ordinary_folder(account, folder, *, allow_python=False, allow_node
                                              ("ruby", allow_ruby, ruby_runtime_bindings),
                                              ("zsh", allow_zsh, zsh_runtime_bindings),
                                              ("java", allow_java, java_runtime_bindings),
-                                             ("fish", allow_fish, fish_runtime_bindings)):
+                                             ("fish", allow_fish, fish_runtime_bindings),
+                                             ("php", allow_php, php_runtime_bindings)):
         current_grants = set(downloads.get(f"{runtime}_uids", ()))
         granted = account.pw_uid in current_grants
         optional_grants[runtime] = granted if allowed is None else allowed
@@ -799,7 +801,8 @@ def configure_ordinary_folder(account, folder, *, allow_python=False, allow_node
         install_workspace_apparmor(workspace_folders, include_node="node" in runtimes, include_perl="perl" in runtimes,
                                    include_ruby="ruby" in runtimes, include_zsh="zsh" in runtimes,
                                    include_java="java" in runtimes, include_fish="fish" in runtimes,
-                                   preserve_folders=True)
+                                   include_php="php" in runtimes,
+                               preserve_folders=True)
     if before != folders.get(uid) or enable_python or update_node or update_optional or update_projects:
         write_launch_policy(policy, broker, group, previous=contents)
     elif enforce:
@@ -810,7 +813,8 @@ def configure_ordinary_folder(account, folder, *, allow_python=False, allow_node
                       "download_node": account.pw_uid in node_grants, "node_project": enrolled_projects["node"],
                       "download_perl": optional_grants["perl"], "download_ruby": optional_grants["ruby"],
                       "ruby_project": enrolled_projects["ruby"], "download_zsh": optional_grants["zsh"],
-                      "download_java": optional_grants["java"], "download_fish": optional_grants["fish"]}))
+                      "download_java": optional_grants["java"], "download_fish": optional_grants["fish"],
+                      "download_php": optional_grants["php"]}))
 
 
 def use_signed_catalog():
@@ -885,7 +889,8 @@ def refresh_workspace_apparmor():
     install_workspace_apparmor(folders, include_node="node" in runtimes, include_perl="perl" in runtimes,
                                include_ruby="ruby" in runtimes, include_zsh="zsh" in runtimes,
                                include_java="java" in runtimes, include_fish="fish" in runtimes,
-                                   preserve_folders=True)
+                               include_php="php" in runtimes,
+                               preserve_folders=True)
 
 
 def load_workspace_policy(operation, contents):
@@ -918,9 +923,9 @@ def restore_workspace_apparmor():
     if len(contents) > MAX_POLICY:
         raise ValueError("Saved workspace AppArmor policy is too large")
     saved = contents.decode("utf-8").removesuffix("\n")
-    folders, node, perl, ruby, zsh, java, fish = parse_workspace_interpreters(saved)
+    folders, node, perl, ruby, zsh, java, fish, php = parse_workspace_interpreters(saved)
     current = render_workspace_interpreters(folders, include_node=node, include_perl=perl, include_ruby=ruby,
-                                            include_zsh=zsh, include_java=java, include_fish=fish)
+                                            include_zsh=zsh, include_java=java, include_fish=fish, include_php=php)
     if saved not in (current, current.replace(RECOVERY_TRANSITION_DENIAL + "\n", "", 1)):
         raise ValueError("Refresh the saved workspace policy before automatic recovery")
     _, policy = stored_policy()
@@ -929,7 +934,7 @@ def restore_workspace_apparmor():
     active_folders, runtimes = workspace_apparmor_scope(policy)
     protected = set(map(Path, folders))
     included = {name for name, enabled in (("node", node), ("perl", perl), ("ruby", ruby), ("zsh", zsh), ("java", java),
-                                          ("fish", fish)) if enabled}
+                                          ("fish", fish), ("php", php)) if enabled}
     if not runtimes <= included or any(
         protected.isdisjoint((path, *path.parents)) for path in map(Path, active_folders)
     ):
@@ -983,7 +988,8 @@ def invalidate_workspace_checkpoint(contents):
 
 
 def install_workspace_apparmor(folders, *, include_node=False, include_perl=False, include_ruby=False,
-                               include_zsh=False, include_java=False, include_fish=False, preserve_folders=False):
+                               include_zsh=False, include_java=False, include_fish=False, include_php=False,
+                               preserve_folders=False):
     trusted_file(WORKSPACE_POLICY.parent)
     if WORKSPACE_POLICY.parent.resolve(strict=True) != WORKSPACE_POLICY.parent:
         raise ValueError(f"Use a real AppArmor policy directory: {WORKSPACE_POLICY.parent}")
@@ -997,7 +1003,9 @@ def install_workspace_apparmor(folders, *, include_node=False, include_perl=Fals
         previous = read_contents(WORKSPACE_POLICY, MAX_POLICY)
         if len(previous) > MAX_POLICY:
             raise ValueError("Existing workspace AppArmor policy is too large")
-        previous_folders, node, perl, ruby, zsh, java, fish = parse_workspace_interpreters(previous.decode("utf-8").removesuffix("\n"))
+        previous_folders, node, perl, ruby, zsh, java, fish, php = (
+            parse_workspace_interpreters(previous.decode("utf-8").removesuffix("\n"))
+        )
         if preserve_folders:
             folders = [*folders, *previous_folders]
         include_node |= node
@@ -1006,6 +1014,7 @@ def install_workspace_apparmor(folders, *, include_node=False, include_perl=Fals
         include_zsh |= zsh
         include_java |= java
         include_fish |= fish
+        include_php |= php
 
     existing = workspace_profile_labels(standalone=False)
     standalone_label = f"{WORKSPACE_STANDALONE} (enforce)"
@@ -1016,7 +1025,7 @@ def install_workspace_apparmor(folders, *, include_node=False, include_perl=Fals
         raise ValueError("Existing workspace AppArmor profiles need operator review before replacement")
     profile = render_workspace_interpreters(folders, include_node=include_node, include_perl=include_perl,
                                             include_ruby=include_ruby, include_zsh=include_zsh,
-                                            include_java=include_java, include_fish=include_fish)
+                                            include_java=include_java, include_fish=include_fish, include_php=include_php)
     contents = (profile + "\n").encode("utf-8")
     if len(contents) > MAX_POLICY:
         raise ValueError("Workspace AppArmor policy is too large")
@@ -1057,7 +1066,7 @@ def install_workspace_apparmor(folders, *, include_node=False, include_perl=Fals
     save_workspace_checkpoint(contents)
     return {"status": "enforcing", "profile": str(WORKSPACE_POLICY),
             "workspaces": len(set(folders)), "node": include_node, "perl": include_perl,
-            "ruby": include_ruby, "zsh": include_zsh, "java": include_java, "fish": include_fish}
+            "ruby": include_ruby, "zsh": include_zsh, "java": include_java, "fish": include_fish, "php": include_php}
 
 
 def update_download_grants(account, **grants):
@@ -1332,6 +1341,7 @@ def main():
     )
     workspace_apparmor.add_argument("--include-node", action="store_true", help="also restrict reads by Debian Node.js")
     workspace_apparmor.add_argument("--include-ruby", action="store_true", help="also restrict reads by Debian Ruby")
+    workspace_apparmor.add_argument("--include-php", action="store_true", help="also restrict reads by Debian PHP CLI")
     workspace_apparmor.add_argument("--include-fish", action="store_true", help="also restrict reads by Debian Fish")
     workspace_apparmor.add_argument("--include-zsh", action="store_true", help="also restrict reads by Debian Zsh")
     workspace_apparmor.add_argument("--include-java", action="store_true", help="also restrict reads by Debian OpenJDK 21")
@@ -1406,6 +1416,10 @@ def main():
                             help="allow sandboxed Zsh scripts for this enrolled account")
         action.add_argument("--deny-zsh", dest="allow_zsh", action="store_false",
                             help="withdraw this account's sandboxed Zsh permission")
+        action.add_argument("--allow-php", action="store_true", default=None,
+                            help="allow sandboxed PHP CLI scripts for this enrolled account")
+        action.add_argument("--deny-php", dest="allow_php", action="store_false",
+                            help="withdraw this account's sandboxed PHP CLI permission")
         action.add_argument("--allow-fish", action="store_true", default=None,
                             help="allow sandboxed Fish scripts for this enrolled account")
         action.add_argument("--deny-fish", dest="allow_fish", action="store_false",
@@ -1458,7 +1472,8 @@ def main():
                            "include_ruby": args.include_ruby or "ruby" in runtimes,
                            "include_zsh": args.include_zsh or "zsh" in runtimes,
                            "include_java": args.include_java or "java" in runtimes,
-                           "include_fish": args.include_fish or "fish" in runtimes}
+                           "include_fish": args.include_fish or "fish" in runtimes,
+                           "include_php": args.include_php or "php" in runtimes}
                 if args.install:
                     print(json.dumps(install_workspace_apparmor(folders, **options)))
                 else:
@@ -1501,7 +1516,7 @@ def main():
             elif args.command == "desktop-downloads":
                 configure_ordinary_folder(account, args.folder, allow_python=args.allow_python,
                                           allow_ruby=args.allow_ruby, allow_zsh=args.allow_zsh,
-                                          allow_java=args.allow_java, allow_fish=args.allow_fish)
+                                          allow_java=args.allow_java, allow_fish=args.allow_fish, allow_php=args.allow_php)
             elif args.command == "desktop-native":
                 configure_desktop_native(account, args.remove if args.remove is not None else args.program,
                                          remove=args.remove is not None)
@@ -1510,7 +1525,7 @@ def main():
                                           allow_node_project=args.allow_node_project, allow_perl=args.allow_perl,
                                           allow_ruby=args.allow_ruby, allow_ruby_project=args.allow_ruby_project,
                                           allow_zsh=args.allow_zsh, allow_java=args.allow_java,
-                                          allow_fish=args.allow_fish, workspace=True, remove=args.remove)
+                                          allow_fish=args.allow_fish, allow_php=args.allow_php, workspace=True, remove=args.remove)
     except KeyboardInterrupt:
         parser.exit(130, "all-os-openedr-enroll-intake: interrupted\n")
     except (argparse.ArgumentTypeError, KeyError, OSError, ValueError, RuntimeError, subprocess.SubprocessError) as error:
