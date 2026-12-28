@@ -46,3 +46,21 @@ def export_location(path, mounts):
         return mount, mount.root / path.relative_to(mount.point)
     finally:
         os.close(descriptor)
+
+
+def backing_regions(path, mounts, *, cross_mounts):
+    mount, location = export_location(path, mounts)
+    regions = {(mount.device, location)}
+    if cross_mounts:
+        descendants = {entry.point for entry in mounts.values()
+                       if entry.point != path and entry.point.is_relative_to(path)}
+        # Inspect visible mounts rather than counting a hidden, stacked mount.
+        for point in descendants:
+            child, child_location = export_location(point, mounts)
+            regions.add((child.device, child_location))
+    return regions
+
+
+def regions_overlap(first, second):
+    return any(device == other_device and (path.is_relative_to(other_path) or other_path.is_relative_to(path))
+               for device, path in first for other_device, other_path in second)

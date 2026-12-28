@@ -9,7 +9,9 @@ import subprocess
 from ipaddress import collapse_addresses, ip_network
 from pathlib import Path
 
-from .mount_layout import export_location, export_mounts, unescape_path
+from .mount_layout import export_location, export_mounts, regions_overlap
+from .nfs_exports import EXPORTFS, export_table, nfs_command, writable_export_regions
+from .samba_policy import SMBD, reject_samba_overlap, samba_configuration
 
 
 EXPORTS_DIRECTORY = Path("/etc/exports.d")
@@ -135,29 +137,14 @@ def readers_shadow_writers(rules):
     return False
 
 
-def nfs_command(tool, *arguments):
-    return subprocess.run((tool, *arguments), capture_output=True, text=True, check=True,
-                          timeout=15, env={"PATH": "/usr/sbin:/usr/bin", "LC_ALL": "C"}).stdout
-
-
 def live_exports(path):
+    unrelated = export_table(nfs_command(str(EXPORTFS), "-s"))
     selected = {}
-    unrelated = {}
-    for line in nfs_command("/usr/sbin/exportfs", "-s").splitlines():
-        fields = shlex.split(line, posix=False)
-        if not fields:
-            continue
-        name = fields[0]
-        if name.startswith('"') and name.endswith('"'):
-            name = name[1:-1]
-        name = unescape_path(os.fsencode(name))
-        if name == str(path):
-            rules = export_client_rules(fields[1:])
-            if selected.keys() & rules.keys():
-                raise ValueError("The live export table repeats a client selector for this export")
-            selected.update(rules)
-        else:
-            unrelated.setdefault(name, []).append(fields[1:])
+    for entry in unrelated.pop(str(path), ()):
+        rules = export_client_rules(entry)
+        if selected.keys() & rules.keys():
+            raise ValueError("The live export table repeats a client selector for this export")
+        selected.update(rules)
     return selected, unrelated
 
 
@@ -166,33 +153,12 @@ def require_isolated_export(path, unrelated):
     protected_mount, protected_root = export_location(path, mounts)
     if protected_mount.point != path:
         raise ValueError("The protected NFS export must remain a dedicated mountpoint")
-
-    def overlaps(mount, root):
-        return mount.device == protected_mount.device and (
-            root.is_relative_to(protected_root) or protected_root.is_relative_to(root)
-        )
-
-    for name, entries in unrelated.items():
-        writers = []
-        for entry in entries:
-            for field in entry:
-                match = re.fullmatch(r".*\(([^()]*)\)", field)
-                if not match:
-                    raise ValueError(f"Cannot verify the live NFS options for {name}")
-                options = set(match[1].split(","))
-                if "rw" in options:
-                    writers.append(options)
-        if not writers:
-            continue
-        if not Path(name).is_absolute():
-            raise ValueError(f"Cannot verify the writable NFS export path {name!r}")
-        other = Path(name).resolve(strict=True)
-        mount, root = export_location(other, mounts)
-        if (overlaps(mount, root)
-                or (any("crossmnt" in options for options in writers)
-                    and any(child.point.is_relative_to(other) and overlaps(child, child.root)
-                            for child in mounts.values()))):
+    protected = {(protected_mount.device, protected_root)}
+    for other, regions in writable_export_regions(unrelated, mounts):
+        if regions_overlap(protected, regions):
             raise ValueError(f"Writable NFS export overlaps the protected export: {other}")
+    if SMBD.is_file():
+        reject_samba_overlap(protected, mounts, samba_configuration(), protected_kind="export")
 
 
 def export_target(client, path):
