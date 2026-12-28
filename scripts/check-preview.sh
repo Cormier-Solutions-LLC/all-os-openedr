@@ -3458,15 +3458,15 @@ with TemporaryDirectory() as temporary:
             assert client_main(node_command) == LAUNCH_FAILED
             assert client_main(perl_command) == LAUNCH_FAILED
         for mode, selection, source in (
-            ("--run-python-command", {"python_command": True}, "print('cafÃƒÂ©')\nprint('line two')"),
-            ("--run-node-eval", {"node_command": "eval"}, "console.log('cafÃƒÂ©');\n\n"),
+            ("--run-python-command", {"python_command": True}, "print('cafÃ©')\nprint('line two')"),
+            ("--run-node-eval", {"node_command": "eval"}, "console.log('cafÃ©');\n\n"),
             ("--run-node-module-eval", {"node_command": "eval", "node_module": True}, "import 'node:fs';\n"),
             ("--run-node-print", {"node_command": "print"}, "process.argv.slice(1)\n"),
             ("--run-ruby-command", {"ruby_command": True}, "puts 17\n\n"),
             ("--run-fish-command", {"shell_command": "fish"}, "echo fixture\n\n"),
             ("--run-zsh-command", {"shell_command": "zsh"}, "print -r -- fixture\n\n"),
-            ("--run-perl-e", {"perl_command": "e"}, "print qq(cafÃƒÂ©)\n"),
-            ("--run-perl-E", {"perl_command": "E"}, "say qq(cafÃƒÂ©)\n\n"),
+            ("--run-perl-e", {"perl_command": "e"}, "print qq(cafÃ©)\n"),
+            ("--run-perl-E", {"perl_command": "E"}, "say qq(cafÃ©)\n\n"),
         ):
             with launch_client_socket() as client_socket, \
                     patch("all_os_openedr.launch_broker.send_message") as send, \
@@ -3891,8 +3891,8 @@ except ValueError:
 else:
     raise AssertionError("Accepted a malformed nested Wayland startup response")
 with redirect_stdout(StringIO()) as rendered:
-    print_output("cafÃƒÂ©\t\x1b]0;title\x07\r\n")
-assert rendered.getvalue() == "cafÃƒÂ©\t?]0;title??\n"
+    print_output("cafÃ©\t\x1b]0;title\x07\r\n")
+assert rendered.getvalue() == "cafÃ©\t?]0;title??\n"
 peer, worker = socket.socketpair()
 with peer, worker:
     send_message(peer, {"application": "fixture", "uid": 1000})
@@ -4102,7 +4102,7 @@ for request in ({"download": "path"}, {"download": True, "application": "fixture
                 {"download": True, "python": True}, {"application": "fixture", "python": True},
                 {"application": "fixture", "arguments": ["override"]},
                 *({"download": True, "arguments": value} for value in
-                  (None, "literal", [1], ["a\0b"], ["\udcff"], ["ÃƒÂ©" * 129], [""] * 17))):
+                  (None, "literal", [1], ["a\0b"], ["\udcff"], ["Ã©" * 129], [""] * 17))):
     peer, worker = socket.socketpair()
     with peer, worker:
         send_message(peer, request)
@@ -4365,7 +4365,7 @@ with patch("all_os_openedr.launch_broker.PEER", SimpleNamespace(size=struct.calc
             service(worker)
             assert receive_message(peer, 1)["reason"] == "invalid_download"
             run_download.assert_not_called()
-    arguments = ["--mode=batch", "words with spaces", "", "cafÃƒÂ©", "$(literal)"]
+    arguments = ["--mode=batch", "words with spaces", "", "cafÃ©", "$(literal)"]
     for protected in (False, True):
         peer, worker = socket.socketpair()
         def receive_download(*args, **kwargs):
@@ -4569,7 +4569,7 @@ for key in ("document", "export", "shell_tools"):
 peer, worker = socket.socketpair()
 with peer, worker:
     try:
-        send_message(peer, {"download": True, "arguments": ["ÃƒÂ©" * 128] * 16})
+        send_message(peer, {"download": True, "arguments": ["Ã©" * 128] * 16})
     except ValueError:
         pass
     else:
