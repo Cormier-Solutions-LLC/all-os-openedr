@@ -11,6 +11,8 @@ import subprocess
 import time
 from pathlib import Path
 
+from .mount_layout import export_location, export_mounts
+
 
 MUTATION_OPERATIONS = "create_file mkdirat renameat unlinkat linkat ftruncate pwrite pwrite_send pwrite_recv"
 SMB_CONFIG = Path("/etc/samba/smb.conf")
@@ -121,6 +123,53 @@ def samba_command(tool, *arguments):
                           check=True, timeout=5, env={"PATH": "/usr/bin", "LC_ALL": "C"}).stdout
 
 
+def share_backing_regions(value, mounts):
+    path = Path(value)
+    if not path.is_absolute() or "%" in value:
+        raise ValueError("Expected a literal absolute Samba share path")
+    root = path.resolve(strict=True)
+    mount, location = export_location(root, mounts)
+    regions = {(mount.device, location)}
+    # SMB paths can traverse filesystem mounts below the configured directory.
+    # Resolve each distinct mount point so only the currently visible mount counts.
+    descendants = {entry.point for entry in mounts.values()
+                   if entry.point != root and entry.point.is_relative_to(root)}
+    for point in descendants:
+        child, child_location = export_location(point, mounts)
+        regions.add((child.device, child_location))
+    return regions
+
+
+def verify_share_backing(name, sections):
+    defaults = sections["global"]
+    mounts = export_mounts(Path("/proc/self/mountinfo").read_bytes().splitlines())
+    target = defaults | sections[name]
+    try:
+        protected = share_backing_regions(target.get("path", ""), mounts)
+    except (OSError, RuntimeError, ValueError) as error:
+        raise ValueError(f"Cannot verify the backing path of protected Samba share {name}: {error}") from error
+    for service, settings in sections.items():
+        if service in {"global", "ipc$", name}:
+            continue
+        effective = defaults | settings
+        if effective.get("available", "").casefold() == "no":
+            continue
+        writable = (effective.get("read only", "yes").casefold() != "yes"
+                    or effective.get("printable", "").casefold() == "yes"
+                    or effective.get("write list") or effective.get("admin users"))
+        if not writable:
+            continue
+        if effective.get("wide links", "").casefold() == "yes":
+            raise ValueError(f"Cannot verify the backing path of a writable Samba share with wide links: {service}")
+        try:
+            other = share_backing_regions(effective.get("path", ""), mounts)
+        except (OSError, RuntimeError, ValueError) as error:
+            raise ValueError(f"Cannot verify the backing path of writable Samba share {service}: {error}") from error
+        if any(device == other_device and (path.is_relative_to(other_path) or other_path.is_relative_to(path))
+               for device, path in protected for other_device, other_path in other):
+            raise ValueError(f"Writable Samba share overlaps the protected share: {service}")
+
+
 def verify_share_policy(name, *, mode="freeze"):
     sections = {}
     settings = {}
@@ -182,6 +231,7 @@ def verify_share_policy(name, *, mode="freeze"):
             raise ValueError(str(error)) from error
     elif effective.get("write list") != "":
         raise ValueError(f"Expected an empty write list for the Samba freeze: {name}")
+    verify_share_backing(name, sections)
     return effective
 
 
