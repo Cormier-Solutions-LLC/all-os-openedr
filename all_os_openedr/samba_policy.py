@@ -144,7 +144,10 @@ def verify_share_backing(name, sections):
     defaults = sections["global"]
     mounts = export_mounts(Path("/proc/self/mountinfo").read_bytes().splitlines())
     target = defaults | sections[name]
-    protected = share_backing_regions(target.get("path", ""), mounts)
+    try:
+        protected = share_backing_regions(target.get("path", ""), mounts)
+    except (OSError, RuntimeError, ValueError) as error:
+        raise ValueError(f"Cannot verify the backing path of protected Samba share {name}: {error}") from error
     for service, settings in sections.items():
         if service in {"global", "ipc$", name}:
             continue
