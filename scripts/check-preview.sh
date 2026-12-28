@@ -2612,6 +2612,32 @@ with patch.object(containment_lookup, "retained_records", side_effect=live_recor
     launches.return_value = ([final_decision, final_decision], False)
     assert containment_lookup.lookup_timeline(launch_id)["status"] == "ambiguous_launch"
 
+boundary = {**endpoint, "openedr_source": "all-os-openedr", "openedr_uid": 999,
+            "openedr_event": containment_lookup.AUDIT_BOUNDARIES[1], "openedr_kernel_monotonic_ns": 1500000}
+finished = {**final_decision, "openedr_kernel_monotonic_ns": 2000000}
+for marker, interrupted in (
+    (boundary, True),
+    ({**boundary, "openedr_event": containment_lookup.AUDIT_BOUNDARIES[0]}, True),
+    ({**boundary, "openedr_kernel_monotonic_ns": 999999}, False),
+    ({**boundary, "openedr_kernel_monotonic_ns": 2000001}, False),
+    ({**boundary, "openedr_uid": 998}, False),
+    ({**boundary, "openedr_host": "different"}, False),
+    ({**boundary, "openedr_boot_id": "different"}, False),
+):
+    def records_with_boundary(path, matches, limit, **kwargs):
+        records, partial = live_records(path, matches, limit, **kwargs)
+        if path != containment_lookup.LIFECYCLE_LOG:
+            assert not matches(marker)
+        return records, partial
+
+    with patch.object(containment_lookup, "retained_records", side_effect=records_with_boundary), \
+            patch.object(containment_lookup, "read_launches", return_value=([live_anchor, finished], False)):
+        audited = containment_lookup.lookup(launch_id)
+        timeline = containment_lookup.lookup_timeline(launch_id)
+        assert audited["status"] == "observed" and len(audited["activity"]) == 1
+        assert audited.get("coverage_interrupted", False) == audited["partial"] == interrupted
+        assert timeline.get("coverage_interrupted", False) == interrupted
+
 activity_id = "e" * 64
 replayed_activity = {**live_activity, "openedr_event_id": activity_id}
 activity_line = (json.dumps(replayed_activity) + "\n").encode()
@@ -2742,9 +2768,15 @@ with TemporaryDirectory() as directory, socket.socket(socket.AF_UNIX, socket.SOC
             patch.object(sandbox_audit.platform, "machine", return_value="x86_64"), \
             patch.object(sandbox_audit.pwd, "getpwnam", return_value=SimpleNamespace(pw_uid=999)), \
             patch.object(sandbox_audit, "exclusive_log", return_value=nullcontext()), \
+            patch.object(sandbox_audit, "write_activity") as record, \
             patch.object(sandbox_audit.subprocess, "run", return_value=SimpleNamespace(returncode=0, stdout=b"")), \
             patch.object(sandbox_audit.subprocess, "Popen", return_value=nullcontext(tracer)) as spawn:
         assert sandbox_audit.main() == 1  # An unexpected clean tracer exit must trigger recovery.
+        assert sandbox_audit.main(["--record-stop"]) == 0
+    markers = [call.args[0] for call in record.call_args_list]
+    assert [event["openedr_event"] for event in markers] == list(containment_lookup.AUDIT_BOUNDARIES)
+    assert all(event["openedr_uid"] == 999 and event["openedr_kernel_monotonic_ns"] > 0 for event in markers)
+    assert len({event["openedr_event_id"] for event in markers}) == 2 and spawn.call_count == 1
     assert spawn.call_args.args[0][-2:] == [sandbox_audit.SCRIPT, "999"]
     environment = spawn.call_args.kwargs["env"]
     assert "NOTIFY_SOCKET" not in environment and environment[sandbox_audit.PROBES_ATTACHED] == "1"
@@ -2825,8 +2857,10 @@ for session in range(sandbox_audit.MAX_SESSIONS):
                            "openedr_kernel_monotonic_ns": clock[0]}) is not None
 assert capacity.admit({**network, "openedr_containment_audit_session": sandbox_audit.MAX_SESSIONS,
                        "openedr_kernel_monotonic_ns": clock[0]}) is None
+legacy_creation = {**anchor, "openedr_uid": "999", "openedr_containment_audit_session": "17"}
+del legacy_creation["openedr_containment_fork_after_ns"]
 with patch.object(index, "execute", side_effect=[
-    [hit({**anchor, "openedr_uid": "999", "openedr_containment_audit_session": "17"})],
+    [hit(legacy_creation)],
     [hit({**observed, "openedr_executable_path": "/omit-from-activity"}), hit(write_attempt), hit(cap)],
 ]) as query:
     activity = index.containment_activity(launch_id)
@@ -2839,6 +2873,22 @@ with patch.object(index, "execute", side_effect=[
     assert {"term": {"data.openedr_boot_id": boot}} in filters
     assert {"term": {"data.openedr_uid": 999}} in filters
     assert {"term": {"data.openedr_containment_audit_session": 17}} in filters
+indexed_creation = {**legacy_creation, "openedr_containment_fork_after_ns": "1000000.000000"}
+with patch.object(index, "execute", side_effect=[
+    [hit(indexed_creation)], [hit(write_attempt)], [hit({"openedr_kernel_monotonic_ns": "2000000.000000"})],
+    [hit(boundary)],
+]) as query:
+    activity = index.containment_activity(launch_id)
+    assert activity["status"] == "observed" and activity["coverage_interrupted"] and activity["partial"]
+    assert len(activity["events"]) == 1 and not activity["truncated"]
+    filters = query.call_args.args[0]["query"]["bool"]["filter"]
+    for field, value in (("agent.id", "001"), ("data.openedr_host", "endpoint"),
+                         ("data.openedr_boot_id", boot), ("data.openedr_uid", 999)):
+        assert {"term": {field: value}} in filters
+    assert {"range": {"data.openedr_kernel_monotonic_ns": {"gte": 1000000, "lte": 2000000}}} in filters
+    assert {"terms": {"data.openedr_event": list(containment_lookup.AUDIT_BOUNDARIES)}} in filters
+with patch.object(index, "execute", side_effect=[[hit(indexed_creation)], [hit(write_attempt)], [hit({})]]):
+    assert "coverage_interrupted" not in index.containment_activity(launch_id)
 for header, expected in (
     (b"#!/bin/sh\n", ("dash", ())),
     (b"#!\t/usr/bin/dash -eu\n", ("dash", ("-eu",))),

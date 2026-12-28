@@ -13,8 +13,11 @@ from urllib.error import URLError
 from urllib.parse import urlencode, urlsplit
 from urllib.request import HTTPRedirectHandler, HTTPSHandler, ProxyHandler, Request, build_opener
 
-from .containment_records import ACTIVITY_FIELDS, CONTAINMENT_EVENTS, CONTAINMENT_FIELDS, EVENT_FIELDS, MAX_ACTIVITY
-from .process_tree import BOOT_ID, KERNEL_ORDER, containment_process_tree, positive_integer
+from .containment_records import (
+    ACTIVITY_FIELDS, AUDIT_BOUNDARIES, CONTAINMENT_EVENTS, CONTAINMENT_FIELDS, DECISION_EVENT,
+    EVENT_FIELDS, MAX_ACTIVITY, activity_window,
+)
+from .process_tree import BOOT_ID, KERNEL_ORDER, MONOTONIC, containment_process_tree, positive_integer
 
 CONTAINMENT_ROUTE = re.compile(r"/v1/containment/([0-9a-f]{32})")
 PROCESSES_ROUTE = re.compile(r"/v1/containment/([0-9a-f]{32})/processes")
@@ -228,20 +231,22 @@ class Index:
         result = {"launch_id": launch_id, "events": [], "truncated": False}
         session_field = "openedr_containment_audit_session"
 
-        def search(fields, terms, size, ordered=False):
+        def search(fields, terms, size, ordered=False, filters=()):
             query = {
                 "_source": ["agent.id", *(f"data.{field}" for field in fields)],
                 "size": size,
                 "query": {"bool": {"filter": [
                     {"term": {"data.openedr_source": "all-os-openedr"}},
                     *({"term": {field: value}} for field, value in terms.items()),
+                    *filters,
                 ]}},
             }
             if ordered:
                 query["sort"] = KERNEL_ORDER
             return self.execute(query)
 
-        records = search(("openedr_host", "openedr_boot_id", "openedr_uid", session_field), {
+        fork_field = "openedr_containment_fork_after_ns"
+        records = search(("openedr_host", "openedr_boot_id", "openedr_uid", session_field, fork_field), {
             "data.openedr_event": "executable.sandbox_created",
             "data.openedr_containment_launch_id": launch_id,
         }, 2)
@@ -258,13 +263,31 @@ class Index:
                 or not isinstance(host, str) or not 0 < len(host) <= 256
                 or not isinstance(boot, str) or not BOOT_ID.fullmatch(boot)):
             return {**result, "status": "audit_session_unavailable"}
-        hits = search(ACTIVITY_FIELDS, {
+        scope = {
             "agent.id": agent, "data.openedr_host": host, "data.openedr_boot_id": boot,
-            "data.openedr_uid": uid, f"data.{session_field}": session,
+            "data.openedr_uid": uid,
+        }
+        hits = search(ACTIVITY_FIELDS, {
+            **scope, f"data.{session_field}": session,
             "data.openedr_event": "executable.sandbox_activity",
         }, MAX_ACTIVITY + 1, ordered=True)
         events = [hit.get("data", {}) for hit in hits]
         limited = any(event.get("openedr_containment_activity_result") == "limit_reached" for event in events)
+        if positive_integer(creation.get(fork_field)) is not None:
+            decisions = search((MONOTONIC,), {
+                **scope, "data.openedr_event": DECISION_EVENT,
+                "data.openedr_containment_launch_id": launch_id,
+            }, 2)
+            if len(decisions) == 1:
+                window = activity_window(creation, decisions[0].get("data", {}))
+                if window is not None:
+                    start, end = window
+                    markers = search((), scope, 1, filters=(
+                        {"terms": {"data.openedr_event": list(AUDIT_BOUNDARIES)}},
+                        {"range": {f"data.{MONOTONIC}": {"gte": start, "lte": end}}},
+                    ))
+                    if markers:
+                        result.update(partial=True, coverage_interrupted=True)
         return {
             **result, "status": "observed" if events else "activity_unavailable",
             "truncated": limited or len(events) > MAX_ACTIVITY,
