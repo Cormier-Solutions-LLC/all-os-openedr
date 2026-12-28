@@ -26,11 +26,11 @@ from .apparmor_policy import (
 )
 from .containment import (
     node_runtime_bindings, perl_runtime_bindings, python_runtime_bindings, ruby_runtime_bindings,
-    fish_runtime_bindings, java_runtime_bindings, runtime_library_bindings, zsh_runtime_bindings,
+    fish_runtime_bindings, java_runtime_bindings, runtime_library_bindings, trusted_location, zsh_runtime_bindings,
 )
 from .download_intake import file_identity, intake_mount_flags
 from .endpoint_health import broker_health, intake_health, workspace_health
-from .executable import read_catalog, unique_fields
+from .executable import SHA256, inspect_descriptor, is_type_2_appimage, read_catalog, unique_fields
 from .ima_policy import BOOT_POLICY, boot_policy_bytes, device_number, select_filesystem
 from .ima_probe import PROBE_DIR, check_native, prepare_probes, verify_probes
 from .launch_broker import (
@@ -607,7 +607,7 @@ def withdraw(account):
     if not remaining:
         policy.pop("download_native", None)
     intake = policy["download_intakes"].pop(str(uid))
-    for key in ("download_graphical_folders", "download_workspace_folders",
+    for key in ("download_graphical_folders", "download_workspace_folders", "download_desktop_native",
                 "download_node_project_folders", "download_ruby_project_folders"):
         if key in policy:
             policy[key].pop(str(uid), None)
@@ -631,6 +631,45 @@ def withdraw(account):
     print(json.dumps({"status": "withdrawn", "user": account.pw_name,
                       "stopped_launches": stops["stopped"],
                       "retained_intake": str(Path(filesystem) / intake), "boot_policy": str(BOOT_POLICY)}))
+
+
+def configure_desktop_native(account, program, *, remove=False):
+    broker, group = broker_ids([account])
+    previous, policy = stored_policy()
+    _, _, _, _, downloads = parse_policy(policy)
+    uid = str(account.pw_uid)
+    if (uid not in downloads.get("intakes", {}) or account.pw_uid in downloads.get("pending_uids", ())
+            or not downloads.get("native") or not downloads.get("graphical")):
+        raise ValueError("Activate native and graphical protection before configuring a desktop approval")
+    registry = policy.setdefault("download_desktop_native", {})
+    entries = registry.setdefault(uid, {})
+    if remove:
+        digest = program
+        if not SHA256.fullmatch(digest) or digest not in entries:
+            raise ValueError("Choose a registered SHA-256 for this account")
+        del entries[digest]
+        if not entries:
+            del registry[uid]
+        if not registry:
+            del policy["download_desktop_native"]
+    else:
+        path = Path(program)
+        if not path.is_absolute() or str(path) != program or path.resolve(strict=True) != path:
+            raise ValueError("Choose a canonical installed executable path")
+        flags = os.O_RDONLY | os.O_CLOEXEC | os.O_NOFOLLOW | os.O_NONBLOCK
+        with os.fdopen(os.open(path, flags), "rb") as executable:
+            metadata = os.fstat(executable.fileno())
+            if (not stat.S_ISREG(metadata.st_mode) or metadata.st_mode & (stat.S_ISUID | stat.S_ISGID)
+                    or not os.access(path, os.X_OK) or not trusted_location(path, metadata)):
+                raise ValueError("Desktop approval requires administrator-controlled, executable code")
+            evidence = inspect_descriptor(executable.fileno(), appimage_limit=0)
+            digest = evidence.get("openedr_executable_sha256")
+            if (not digest or evidence.get("openedr_executable_format") != "elf"
+                    or is_type_2_appimage(executable.fileno()) or not trusted_location(path, metadata)):
+                raise ValueError("Desktop approval requires a stable installed ELF")
+        entries[digest] = program
+    write_launch_policy(policy, broker, group, previous=previous)
+    print(json.dumps({"status": "removed" if remove else "registered", "sha256": digest, "user": account.pw_name}))
 
 
 def configure_ordinary_folder(account, folder, *, allow_python=False, allow_node=None, allow_node_project=None,
@@ -1331,6 +1370,11 @@ def main():
     desktop.add_argument("user")
     desktop.add_argument("folder")
     desktop.add_argument("--allow-python", action="store_true", help="allow sandboxed Python for the enrolled download account")
+    native_desktop = commands.add_parser("desktop-native", help="Register an installed ELF for native desktop approval")
+    native_desktop.add_argument("user")
+    approval = native_desktop.add_mutually_exclusive_group(required=True)
+    approval.add_argument("--program", help="canonical administrator-controlled installed ELF")
+    approval.add_argument("--remove", metavar="SHA256", help="withdraw a registered digest for this account")
     workspace = commands.add_parser("workspace", help="Add or remove a managed desktop and shell folder")
     workspace.add_argument("user")
     workspace.add_argument("folder")
@@ -1458,6 +1502,9 @@ def main():
                 configure_ordinary_folder(account, args.folder, allow_python=args.allow_python,
                                           allow_ruby=args.allow_ruby, allow_zsh=args.allow_zsh,
                                           allow_java=args.allow_java, allow_fish=args.allow_fish)
+            elif args.command == "desktop-native":
+                configure_desktop_native(account, args.remove if args.remove is not None else args.program,
+                                         remove=args.remove is not None)
             else:
                 configure_ordinary_folder(account, args.folder, allow_python=args.allow_python, allow_node=args.allow_node,
                                           allow_node_project=args.allow_node_project, allow_perl=args.allow_perl,

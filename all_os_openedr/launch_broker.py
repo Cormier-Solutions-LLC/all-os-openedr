@@ -39,7 +39,7 @@ from .console_terminal import (
 from .containment import (
     AuditUnavailable, EXPORT_NAME, IMMUTABLE_SEALS, LAUNCH_FAILED, MEMFD_NOEXEC, PYTHON_EXECUTABLE, emit, launch,
     LaunchAuthorizationRejected, launch_download, launch_event,
-    read_launch_catalog, sandbox, script_runtime, valid_runtime_libraries, verify_startup_catalog, write_record,
+    read_launch_catalog, sandbox, script_runtime, trusted_location, valid_runtime_libraries, verify_startup_catalog, write_record,
     FISH_CONSOLE_SOURCE, RUBY_CONSOLE_SOURCE, ZSH_CONSOLE_SOURCE,
 )
 from .download_intake import (
@@ -48,7 +48,8 @@ from .download_intake import (
 )
 from .executable import (
     DEFAULT_SANDBOX_TMP_SIZE, MAX_APPIMAGE_SIZE, MAX_APPIMAGE_TMP_SIZE, MAX_EXECUTABLE_SIZE, MIB,
-    AppImageSizeLimit, POLICY_TARGET, check_executable_size, file_version, read_local_blocks,
+    AppImageSizeLimit, POLICY_TARGET, SHA256, check_executable_size, file_version, inspect_descriptor, is_type_2_appimage,
+    read_local_blocks,
 )
 from .file_provenance import fd_field, visible_text
 from .ima_policy import select_filesystem
@@ -367,7 +368,7 @@ def parse_policy(value):
                          "download_shell_tools_uids", "download_zsh_uids", "download_java_uids", "download_fish_uids",
                          "download_intakes", "download_pending_uids", "download_withdrawing_uid", "download_native",
                          "download_graphical", "download_graphical_session_seconds", "download_x11_uids",
-                         "download_graphical_folders", "download_workspace_folders",
+                         "download_graphical_folders", "download_workspace_folders", "download_desktop_native",
                          *(f"download_{key}_uids" for key in DOWNLOAD_FILE_OPTIONS)}
     if (not isinstance(value, dict) or not base <= value.keys() <= base | staged | download_settings | {"catalog_target"}
             or type(value["schema"]) is not int or value["schema"] != 1):
@@ -476,6 +477,17 @@ def parse_policy(value):
         download_app["folders"] = folders
     if workspaces:
         download_app["workspaces"] = workspaces
+    native_desktop = value.get("download_desktop_native", {})
+    if not isinstance(native_desktop, dict) or len(native_desktop) > 256:
+        raise ValueError("Invalid desktop native approval mapping")
+    for account, programs in native_desktop.items():
+        if (not download_app.get("graphical") or not download_app.get("native") or account not in intakes
+                or not isinstance(programs, dict) or not 1 <= len(programs) <= 32
+                or not all(isinstance(digest, str) and SHA256.fullmatch(digest) and canonical_folder(program)
+                           for digest, program in programs.items())):
+            raise ValueError("Desktop native approvals need a managed account, executable digests and canonical paths")
+    if native_desktop:
+        download_app["desktop_native"] = native_desktop
     for runtime, project in PROJECT_FORMATS.items():
         projects = value.get(f"download_{runtime}_project_folders", {})
         if not isinstance(projects, dict) or len(projects) > 256:
@@ -560,6 +572,33 @@ def read_policy():
     if len(data) > MAX_POLICY:
         raise ValueError("Launch policy is too large")
     return parse_policy(json.loads(data))
+
+
+def desktop_native_approval(snapshot, programs, catalog, target):
+    source = snapshot.fileno()
+    if not programs or is_type_2_appimage(source):
+        return None
+    selection = inspect_descriptor(source, appimage_limit=0)
+    digest = selection.get("openedr_executable_sha256")
+    if selection.get("openedr_executable_format") != "elf" or digest not in programs:
+        return None
+    catalog_digest, verdicts = read_launch_catalog(catalog, target=target)
+    if catalog_digest is None or verdicts.get(digest) != "trusted":
+        return None
+    local_digest, denied = read_local_blocks()
+    if digest in denied:
+        return None
+    path = Path(programs[digest])
+    if path.resolve(strict=True) != path:
+        raise ValueError("Native approval requires the canonical installed application")
+    flags = os.O_RDONLY | os.O_CLOEXEC | os.O_NOFOLLOW | os.O_NONBLOCK
+    with os.fdopen(os.open(path, flags), "rb") as program:
+        metadata = os.fstat(program.fileno())
+        evidence = inspect_descriptor(program.fileno(), appimage_limit=0)
+        if (evidence.get("openedr_executable_sha256") != digest or not trusted_location(path, metadata)
+                or metadata.st_mode & (stat.S_ISUID | stat.S_ISGID) or not os.access(path, os.X_OK)):
+            raise ValueError("The installed application changed after registration")
+    return digest, catalog_digest, local_digest
 
 
 def probe_broker(*, intake_only=False):
@@ -1894,6 +1933,34 @@ def service(connection, *, intake_only=False, audit_sink=None):
             except (OSError, ValueError):
                 block("invalid_graphical_display")
                 return
+        if (ordinary_kind == "elf" and requested == {"graphical"} and not options.x11
+                and not options.arguments):
+            try:
+                approval = desktop_native_approval(
+                    snapshot, app.get("desktop_native", {}).get(str(uid), {}), options.catalog, options.catalog_target,
+                )
+                if approval is not None:
+                    digest, catalog_digest, local_digest = approval
+                    check_launch_policy()
+                    verify_startup_catalog(options.catalog, catalog_digest, local_expected=local_digest,
+                                           target=options.catalog_target)
+                    event.update(openedr_executable_sha256=digest, openedr_executable_verdict="trusted",
+                                 openedr_executable_catalog_sha256=catalog_digest)
+                    report(event, "approved", "catalog_trusted")
+            except AuditUnavailable:
+                block("audit_unavailable")
+                return
+            except LaunchAuthorizationRejected as error:
+                block(str(error))
+                return
+            except (OSError, ValueError, RuntimeError):
+                block("native_application_unavailable")
+                return
+            if approval is not None:
+                with suppress(BrokenPipeError, ConnectionResetError):
+                    send_message(connection, {**reply, "exit_code": 0, "native_digest": digest,
+                                              "native_catalog": catalog_digest})
+                return
         target = None
         if "export" in requested:
             try:
@@ -2111,10 +2178,18 @@ def exchange_pipes(connection, *, input_enabled=True, split_output=False):
         return True
 
 
-def validate_reply(reply, export_requested):
+def validate_reply(reply, export_requested, native_requested=False):
     fields = {"decision", "reason", "event_id", "exit_code"}
     if not isinstance(reply, dict):
         raise ValueError("Invalid launch result")
+    if native_requested and reply.get("decision") == "approved":
+        if (set(reply) != fields | {"native_digest", "native_catalog"} or reply.get("reason") != "catalog_trusted"
+                or type(reply.get("exit_code")) is not int or reply["exit_code"] != 0
+                or not isinstance(reply.get("event_id"), str) or not re.fullmatch(r"[a-f0-9]{32}", reply["event_id"])
+                or any(not isinstance(reply.get(key), str) or not SHA256.fullmatch(reply[key])
+                       for key in ("native_digest", "native_catalog"))):
+            raise ValueError("Invalid native desktop approval")
+        return
     if export_requested and reply.get("decision") == "isolated" and reply.get("exit_code") == 0:
         fields.add("export_size")
     if (set(reply) != fields or reply["decision"] not in ("blocked", "isolated")
@@ -2462,7 +2537,19 @@ def client_main(args=None, *, input_enabled=True, expected_document=None, report
                     else:
                         response_timeout = 3
                 reply = receive_message(connection, response_timeout, prefix=prefix)
-            validate_reply(reply, options.export is not None)
+            native_requested = (options.ordinary_download and options.graphical and not options.x11
+                                and not documents and options.export is None and not options.argument)
+            validate_reply(reply, options.export is not None, native_requested)
+            if reply["decision"] == "approved":
+                _, _, catalog, _, downloads = read_policy()
+                digest = reply["native_digest"]
+                program = downloads.get("desktop_native", {}).get(str(os.getuid()), {}).get(digest)
+                if program is None:
+                    raise ValueError("Desktop native approval was withdrawn")
+                launcher = "/usr/bin/all-os-openedr-launch"
+                os.execv(launcher, [launcher, "--require-native", "--catalog", catalog,
+                                    "--expected-native-digest", digest, "--expected-native-catalog",
+                                    reply["native_catalog"], program])
             if "export_size" in reply:
                 try:
                     save_export(connection, options.export, reply["export_size"])

@@ -65,7 +65,7 @@ from all_os_openedr.file_provenance import DFID_NAME, FID, INFO_HEADER, METADATA
 from all_os_openedr.ima_audit import parse_failure as parse_ima_failure
 from all_os_openedr.ima_policy import IMA_ATTRIBUTE, IMA_SHA256_PREFIX, approve as ima_approve, policy_rules, revoke as ima_revoke, select_filesystem
 from all_os_openedr.launch_broker import DOCUMENT_LENGTH, DOCUMENT_LIMIT, INTAKE_SOCKET_PATH, MAX_MESSAGE, PEER, parse_policy, print_output, probe_broker, read_local_file, read_export, receive_snapshot, receive_message, receive_pipes, save_export, sealed_snapshot, send_descriptors, send_message, service, validate_reply, verify_project_members
-from all_os_openedr.launch_broker import capture_ruby_selection
+from all_os_openedr.launch_broker import capture_ruby_selection, desktop_native_approval
 from all_os_openedr.launch_records import append_record as append_launch_record
 from all_os_openedr.nested_display import DisplayDisconnected, display_cancelled, validate_host_display, wait_for_display
 from all_os_openedr.manager import ACTIVITY_ROUTE, CONTAINMENT_ROUTE, PROCESSES_ROUTE, Index, Manager
@@ -1235,6 +1235,41 @@ with TemporaryDirectory() as temporary:
             execute.assert_not_called()
             sandbox.assert_not_called()
         assert [entry.args[1:] for entry in report.call_args_list] == [("blocked", reason)]
+
+
+# The standalone launcher must recheck the broker's desktop handoff before exec.
+with TemporaryDirectory() as temporary:
+    program = Path(temporary) / "registered"
+    program.write_bytes(b"\x7fELF desktop fixture")
+    program.chmod(0o700)
+    digest = hashlib.sha256(program.read_bytes()).hexdigest()
+    catalog = program.with_name("catalog.json")
+    catalog_digest = "c" * 64
+    label = "all-os-openedr-workspace-standalone (enforce)"
+    registry = {"desktop_native": {"1000": {digest: str(program)}}}
+    for expected_digest, expected_catalog, profile, bindings, reason in (
+        ("a" * 64, catalog_digest, label, registry, "native_file_changed"),
+        (digest, "b" * 64, label, registry, "catalog_changed"),
+        (digest, catalog_digest, "unconfined", registry, "native_profile_unavailable"),
+        (digest, catalog_digest, label, {}, "launch_policy_changed"),
+        (digest, catalog_digest, label, {**registry, "pending_uids": [1000]}, "launch_policy_changed"),
+    ):
+        options = SimpleNamespace(program=program, arguments=[], catalog=catalog, execution_volume=None,
+                                  require_native=True, expected_native_digest=expected_digest,
+                                  expected_native_catalog=expected_catalog)
+        report = Mock()
+        with (patch("all_os_openedr.containment.trusted_location", return_value=True),
+              patch("all_os_openedr.containment.read_launch_catalog", return_value=(catalog_digest, {digest: "trusted"})),
+              patch("all_os_openedr.containment.read_local_blocks", return_value=(None, set())),
+              patch("all_os_openedr.containment.os.getuid", return_value=1000),
+              patch("all_os_openedr.containment.Path.read_text", return_value=profile),
+              patch("all_os_openedr.launch_broker.read_policy", return_value=(None, None, str(catalog), {}, bindings)),
+              patch("all_os_openedr.containment.os.execve") as execute,
+              patch("all_os_openedr.containment.contain_snapshot") as sandbox):
+            assert launch(options, {}, reporter=report) == LAUNCH_FAILED
+            execute.assert_not_called()
+            sandbox.assert_not_called()
+        assert report.call_args.args[1:] == ("blocked", reason)
 
 
 usb_disk = SimpleNamespace(device_type="disk", device_number=os.makedev(8, 0), sys_path="/sys/usb1/sda", sys_name="sda",
@@ -2859,6 +2894,54 @@ for override in ({"download_python": True}, {"download_python_uids": [1002]},
 assert parse_policy({**download_policy, "download_graphical": True})[-1]["graphical"] is True
 intake_policy = {**policy, "download_uids": [1000], "download_intakes": {"1000": "downloads/alex"}}
 assert parse_policy(intake_policy)[-1]["intakes"] == {"1000": "downloads/alex"}
+native_registry = {"1000": {"a" * 64: "/usr/bin/cat"}}
+native_policy = {**intake_policy, "download_graphical": True, "download_native": True,
+                 "download_desktop_native": native_registry}
+assert parse_policy(native_policy)[-1]["desktop_native"] == native_registry
+for override in ({"download_graphical": False}, {"download_desktop_native": {"1001": native_registry["1000"]}},
+                 {"download_desktop_native": {"1000": {"x" * 64: "/usr/bin/cat"}}},
+                 {"download_desktop_native": {"1000": {"a" * 64: "/usr/bin/../bin/cat"}}}):
+    try:
+        parse_policy({**native_policy, **override})
+    except ValueError:
+        pass
+    else:
+        raise AssertionError("Accepted an invalid native desktop registry")
+with TemporaryDirectory() as directory:
+    installed = Path(directory) / "installed"
+    installed.write_bytes(b"\x7fELF desktop fixture")
+    installed.chmod(0o700)
+    digest = hashlib.sha256(installed.read_bytes()).hexdigest()
+    catalog_digest = "c" * 64
+    approval_reply = {"decision": "approved", "reason": "catalog_trusted", "event_id": "1" * 32,
+                      "exit_code": 0, "native_digest": digest, "native_catalog": catalog_digest}
+    validate_reply(approval_reply, False, native_requested=True)
+    for reply, requested in ((approval_reply, False), ({**approval_reply, "native_digest": "/usr/bin/cat"}, True)):
+        try:
+            validate_reply(reply, False, native_requested=requested)
+        except ValueError:
+            pass
+        else:
+            raise AssertionError("Accepted an invalid native desktop reply")
+    selection = installed.with_name("selection")
+    selection.write_bytes(installed.read_bytes())
+    with selection.open("rb") as selected:
+        programs = {digest: str(installed)}
+        with (patch("all_os_openedr.launch_broker.trusted_location", return_value=True),
+              patch("all_os_openedr.launch_broker.read_launch_catalog", return_value=(catalog_digest, {digest: "trusted"})),
+              patch("all_os_openedr.launch_broker.read_local_blocks", return_value=(None, set())) as blocks):
+            assert desktop_native_approval(selected, programs, "/etc/verdicts.json", None) == (digest, catalog_digest, None)
+            assert desktop_native_approval(selected, {}, "/etc/verdicts.json", None) is None
+            blocks.return_value = ("d" * 64, {digest})
+            assert desktop_native_approval(selected, programs, "/etc/verdicts.json", None) is None
+            blocks.return_value = (None, set())
+            installed.write_bytes(b"\x7fELF changed fixture")
+            try:
+                desktop_native_approval(selected, programs, "/etc/verdicts.json", None)
+            except ValueError:
+                pass
+            else:
+                raise AssertionError("Approved a replaced installed executable")
 assert parse_policy({**intake_policy, "download_pending_uids": [1000]})[-1]["pending_uids"] == [1000]
 withdrawal = {**intake_policy, "download_pending_uids": [1000], "download_withdrawing_uid": 1000}
 assert parse_policy(withdrawal)[-1]["pending_uids"] == [1000]
@@ -5723,7 +5806,7 @@ assert "  priority=10 /usr/bin/all-os-openedr-run Px -> all-os-openedr-workspace
 assert "/usr/lib/all-os-openedr/all-os-openedr-launch-broker flags=(enforce,attach_disconnected,mediate_deleted)" in profile
 standalone_profile = enrollment.WORKSPACE_STANDALONE
 standalone_transition = f"  priority=10 /usr/bin/all-os-openedr-launch Px -> {standalone_profile},"
-assert profile.splitlines().count(standalone_transition) == 1
+assert profile.splitlines().count(standalone_transition) == 3
 assert f"  deny change_profile -> {standalone_profile}," in profile.splitlines()
 standalone_rules = profile.split(f"profile {standalone_profile} ", 1)[1]
 assert "  /** ix," in standalone_rules and "  deny change_profile," in standalone_rules
@@ -5745,7 +5828,7 @@ assert not any("perl" in line and line.endswith(" ix,") for line in perl_profile
 assert enrollment.parse_workspace_interpreters(profile) == (
     ["/home/alex/Apps", "/home/alex/Project ws"], False, False, False, False, False, False,
 )
-assert enrollment.parse_workspace_interpreters(profile.replace(standalone_transition + "\n", "", 1)) == (
+assert enrollment.parse_workspace_interpreters("".join(profile.rsplit(standalone_transition + "\n", 2))) == (
     ["/home/alex/Apps", "/home/alex/Project ws"], False, False, False, False, False, False,
 )
 unconfined_transition = standalone_transition.replace(" Px ", " Ux ")

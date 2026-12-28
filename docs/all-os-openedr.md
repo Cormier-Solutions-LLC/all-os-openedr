@@ -849,6 +849,15 @@ Open the application itself from the enrolled folder. Keyboard activation, middl
 
 To roll back the file manager, restore Debian's Dolphin, Dolphin data, and Dolphin VCS library packages together. Follow the [enrollment withdrawal procedure](#withdraw-an-account-from-a-managed-enrollment) if you are also removing endpoint protection for the account.
 
+To allow a managed Dolphin selection to start natively, install a verified ELF in an administrator-controlled location and trust its SHA-256 in the active executable catalog. Register that installed file for the enrolled account. Refresh the workspace AppArmor policy after upgrading.
+
+```sh
+sudo all-os-openedr-enroll-intake workspace-apparmor-profile --install
+sudo all-os-openedr-enroll-intake desktop-native alex --program /usr/local/bin/example
+```
+
+When the selected file has the same SHA-256, the broker checks the account's registration, installed file, active catalog, and local deny list. The native launcher starts the installed ELF under the enforced standalone AppArmor profile. A changed registration, file, or catalog stops startup. An unknown selection follows the ordinary containment path. To withdraw the native registration, call `desktop-native` for the account with `--remove SHA256`.
+
 #### Automatically contain executable scripts opened from Downloads
 
 Use the same enrolled folder and the matching Nautilus bundle. A local file with a shebang and execute permission opens through the broker. Dash and Bash use the existing sandboxed runtime. Scripts without execute permission use their existing document handlers. Nautilus displays the script filename, bounded plain-text output, and the broker's decision after the script finishes. The broker denies unsupported shebang interpreters. [Debian interpreter scripts](https://manpages.debian.org/trixie/manpages-dev/execve.2.en.html#Interpreter_scripts)
