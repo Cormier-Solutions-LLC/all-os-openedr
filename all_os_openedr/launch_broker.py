@@ -30,6 +30,7 @@ from pathlib import Path
 from types import SimpleNamespace
 
 from .apparmor_policy import trusted_file
+from .broker_health_states import HEALTH_CANARY_OUTCOMES, HEALTH_RESULTS
 from .containment_control import stop_control
 from .containment_records import EXPORT_DENIED_EVENT
 from .console_terminal import (
@@ -153,16 +154,6 @@ for family in (socket.AF_INET, socket.AF_INET6):
 require_denied(lambda: os.pidfd_open(os.getpid()), os.close, 39)
 raise SystemExit(37)
 """
-HEALTH_CANARY_OUTCOMES = {
-    37: "ready", 38: "network_isolation_failed", 39: "process_isolation_failed", 40: "filesystem_isolation_failed",
-}
-HEALTH_RESULTS = frozenset({
-    *HEALTH_CANARY_OUTCOMES.values(), "policy_invalid", "catalog_invalid", "execution_volume_unavailable",
-    "execution_volume_mismatch",
-    "sandbox_backend_unavailable", "sandbox_filter_unavailable", "sandbox_timeout", "sandbox_failed",
-    "runtime_unavailable", "canary_failed", "audit_unavailable", "local_blocks_unavailable", "control_unavailable",
-    "not_configured", "intake_unavailable", "intake_executable",
-})
 
 
 def receive_message(connection, timeout, *, prefix=b""):

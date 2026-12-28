@@ -15,6 +15,7 @@ health = dict(rows[0], openedr_event="endpoint.protection_health", openedr_obser
               openedr_health_workspace="kernel_rule_mismatch",
               openedr_health_ima_approvals="denied_approval_present", openedr_health_signed_stops="pending",
               openedr_health_local_stops="superseded",
+              openedr_health_broker="filesystem_isolation_failed", openedr_health_intake="broker_unavailable",
               openedr_host="fixture-private")
 
 
@@ -41,6 +42,7 @@ def fixture():
             assert "data.openedr_health_ima_approvals" in query["_source"]
             assert "data.openedr_health_signed_stops" in query["_source"]
             assert "data.openedr_health_local_stops" in query["_source"]
+            assert {"data.openedr_health_broker", "data.openedr_health_intake"} <= set(query["_source"])
             records = latest_health(index.health, filters[3])
         else:
             assert len(filters) == 2
@@ -67,6 +69,7 @@ def fixture():
         assert "data.openedr_health_ima_approvals" in top_hits["_source"]
         assert "data.openedr_health_signed_stops" in top_hits["_source"]
         assert "data.openedr_health_local_stops" in top_hits["_source"]
+        assert {"data.openedr_health_broker", "data.openedr_health_intake"} <= set(top_hits["_source"])
         assert top_hits["sort"] == [
             {"data.openedr_observed_at": {"order": "desc", "unmapped_type": "date"}},
             {"timestamp": {"order": "desc", "unmapped_type": "date"}},
@@ -97,6 +100,8 @@ if __name__ == "__main__":
     assert [agent["nativeApprovals"] for agent in report["agents"]] == ["unknown", "denied_approval_present"]
     assert [agent["signedStops"] for agent in report["agents"]] == ["unknown", "pending"]
     assert [agent["localStops"] for agent in report["agents"]] == ["unknown", "superseded"]
+    assert [agent["launchBroker"] for agent in report["agents"]] == ["unknown", "filesystem_isolation_failed"]
+    assert [agent["intakeBroker"] for agent in report["agents"]] == ["unknown", "broker_unavailable"]
     assert "fixture-private" not in json.dumps(report)
     report = index.agent_summary("007", 100)
     assert report["agentHealth"] == "degraded" and report["forwarder"] == "state_stale"
@@ -104,6 +109,7 @@ if __name__ == "__main__":
     assert report["nativeApprovals"] == "denied_approval_present"
     assert report["signedStops"] == "pending"
     assert report["localStops"] == "superseded"
+    assert report["launchBroker"] == "filesystem_isolation_failed" and report["intakeBroker"] == "broker_unavailable"
     assert report["gaps"] == report["duplicates"] == report["observations"] == 1
     assert report["telemetry"] == "incomplete" and "fixture-private" not in json.dumps(report)
     index.health = [dict(health, openedr_health_ima="fixture-private")]
@@ -115,9 +121,12 @@ if __name__ == "__main__":
     del older_report["openedr_health_ima_approvals"]
     del older_report["openedr_health_signed_stops"]
     del older_report["openedr_health_local_stops"]
+    del older_report["openedr_health_broker"], older_report["openedr_health_intake"]
     for item in (older_report, dict(health, openedr_health_ima_approvals="fixture-private",
                                    openedr_health_signed_stops="fixture-private",
-                                   openedr_health_local_stops="fixture-private")):
+                                   openedr_health_local_stops="fixture-private",
+                                   openedr_health_broker="fixture-private",
+                                   openedr_health_intake=["ready", "fixture-private"])):
         index.health = [item]
         assert index.agent_summary("007", 1)["nativeApprovals"] == "unknown"
         assert index.fleet_health(["007"])["agents"][0]["nativeApprovals"] == "unknown"
@@ -125,10 +134,15 @@ if __name__ == "__main__":
         assert index.fleet_health(["007"])["agents"][0]["signedStops"] == "unknown"
         assert index.agent_summary("007", 1)["localStops"] == "unknown"
         assert index.fleet_health(["007"])["agents"][0]["localStops"] == "unknown"
+        summary = index.agent_summary("007", 1)
+        fleet = index.fleet_health(["007"])["agents"][0]
+        assert summary["launchBroker"] == summary["intakeBroker"] == "unknown"
+        assert fleet["launchBroker"] == fleet["intakeBroker"] == "unknown"
     now = datetime.now(timezone.utc)
     current = dict(health, openedr_observed_at=now.isoformat(), openedr_health_local="degraded",
                    openedr_health_ima_approvals="consistent", openedr_health_signed_stops="clear",
-                   openedr_health_local_stops="pending")
+                   openedr_health_local_stops="pending",
+                   openedr_health_broker="ready", openedr_health_intake="not_configured")
     future = dict(health, openedr_observed_at=(now + timedelta(hours=1)).isoformat())
     index.health = [health, future, current]
     report = index.agent_summary("007", 1)
@@ -141,6 +155,8 @@ if __name__ == "__main__":
     assert fleet_agent["nativeApprovals"] == "consistent" and fleet_agent["healthFreshness"] == "fresh"
     assert fleet_agent["signedStops"] == "clear"
     assert fleet_agent["localStops"] == "pending"
+    assert report["launchBroker"] == fleet_agent["launchBroker"] == "ready"
+    assert report["intakeBroker"] == fleet_agent["intakeBroker"] == "not_configured"
     index.health = [future]
     assert index.agent_summary("007", 1)["healthFreshness"] == "unknown"
     index.health = []

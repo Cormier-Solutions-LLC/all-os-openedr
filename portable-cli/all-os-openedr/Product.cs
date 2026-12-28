@@ -68,6 +68,14 @@ internal static class Product
     static string OptionalHealthState(JsonElement row, string key, params string[] allowed) =>
         row.TryGetProperty(key, out _) ? HealthState(row, key, allowed) : "unknown";
 
+    static string BrokerHealth(JsonElement row, string key) => OptionalHealthState(row, key,
+        "ready", "not_configured", "broker_unavailable", "broker_peer_untrusted", "broker_protocol_error",
+        "policy_invalid", "catalog_invalid", "execution_volume_unavailable", "execution_volume_mismatch",
+        "intake_unavailable", "intake_executable", "control_unavailable", "audit_unavailable", "local_blocks_unavailable",
+        "sandbox_backend_unavailable", "sandbox_filter_unavailable", "sandbox_timeout", "sandbox_failed",
+        "runtime_unavailable", "canary_failed", "filesystem_isolation_failed", "network_isolation_failed",
+        "process_isolation_failed");
+
     static string WorkspaceProtection(JsonElement row) => OptionalHealthState(row, "workspaceProtection",
         "enforcing", "not_configured", "workspace_not_covered", "interpreter_not_covered",
         "profile_not_enforced", "profile_unverified", "policy_unverified", "kernel_rule_mismatch");
@@ -107,18 +115,23 @@ internal static class Product
             var healthFreshness = HealthState(row, "healthFreshness", "fresh", "stale");
             var agentHealth = HealthState(row, "agentHealth", "ready", "degraded");
             var localProtection = HealthState(row, "localProtection", "ready", "degraded");
+            var launchBroker = BrokerHealth(row, "launchBroker");
+            var intakeBroker = BrokerHealth(row, "intakeBroker");
             var workspaceProtection = WorkspaceProtection(row);
             var nativeApprovals = NativeApprovals(row);
             var signedStops = StopState(row, "signedStops");
             var localStops = StopState(row, "localStops");
             Require(reportedAt != null || (healthFreshness == "unknown"
                 && agentHealth == "unknown" && localProtection == "unknown"
+                && launchBroker == "unknown" && intakeBroker == "unknown"
                 && workspaceProtection == "unknown" && nativeApprovals == "unknown"
                 && signedStops == "unknown" && localStops == "unknown"), InvalidEvidence);
             if (output == null)
-                reports.Add(new { agentId, reportedAt, healthFreshness, agentHealth, localProtection, workspaceProtection, nativeApprovals, signedStops, localStops });
+                reports.Add(new { agentId, reportedAt, healthFreshness, agentHealth, localProtection, launchBroker, intakeBroker,
+                    workspaceProtection, nativeApprovals, signedStops, localStops });
             else
-                reports.Add(new { reportedAt, healthFreshness, agentHealth, localProtection, workspaceProtection, nativeApprovals, signedStops, localStops });
+                reports.Add(new { reportedAt, healthFreshness, agentHealth, localProtection, launchBroker, intakeBroker,
+                    workspaceProtection, nativeApprovals, signedStops, localStops });
         }
         var report = new { schema = 1, agents = reports };
         return output == null ? report : Export(report, output);
@@ -158,6 +171,8 @@ internal static class Product
                 ? State("healthFreshness", "fresh", "stale") : "unknown",
             agentHealth = State("agentHealth", "ready", "degraded"),
             localProtection = State("localProtection", "ready", "degraded"),
+            launchBroker = BrokerHealth(root, "launchBroker"),
+            intakeBroker = BrokerHealth(root, "intakeBroker"),
             workspaceProtection = WorkspaceProtection(root),
             nativeApprovals = NativeApprovals(root),
             signedStops = StopState(root, "signedStops"),
@@ -173,6 +188,7 @@ internal static class Product
         };
         Require(reportedAt != null || (report.healthFreshness == "unknown"
             && report.agentHealth == "unknown" && report.localProtection == "unknown"
+            && report.launchBroker == "unknown" && report.intakeBroker == "unknown"
             && report.workspaceProtection == "unknown" && report.nativeApprovals == "unknown"
             && report.signedStops == "unknown" && report.localStops == "unknown"
             && report.sensors == "unknown"
