@@ -31,11 +31,12 @@ FILE_MUTATIONS = {
     b"87": "unlink", b"258": "mkdirat", b"263": "unlinkat", b"264": "renameat", b"316": "renameat2",
 }
 SOCKET_OPERATIONS = {b"41": "socket", b"53": "socketpair"}
+PROCESS_OPERATIONS = {b"101": "ptrace", b"310": "process_vm_readv", b"311": "process_vm_writev"}
 SOCKET_FAMILIES = {b"1": "unix", b"2": "ipv4", b"3": "ipv6"}
 SHARED_MMAP = b"9"
 OPERATIONS = {
     b"2": "open", SHARED_MMAP: "mmap", b"85": "creat", b"257": "openat", b"437": "openat2",
-    **SOCKET_OPERATIONS, **FILE_MUTATIONS,
+    **SOCKET_OPERATIONS, **PROCESS_OPERATIONS, **FILE_MUTATIONS,
 }
 FILE_ACCESS = {
     b"2": {b"1": "read_only", b"2": "write", b"3": "path_only"},
@@ -80,7 +81,7 @@ def parse_event(line, host, boot_id, uid):
     session, pid, stamp, outcome = map(int, (session, pid, stamp, outcome))
     if session >= UNSET or not 0 < pid < 2**31 or not 0 < stamp < 2**63 or not -4095 <= outcome < 2**31:
         return None
-    if probe == SHARED_MMAP and (outcome > 0 or category not in (None, b"0")):
+    if (probe == SHARED_MMAP or probe in PROCESS_OPERATIONS) and (outcome > 0 or category not in (None, b"0")):
         return None
     record = {
         "openedr_source": "all-os-openedr",
@@ -99,14 +100,16 @@ def parse_event(line, host, boot_id, uid):
         record["openedr_containment_activity_result"] = "limit_reached"
         return record
     record["openedr_containment_activity_operation"] = operation
-    is_socket = probe in SOCKET_OPERATIONS
-    record["openedr_containment_activity_class"] = "network" if is_socket else "file"
     record["openedr_containment_activity_result"] = "failed" if outcome < 0 else "succeeded"
-    if is_socket:
+    if probe in SOCKET_OPERATIONS:
+        record["openedr_containment_activity_class"] = "network"
         family = SOCKET_FAMILIES.get(category)
         if family is not None:
             record["openedr_containment_activity_socket_family"] = family
+    elif probe in PROCESS_OPERATIONS:
+        record["openedr_containment_activity_class"] = "process"
     else:
+        record["openedr_containment_activity_class"] = "file"
         mode = "write" if probe == SHARED_MMAP or probe in FILE_MUTATIONS else FILE_ACCESS.get(probe, {}).get(category)
         if mode:
             record["openedr_containment_activity_file_access"] = mode
