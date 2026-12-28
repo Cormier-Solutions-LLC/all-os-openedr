@@ -14,6 +14,7 @@ case ${1-} in
     --ruby-operand-version) printf '%s\n' 1; exit ;;
     --zsh-operand-version) printf '%s\n' 1; exit ;;
     --zsh-source-version) printf '%s\n' 1; exit ;;
+    --zsh-console-version) printf '%s\n' 1; exit ;;
     --perl-operand-version) printf '%s\n' 1; exit ;;
     --perl-source-version) printf '%s\n' 1; exit ;;
     --node-source-version) printf '%s\n' 3; exit ;;

@@ -70,6 +70,16 @@ PYTHON_LIBRARIES = (
 )
 ZSH_EXECUTABLE = Path("/usr/bin/zsh")
 ZSH_LIBRARIES = tuple(str(DEBIAN_AMD64_LIBRARIES / name) for name in ("libcap.so.2", "libtinfo.so.6"))
+ZSH_CONSOLE_SOURCE = b"""import fcntl
+import os
+import termios
+
+if os.getsid(0) != os.getpid():
+    os.setsid()
+fcntl.ioctl(0, termios.TIOCSCTTY, 0)
+os.environ["PS1"] = "[OpenEDR] zsh%# "
+os.execv("/usr/bin/zsh", ["/usr/bin/zsh", "-f", "-i", "--no-zle", "--no-monitor"])
+"""
 PERL_EXECUTABLE = Path("/usr/bin/perl")
 PERL_BASE = DEBIAN_AMD64_LIBRARIES / "perl-base"
 PERL_LIBCRYPT = str(DEBIAN_AMD64_LIBRARIES / "libcrypt.so.1")
@@ -500,7 +510,8 @@ def sandbox(snapshot, arguments, timeout, script, on_created, *, streams=None, d
     node = script is not None and script[0] == "node"
     ruby = script is not None and script[0] == "ruby"
     zsh = script is not None and script[0] == "zsh"
-    if python:
+    zsh_console = zsh and script[1] == ("console",)
+    if python or zsh_console:
         try:
             bindings = python_runtime_bindings()
         except (OSError, ValueError, RuntimeError):
@@ -526,7 +537,7 @@ def sandbox(snapshot, arguments, timeout, script, on_created, *, streams=None, d
         libraries = tuple(library for library in libraries if library not in RUBY_LIBRARIES)
     if zsh:
         try:
-            bindings = zsh_runtime_bindings()
+            bindings.extend(zsh_runtime_bindings())
         except (OSError, ValueError, RuntimeError):
             return LAUNCH_FAILED, "zsh_runtime_unavailable", None
         libraries = tuple(library for library in libraries if library not in ZSH_LIBRARIES)
@@ -630,7 +641,10 @@ def sandbox(snapshot, arguments, timeout, script, on_created, *, streams=None, d
                 entrypoint.extend(("--", program))
         elif zsh:
             permissions = "0444"
-            if script[1] == ("command",):
+            if zsh_console:
+                shell_setup = ["--setenv", "TERM", "dumb"]
+                entrypoint = [str(PYTHON_EXECUTABLE), "-I", "-S", "-B", "-u", PROGRAM]
+            elif script[1] == ("command",):
                 runtime += BASH_AMD64
                 bootstrap = (f'exec 3<{PROGRAM} || exit {LAUNCH_FAILED}; '
                              'IFS= read -r -d "" source <&3 || :; exec 3<&-; '

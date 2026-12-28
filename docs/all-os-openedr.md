@@ -955,7 +955,13 @@ An explicit file launch treats a supported Zsh shebang as a comment. The enrolle
 
 With the matching core and Bash packages and the Zsh grant, run `zsh -c 'COMMAND' NAME ARG` or pipe source into `zsh -s -- ARG` from enrolled OpenEDR Bash. Bare `zsh` also accepts piped source outside a terminal. Inline commands preserve the requested `$0`, arguments, and standard input. Piped source uses stdin for the program and must reach EOF within ten seconds.
 
-The broker measures the exact UTF-8 source bytes before execution and applies the local catalog and emergency block list even with Wazuh offline. Inline source is limited to 131,071 bytes and piped source to 1 MiB. Interactive Zsh sessions and other invocation options require separate coverage. [Zsh invocation reference](https://zsh.sourceforge.io/Doc/Release/Invocation.html)
+The broker measures the exact UTF-8 source bytes before execution and applies the local catalog and emergency block list even with Wazuh offline. Inline source is limited to 131,071 bytes and piped source to 1 MiB. [Zsh invocation reference](https://zsh.sourceforge.io/Doc/Release/Invocation.html)
+
+#### Contain interactive Zsh consoles
+
+With the matching core and Bash packages and the Zsh grant, run `zsh` or `zsh -i` in an enrolled foreground terminal. Input and output must use that terminal. The broker verifies the installed console bootstrap before starting Zsh on a private terminal. Use `all-os-openedr-run --zsh-console-digest` to get the bootstrap digest for a signed verdict or local block. The endpoint audits the console launch. Typed commands execute inside the sandbox.
+
+The console has basic line input, private scratch space, and a 120-second session limit. Zsh starts without host startup files, persistent history, full-screen line editing, or shell job control. Use `exit` or Ctrl-D at an empty prompt to close it. The grant, verdict, and sandbox work with Wazuh offline. [Zsh startup files](https://zsh.sourceforge.io/Doc/Release/Files.html)
 
 #### Deny stock interpreter reads in enrolled workspaces
 

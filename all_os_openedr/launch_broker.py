@@ -40,7 +40,7 @@ from .containment import (
     AuditUnavailable, EXPORT_NAME, IMMUTABLE_SEALS, LAUNCH_FAILED, MEMFD_NOEXEC, PYTHON_EXECUTABLE, emit, launch,
     LaunchAuthorizationRejected, launch_download, launch_event,
     read_launch_catalog, sandbox, script_runtime, valid_runtime_libraries, verify_startup_catalog, write_record,
-    RUBY_CONSOLE_SOURCE,
+    RUBY_CONSOLE_SOURCE, ZSH_CONSOLE_SOURCE,
 )
 from .download_intake import (
     check_call, clear_ambient, file_identity, intake_mount_flags, intake_snapshot, open_beneath, open_terminal_selection,
@@ -1191,7 +1191,7 @@ def run_workspace_python_module(module, arguments, *, digest_only=False):
 
 
 def run_pty_console(runtime):
-    name = {"node": "Node.js", "ruby": "Ruby"}[runtime]
+    name = {"node": "Node.js", "ruby": "Ruby", "zsh": "Zsh"}[runtime]
     if sys.stdin is None or sys.stdout is None:
         return LAUNCH_FAILED
     try:
@@ -1205,7 +1205,7 @@ def run_pty_console(runtime):
                                       "rows": rows, "columns": columns})
             connection.settimeout(LAUNCH_TIMEOUT + 10)
             if connection.recv(1, socket.MSG_PEEK) == TERMINAL_READY:
-                if runtime == "ruby":
+                if runtime in {"ruby", "zsh"}:
                     connection.recv(1)
                     local, remote = socket.socketpair()
                     with local, remote:
@@ -1459,7 +1459,8 @@ def service(connection, *, intake_only=False, audit_sink=None):
     ruby_stdin = "ruby_stdin" in request
     ruby_console = "ruby_repl" in request
     ruby_source = ruby_console or project_runtime == "ruby" or ruby_stdin or "ruby_command" in request
-    terminal_console = node_console or ruby_console
+    zsh_console = "zsh_repl" in request
+    terminal_console = node_console or ruby_console or zsh_console
     operand_fields = request.keys() & SCRIPT_OPERANDS.keys()
     operand_field = next(iter(operand_fields), None)
     ordinary_kind = request.get("ordinary_kind")
@@ -1487,7 +1488,7 @@ def service(connection, *, intake_only=False, audit_sink=None):
                  and all(request.get(field) is True for field in required) and shell in ("bash", "dash", "zsh")
                  and (valid_shell_name(request.get("shell_name")) if shell_stdin else bool(request.get("arguments"))))
     elif terminal_console:
-        console_field = "ruby_repl" if ruby_console else "node_repl"
+        console_field = "zsh_repl" if zsh_console else "ruby_repl" if ruby_console else "node_repl"
         valid = (not intake_only and request.keys() == {"download", "interactive", console_field, "rows", "columns"}
                  and all(request[field] is True for field in ("download", "interactive", console_field))
                  and valid_dimensions(request["rows"], request["columns"]))
@@ -1633,6 +1634,11 @@ def service(connection, *, intake_only=False, audit_sink=None):
         event["openedr_containment_application"] = "Ruby console"
         script_operand = "ruby"
         script_input = ("console",)
+    elif zsh_console:
+        event["openedr_containment_application"] = "Zsh console"
+        event["openedr_containment_interpreter"] = "zsh"
+        script_operand = "zsh"
+        script_input = ("console",)
     elif ruby_source:
         event["openedr_containment_application"] = "Ruby standard input" if ruby_stdin else "Ruby command"
         event["openedr_containment_interpreter"] = "ruby"
@@ -1669,7 +1675,7 @@ def service(connection, *, intake_only=False, audit_sink=None):
         options.timeout = CONSOLE_TIMEOUT
     if ((python_source and not options.allow_python) or (node_source and not options.allow_node)
             or (perl_source and not options.allow_perl) or (ruby_source and not options.allow_ruby)
-            or (shell_source and shell == "zsh" and not options.allow_zsh)):
+            or ((zsh_console or shell_source and shell == "zsh") and not options.allow_zsh)):
         block("interpreter_not_allowed")
         return
     try:
@@ -1679,15 +1685,15 @@ def service(connection, *, intake_only=False, audit_sink=None):
     except OSError:
         block("audit_unavailable")
         return
-    if ruby_console:
+    if ruby_console or zsh_console:
         @contextmanager
-        def ruby_console_streams():
+        def console_streams():
             connection.settimeout(3)
             connection.sendall(TERMINAL_READY)
             with receive_descriptors(connection, TERMINAL_READY, 1) as (channel,), \
                     socket_terminal((request["rows"], request["columns"]), channel) as streams:
                 yield streams
-        options.console_streams = ruby_console_streams
+        options.console_streams = console_streams
     elif node_console:
         options.console_streams = lambda: private_terminal(
             (request["rows"], request["columns"]), lambda master: send_descriptors(connection, TERMINAL_READY, master),
@@ -1756,6 +1762,8 @@ def service(connection, *, intake_only=False, audit_sink=None):
                     snapshot = stack.enter_context(sealed_snapshot("openedr-node-console", (NODE_CONSOLE_SOURCE,)))
                 elif ruby_console:
                     snapshot = stack.enter_context(sealed_snapshot("openedr-ruby-console", (RUBY_CONSOLE_SOURCE,)))
+                elif zsh_console:
+                    snapshot = stack.enter_context(sealed_snapshot("openedr-zsh-console", (ZSH_CONSOLE_SOURCE,)))
                 elif operand_field is not None or ordinary_kind is not None:
                     snapshot, path = stack.enter_context(receive_ordinary_selection(
                         connection, folders=app.get("folders", {}).get(str(uid), ()), uid=uid,
@@ -2087,6 +2095,11 @@ def client_main(args=None, *, input_enabled=True, expected_document=None, report
         return run_pty_console("node")
     if args == ["--run-ruby-repl", "", "", "--"]:
         return run_pty_console("ruby")
+    if args == ["--run-zsh-repl", "", "", "--"]:
+        return run_pty_console("zsh")
+    if args == ["--zsh-console-digest"]:
+        print(hashlib.sha256(ZSH_CONSOLE_SOURCE).hexdigest())
+        return 0
     if args == ["--ruby-console-digest"]:
         print(hashlib.sha256(RUBY_CONSOLE_SOURCE).hexdigest())
         return 0

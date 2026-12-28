@@ -10,7 +10,7 @@
 +#include <sys/wait.h>
 
  #if !defined (errno)
-@@ -5948,4 +5953,948 @@
+@@ -5948,4 +5953,950 @@
  /* Call execve (), handling interpreting shell scripts, and handling
     exec failures. */
 +static char *const openedr_environment[] = {"PATH=/usr/bin:/bin", "LANG=C.UTF-8", (char *) 0};
@@ -717,6 +717,8 @@
 +                return openedr_client_launch ("--run-zsh-command", args[command], identity,
 +                                              args[command + 1] ? args + command + 1 : default_arguments);
 +            }
++          if ((!source || (STREQ (source, "-i") && args[2] == 0)) && isatty (STDIN_FILENO))
++            return openedr_client_launch ("--run-zsh-repl", "", identity, args + (source ? 2 : 1));
 +          if ((!source || STREQ (source, "-s")) && !isatty (STDIN_FILENO))
 +            {
 +              char **arguments = args + (source ? 2 : 1);
@@ -959,7 +961,7 @@
 +
  int
  shell_execve (command, args, env)
-@@ -5956,4 +6896,14 @@
+@@ -5956,4 +6898,14 @@
    char sample[HASH_BANG_BUFSIZ];
    int sample_len;
 +
@@ -974,7 +976,7 @@
 +    return i;
 
    SETOSTYPE (0);		/* Some systems use for USG/POSIX semantics */
-@@ -5962,4 +6921,11 @@
+@@ -5962,4 +6923,11 @@
    CHECK_TERMSIG;
    SETOSTYPE (1);
 +
