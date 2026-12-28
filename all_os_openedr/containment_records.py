@@ -32,6 +32,9 @@ CONTAINMENT_EVENTS = (CREATE_EVENT, DECISION_EVENT, EXPORT_DENIED_EVENT)
 AUDIT_STARTED = "executable.sandbox_audit_started"
 AUDIT_STOPPED = "executable.sandbox_audit_stopped"
 AUDIT_BOUNDARIES = (AUDIT_STARTED, AUDIT_STOPPED)
+AUDIT_LOST = "executable.sandbox_audit_lost"
+AUDIT_COVERAGE_EVENTS = (*AUDIT_BOUNDARIES, AUDIT_LOST)
+AUDIT_LOSS_START = "openedr_containment_audit_loss_after_ns"
 MAX_ACTIVITY = 128
 
 

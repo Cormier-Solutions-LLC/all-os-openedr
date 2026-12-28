@@ -13,7 +13,7 @@ import time
 from datetime import datetime, timezone
 from pathlib import Path
 
-from .containment_records import AUDIT_STARTED, AUDIT_STOPPED
+from .containment_records import AUDIT_LOSS_START, AUDIT_LOST, AUDIT_STARTED, AUDIT_STOPPED
 from .evidence_log import exclusive_log, rotate_evidence
 from .ima_audit import append
 
@@ -180,15 +180,20 @@ def notify_ready(address):
         channel.sendto(b"READY=1\nSTATUS=Containment audit probes attached", address)
 
 
-def write_boundary(event, host, boot_id, uid):
+def write_boundary(event, host, boot_id, uid, *, loss_start=None, count=None):
     stamp = time.monotonic_ns()
-    write_activity({
+    record = {
         "openedr_source": "all-os-openedr", "openedr_schema": 1, "openedr_event": event,
         "openedr_event_id": hashlib.sha256(f"{boot_id}:{event}:{stamp}".encode()).hexdigest(),
         "openedr_host": host, "openedr_boot_id": boot_id, "openedr_uid": uid,
         "openedr_observed_at": datetime.now(timezone.utc).isoformat(timespec="milliseconds"),
         "openedr_kernel_monotonic_ns": stamp,
-    })
+    }
+    if loss_start is not None:
+        record[AUDIT_LOSS_START] = loss_start
+        if type(count) is int and 0 < count < 2**63:
+            record["openedr_missing_events"] = count
+    write_activity(record)
 
 
 def main(args=()):
@@ -207,7 +212,7 @@ def main(args=()):
         with exclusive_log(LOG):
             write_boundary(AUDIT_STOPPED, host, boot_id, uid)
         return 0
-    command = ["/usr/bin/bpftrace", "-q", "-B", "line"]
+    command = ["/usr/bin/bpftrace", "-q", "-B", "line", "-f", "json"]
     probe = subprocess.run([command[0], "-l", "fentry:do_sys_openat2"], capture_output=True, check=False)
     if probe.returncode == 0 and b"fentry:vmlinux:do_sys_openat2" in probe.stdout.splitlines():
         command.extend(("-e", Path(SCRIPT).read_text() + "\n" + OPENAT2_SCRIPT.read_text()))
@@ -219,6 +224,7 @@ def main(args=()):
     if notify_socket:
         environment[PROBES_ATTACHED] = "1"
     budget = ActivityBudget()
+    trace_started = time.monotonic_ns()
     with exclusive_log(LOG), subprocess.Popen(command, stdout=subprocess.PIPE, env=environment) as tracer:
         try:
             for line in tracer.stdout:
@@ -227,7 +233,21 @@ def main(args=()):
                     notify_ready(notify_socket)
                     notify_socket = ""
                     continue
-                record = parse_event(line, host, boot_id, uid)
+                try:
+                    message = json.loads(line)
+                except (ValueError, RecursionError):
+                    continue
+                if not isinstance(message, dict):
+                    continue
+                data = message.get("data")
+                if message.get("type") == "lost_events":
+                    # The tracer supplies no kernel timestamp or launch identity for a drop.
+                    write_boundary(AUDIT_LOST, host, boot_id, uid, loss_start=trace_started,
+                                   count=data.get("events") if isinstance(data, dict) else None)
+                    continue
+                if message.get("type") != "printf" or not isinstance(data, str) or not data.isascii():
+                    continue
+                record = parse_event(data.encode("ascii"), host, boot_id, uid)
                 if record is not None:
                     admitted = budget.admit(record)
                     if admitted is not None:

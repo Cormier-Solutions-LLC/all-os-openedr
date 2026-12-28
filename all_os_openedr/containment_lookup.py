@@ -12,7 +12,8 @@ from pathlib import Path
 
 from .containment_control import LIVE_ANCHOR, LIVE_ANCHOR_LIMIT, read_control_record
 from .containment_records import (
-    ACTIVITY_FIELDS, AUDIT_BOUNDARIES, CONTAINMENT_EVENTS, CONTAINMENT_FIELDS, CREATE_EVENT, DECISION_EVENT,
+    ACTIVITY_FIELDS, AUDIT_COVERAGE_EVENTS, AUDIT_LOSS_START, AUDIT_LOST,
+    CONTAINMENT_EVENTS, CONTAINMENT_FIELDS, CREATE_EVENT, DECISION_EVENT,
     LIVE_ANCHOR_FIELDS, MAX_ACTIVITY, activity_window, public_fields,
 )
 from .evidence_log import LIFECYCLE_KINDS, lifecycle_segment_precedes, segment_state
@@ -157,13 +158,16 @@ def conflicting_decision(anchor, decision):
                for field in PROCESS_BINDING if field in anchor)
 
 
-def audit_boundary_matches(event, session, window):
-    if (window is None or event.get("openedr_event") not in AUDIT_BOUNDARIES
+def audit_coverage_matches(event, session, window):
+    kind = event.get("openedr_event")
+    if (window is None or kind not in AUDIT_COVERAGE_EVENTS
             or tuple(event.get(field) for field in CORRELATION[:-1]) != session[:-1]):
         return False
     start, end = window
     stamp = positive_integer(event.get(MONOTONIC))
-    return stamp is not None and stamp >= start and (end is None or stamp <= end)
+    first_possible = positive_integer(event.get(AUDIT_LOSS_START)) if kind == AUDIT_LOST else stamp
+    return (stamp is not None and first_possible is not None and first_possible <= stamp and stamp >= start
+            and (end is None or first_possible <= end))
 
 
 def replay_records(launch_id, event_ids, launch_log=LAUNCH_LOG, activity_log=ACTIVITY_LOG):
@@ -193,7 +197,7 @@ def replay_records(launch_id, event_ids, launch_log=LAUNCH_LOG, activity_log=ACT
             event_id = event.get("openedr_event_id")
             return isinstance(event_id, str) and event_id in activity_ids and (
                 (event.get("openedr_event") == "executable.sandbox_activity" and audit_session(event) == session)
-                or audit_boundary_matches(event, session, window)
+                or audit_coverage_matches(event, session, window)
             )
 
         activity, partial = retained_records(activity_log, selected_activity, len(activity_ids), raw=True)
@@ -246,7 +250,7 @@ def launch_activity(launch_id, launches, partial, activity_log):
     coverage_ids = []
 
     def matches_activity(event):
-        if audit_boundary_matches(event, session, window):
+        if audit_coverage_matches(event, session, window):
             result.update(partial=True, coverage_interrupted=True)
             event_id = event.get("openedr_event_id")
             if isinstance(event_id, str) and len(event_id) == 64 and EVENT_ID.fullmatch(event_id):
