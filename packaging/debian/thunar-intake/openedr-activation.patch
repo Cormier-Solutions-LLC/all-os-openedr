@@ -1,0 +1,420 @@
+--- a/thunar/thunar-action-manager.c
++++ b/thunar/thunar-action-manager.c
+@@ -29,6 +29,11 @@
+ #ifdef HAVE_STRING_H
+ #include <string.h>
+ #endif
++
++#include <errno.h>
++#include <grp.h>
++#include <sys/wait.h>
++#include <unistd.h>
+ 
+ #include "thunar/thunar-action-manager.h"
+ #include "thunar/thunar-application.h"
+@@ -306,6 +311,7 @@
+ {
+   GList                              *files_to_poke; /* List of thunar-files */
+   GList                              *files_poked;   /* List of thunar-files */
++  GPtrArray                          *openedr_commands;
+   GFile                              *location_to_poke;
+   ThunarDevice                       *device_to_poke;
+   GAppInfo                           *application_to_use;
+@@ -1211,6 +1217,222 @@
+ 
+ 
+ 
++typedef struct
++{
++  ThunarActionManagerPokeData *batch;
++  ThunarFile *target;
++  gchar *path;
++  gchar *redirect;
++  gchar *identity;
++  gboolean indirect;
++  gboolean directory;
++} OpenedrProbe;
++
++
++
++static void
++openedr_probe_free (OpenedrProbe *probe)
++{
++  g_clear_object (&probe->target);
++  g_free (probe->path);
++  g_free (probe->redirect);
++  g_free (probe->identity);
++  g_free (probe);
++}
++
++
++
++static gboolean
++openedr_enrolled (void)
++{
++  struct group *group;
++  g_autofree gid_t *groups = NULL;
++  gid_t launch_gid;
++  gint count;
++
++  errno = 0;
++  group = getgrnam ("openedr-launch");
++  if (group == NULL)
++    return errno != 0;
++
++  launch_gid = group->gr_gid;
++  if (getegid () == launch_gid)
++    return TRUE;
++
++  count = getgroups (0, NULL);
++  if (count < 0)
++    return TRUE;
++  if (count == 0)
++    return FALSE;
++
++  groups = g_new (gid_t, count);
++  if (getgroups (count, groups) != count)
++    return TRUE;
++  for (gint i = 0; i < count; ++i)
++    if (groups[i] == launch_gid)
++      return TRUE;
++  return FALSE;
++}
++
++
++
++static gboolean
++openedr_identity_valid (const gchar *value)
++{
++  if (value == NULL || strlen (value) != 65 || value[64] != '\n')
++    return FALSE;
++
++  for (gint i = 0; i < 64; ++i)
++    if (!g_ascii_isdigit (value[i]) && (value[i] < 'a' || value[i] > 'f'))
++      return FALSE;
++  return TRUE;
++}
++
++
++
++static void
++openedr_check_selection (GTask *task,
++                         gpointer source_object,
++                         gpointer task_data,
++                         GCancellable *cancellable)
++{
++  OpenedrProbe *probe = task_data;
++  gchar *argv[] = { "/usr/bin/timeout", "--kill-after=1s", "10s",
++                    "/usr/bin/all-os-openedr-run",
++                    probe->indirect ? (probe->directory ? "--match-desktop-descriptor" : "--match-terminal-descriptor")
++                                    : "--match-file-manager-open",
++                    probe->path, probe->redirect, NULL };
++  g_autofree gchar *reply = NULL;
++  gint status = 0;
++  gint route;
++
++  if (!g_spawn_sync (NULL, argv, NULL, G_SPAWN_STDERR_TO_DEV_NULL, NULL, NULL,
++                     &reply, NULL, &status, NULL) || !WIFEXITED (status))
++    {
++      g_task_return_int (task, -1);
++      return;
++    }
++  route = WEXITSTATUS (status);
++  if (route == 3 && (reply == NULL || *reply == '\0' ||
++                     (!probe->directory && openedr_identity_valid (reply))))
++    {
++      g_task_return_int (task, route);
++      return;
++    }
++  if (!probe->indirect && (route == 0 || route == 4 || route == 5 || route == 11) &&
++      openedr_identity_valid (reply))
++    {
++      reply[64] = '\0';
++      probe->identity = g_steal_pointer (&reply);
++      g_task_return_int (task, route);
++      return;
++    }
++  g_task_return_int (task, -1);
++}
++
++
++
++static void
++thunar_action_manager_poke_file_checked (ThunarBrowser *browser,
++                                        ThunarFile *target_file,
++                                        ThunarActionManagerPokeData *poke_data);
++
++
++
++static void
++openedr_selection_checked (GObject *source,
++                           GAsyncResult *result,
++                           gpointer user_data)
++{
++  GTask *task = G_TASK (result);
++  OpenedrProbe *probe = g_task_get_task_data (task);
++  ThunarActionManager *manager = THUNAR_ACTION_MANAGER (source);
++  const gint route = g_task_propagate_int (task, NULL);
++  gboolean inspect = FALSE;
++
++  if (manager->widget == NULL || route < 0)
++    {
++      if (manager->widget != NULL)
++        thunar_dialogs_show_error (manager->widget, NULL,
++                                   _("OpenEDR did not authorize the selected files to open."));
++      thunar_action_manager_poke_data_free (probe->batch);
++      return;
++    }
++
++  if (route == 3)
++    {
++      thunar_action_manager_poke_file_checked (THUNAR_BROWSER (source), probe->target, probe->batch);
++      return;
++    }
++
++  if (probe->batch->application_to_use != NULL)
++    {
++      const gchar *handler = g_app_info_get_id (probe->batch->application_to_use);
++      if (route == 0 || route == 11 || g_strcmp0 (handler, "all-os-openedr-inspect.desktop") != 0)
++        {
++          const gchar *message = route == 0 || route == 11
++              ? _("Use an approved protected intake viewer to inspect this file.")
++              : _("Choose Inspect with All OS OpenEDR to view managed executable files.");
++          thunar_dialogs_show_error (manager->widget, NULL, "%s", message);
++          thunar_action_manager_poke_data_free (probe->batch);
++          return;
++        }
++      inspect = TRUE;
++    }
++  else if (route == 5 || route == 11)
++    {
++      gboolean ask = FALSE;
++      gint choice = THUNAR_FILE_ASK_EXECUTE_RESPONSE_OPEN;
++
++      if (route == 11)
++        {
++          gint preference = THUNAR_EXECUTE_SHELL_SCRIPT_NEVER;
++          g_object_get (manager->preferences, "misc-exec-shell-scripts-by-default", &preference, NULL);
++          if (preference == THUNAR_EXECUTE_SHELL_SCRIPT_ALWAYS)
++            choice = THUNAR_FILE_ASK_EXECUTE_RESPONSE_RUN;
++          else if (preference == THUNAR_EXECUTE_SHELL_SCRIPT_ASK)
++            choice = thunar_dialog_ask_execute (probe->target, manager->widget, TRUE, TRUE);
++        }
++      else if (thunar_file_can_execute (probe->target, &ask))
++        choice = ask ? thunar_dialog_ask_execute (probe->target, manager->widget, TRUE, TRUE)
++                     : THUNAR_FILE_ASK_EXECUTE_RESPONSE_RUN;
++
++      if (manager->widget == NULL ||
++          (choice != THUNAR_FILE_ASK_EXECUTE_RESPONSE_OPEN &&
++           choice != THUNAR_FILE_ASK_EXECUTE_RESPONSE_RUN &&
++           choice != THUNAR_FILE_ASK_EXECUTE_RESPONSE_RUN_IN_TERMINAL))
++        {
++          thunar_action_manager_poke_data_free (probe->batch);
++          return;
++        }
++
++      if (choice == THUNAR_FILE_ASK_EXECUTE_RESPONSE_OPEN)
++        {
++          if (route == 11)
++            {
++              thunar_dialogs_show_error (manager->widget, NULL,
++                                        _("Use an approved protected intake viewer to inspect this script."));
++              thunar_action_manager_poke_data_free (probe->batch);
++              return;
++            }
++          inspect = TRUE;
++        }
++    }
++
++  const gchar *option = (route == 0 || route == 11) ? "--intake-only" :
++                        route == 4 ? "--ordinary-download" : "--ordinary-script";
++  gchar *command[] = { "/usr/bin/xfce4-terminal", "--disable-server", "--execute",
++                       "/usr/lib/all-os-openedr/all-os-openedr-desktop-download",
++                       "--terminal", (gchar *) option, probe->identity, probe->path, NULL };
++  gchar *view[] = { "/usr/bin/xfce4-terminal", "--disable-server", "--execute",
++                    "/usr/lib/all-os-openedr/all-os-openedr-desktop-download",
++                    "--inspect-file", probe->identity, probe->path, NULL };
++  g_ptr_array_add (probe->batch->openedr_commands, g_strdupv (inspect ? view : command));
++  thunar_action_manager_poke_file_checked (THUNAR_BROWSER (source), NULL, probe->batch);
++}
++
++
++
+ static void
+ thunar_action_manager_poke_files_finish (ThunarBrowser *browser,
+                                          ThunarFile    *file,
+@@ -1219,24 +1441,76 @@
+                                          gpointer       user_data)
+ {
+   ThunarActionManagerPokeData *poke_data = user_data;
++  gboolean indirect = FALSE;
++  g_autofree gchar *selected = NULL;
++  g_autofree gchar *target = NULL;
++
++  if (!openedr_enrolled ())
++    {
++      thunar_action_manager_poke_file_checked (browser, error == NULL ? target_file : NULL, poke_data);
++      return;
++    }
++
++  if (error != NULL || file == NULL || target_file == NULL)
++    {
++      thunar_dialogs_show_error (THUNAR_ACTION_MANAGER (browser)->widget, error,
++                                _("OpenEDR could not inspect the selected files."));
++      thunar_action_manager_poke_data_free (poke_data);
++      return;
++    }
++
++  selected = g_file_get_path (thunar_file_get_file (file));
++  target = g_file_get_path (thunar_file_get_file (target_file));
++  indirect = g_strcmp0 (selected, target) != 0 || thunar_file_is_symlink (file);
++  if ((selected == NULL && target == NULL) ||
++      (thunar_file_is_directory (target_file) && !indirect))
++    {
++      thunar_action_manager_poke_file_checked (browser, target_file, poke_data);
++      return;
++    }
++
++  OpenedrProbe *probe = g_new0 (OpenedrProbe, 1);
++  probe->batch = poke_data;
++  probe->target = g_object_ref (target_file);
++  probe->indirect = indirect;
++  probe->directory = thunar_file_is_directory (target_file);
++  if (selected != NULL)
++    {
++      probe->path = g_steal_pointer (&selected);
++      if (g_strcmp0 (probe->path, target) != 0)
++        probe->redirect = g_steal_pointer (&target);
++    }
++  else
++    probe->path = g_steal_pointer (&target);
++
++  GTask *task = g_task_new (browser, NULL, openedr_selection_checked, NULL);
++  g_task_set_task_data (task, probe, (GDestroyNotify) openedr_probe_free);
++  g_task_run_in_thread (task, openedr_check_selection);
++  g_object_unref (task);
++}
++
++
++
++static void
++thunar_action_manager_poke_file_checked (ThunarBrowser *browser,
++                                        ThunarFile *target_file,
++                                        ThunarActionManagerPokeData *poke_data)
++{
+   gboolean                     executable = TRUE;
+   gboolean                     open_new_window_as_tab = TRUE;
+   GList                       *directories = NULL;
+   GList                       *files = NULL;
+   GList                       *lp;
+   gboolean                     ask_for_exec = FALSE;
++  gboolean                     in_terminal = FALSE;
++  ThunarActionManager          *manager = THUNAR_ACTION_MANAGER (browser);
+ 
+   _thunar_return_if_fail (THUNAR_IS_BROWSER (browser));
+-  _thunar_return_if_fail (THUNAR_IS_FILE (file));
+   _thunar_return_if_fail (poke_data != NULL);
+   _thunar_return_if_fail (poke_data->files_to_poke != NULL);
+ 
+-  /* check if poking succeeded */
+-  if (error == NULL)
+-    {
+-      /* add the resolved file to the list of file to be opened/executed later */
+-      poke_data->files_poked = g_list_prepend (poke_data->files_poked, g_object_ref (target_file));
+-    }
++  if (target_file != NULL)
++    poke_data->files_poked = g_list_prepend (poke_data->files_poked, g_object_ref (target_file));
+ 
+   /* release and remove the just poked file from the list */
+   g_object_unref (poke_data->files_to_poke->data);
+@@ -1262,6 +1536,41 @@
+ 
+               /* check if we should try to execute the file */
+               executable = (executable && (thunar_file_can_execute (lp->data, &ask_for_exec) || thunar_file_is_desktop_file (lp->data)));
++            }
++        }
++
++      if (poke_data->application_to_use != NULL)
++        executable = FALSE;
++      else if (files != NULL && executable && ask_for_exec)
++        {
++          const gint response = thunar_dialog_ask_execute (files->data, manager->widget, TRUE, files->next == NULL);
++          if (manager->widget == NULL ||
++              (response != THUNAR_FILE_ASK_EXECUTE_RESPONSE_OPEN &&
++               response != THUNAR_FILE_ASK_EXECUTE_RESPONSE_RUN_IN_TERMINAL &&
++               response != THUNAR_FILE_ASK_EXECUTE_RESPONSE_RUN))
++            {
++              g_list_free (directories);
++              g_list_free (files);
++              thunar_action_manager_poke_data_free (poke_data);
++              return;
++            }
++          executable = response != THUNAR_FILE_ASK_EXECUTE_RESPONSE_OPEN;
++          in_terminal = response == THUNAR_FILE_ASK_EXECUTE_RESPONSE_RUN_IN_TERMINAL;
++        }
++
++      /* Dispatch the approved selection after all confirmation dialogs. */
++      for (guint i = 0; i < poke_data->openedr_commands->len; ++i)
++        {
++          gchar **command = g_ptr_array_index (poke_data->openedr_commands, i);
++          g_autoptr (GError) launch_error = NULL;
++          if (!g_spawn_async (NULL, command, NULL, 0, NULL, NULL, NULL, &launch_error))
++            {
++              thunar_dialogs_show_error (THUNAR_ACTION_MANAGER (browser)->widget, launch_error,
++                                         _("OpenEDR could not start the containment terminal."));
++              g_list_free (directories);
++              g_list_free (files);
++              thunar_action_manager_poke_data_free (poke_data);
++              return;
+             }
+         }
+ 
+@@ -1310,31 +1619,13 @@
+       /* check if we have any files to process */
+       if (G_LIKELY (files != NULL))
+         {
+-          gboolean in_terminal = FALSE;
+-          gboolean can_open = TRUE;
+-
+-          if (poke_data->application_to_use != NULL)
+-            {
+-              executable = FALSE;
+-            }
+-          else if (executable && ask_for_exec)
+-            {
+-              gint ask_execute_response = thunar_dialog_ask_execute (file, THUNAR_ACTION_MANAGER (browser)->widget, TRUE, g_list_length (files) == 1);
+-              if (ask_execute_response == THUNAR_FILE_ASK_EXECUTE_RESPONSE_OPEN)
+-                executable = FALSE;
+-              else if (ask_execute_response == THUNAR_FILE_ASK_EXECUTE_RESPONSE_RUN_IN_TERMINAL)
+-                in_terminal = TRUE;
+-              else if (ask_execute_response != THUNAR_FILE_ASK_EXECUTE_RESPONSE_RUN)
+-                executable = can_open = FALSE;
+-            }
+-
+           /* if all files are executable, we just run them here */
+           if (executable)
+             {
+               /* try to execute all given files */
+               thunar_action_manager_execute_files (THUNAR_ACTION_MANAGER (browser), files, in_terminal);
+             }
+-          else if (can_open)
++          else
+             {
+               /* try to open all files */
+               thunar_action_manager_open_files (THUNAR_ACTION_MANAGER (browser), files, poke_data->application_to_use);
+@@ -1371,6 +1662,7 @@
+   data = g_slice_new0 (ThunarActionManagerPokeData);
+   data->files_to_poke = thunar_g_list_copy_deep (files_to_poke);
+   data->files_poked = NULL;
++  data->openedr_commands = g_ptr_array_new_with_free_func ((GDestroyNotify) g_strfreev);
+   data->application_to_use = application_to_use;
+ 
+   if (location_to_poke != NULL)
+@@ -1396,6 +1688,7 @@
+ 
+   thunar_g_list_free_full (data->files_to_poke);
+   thunar_g_list_free_full (data->files_poked);
++  g_ptr_array_unref (data->openedr_commands);
+ 
+   if (data->location_to_poke != NULL)
+     g_object_unref (data->location_to_poke);

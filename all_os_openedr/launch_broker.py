@@ -43,7 +43,7 @@ from .containment import (
     FISH_CONSOLE_SOURCE, RUBY_CONSOLE_SOURCE, ZSH_CONSOLE_SOURCE,
 )
 from .download_intake import (
-    check_call, clear_ambient, file_identity, intake_mount_flags, intake_snapshot, open_beneath, open_terminal_selection,
+    check_call, clear_ambient, file_identity, intake_mount_flags, intake_snapshot, intake_source, open_beneath, open_terminal_selection,
     relative_intake_path,
 )
 from .executable import (
@@ -106,6 +106,7 @@ TERMINAL_UNENROLLED = 7
 ORDINARY_BASH_OPERAND = 8
 DESKTOP_TEXT_DOCUMENT = 9
 DESKTOP_GRAPHICAL_DOCUMENT = 10
+PROTECTED_INTAKE_SCRIPT = 11
 TERMINAL_NATIVE_ROUTES = {INTAKE_NOT_ENROLLED, TERMINAL_UNENROLLED}
 TERMINAL_DOWNLOAD_ROUTES = {0: "--intake-only", ORDINARY_GRAPHICAL_DOWNLOAD: "--ordinary-download",
                             ORDINARY_DESKTOP_SCRIPT: "--ordinary-script", ORDINARY_BASH_OPERAND: "--ordinary-script"}
@@ -691,6 +692,40 @@ def query_graphical_intake():
     return Path(directory)
 
 
+def query_intake_file_kind(path, identity):
+    with socket.socket(socket.AF_UNIX, socket.SOCK_STREAM) as connection:
+        connection.settimeout(3)
+        connection.connect(INTAKE_SOCKET_PATH)
+        require_root_launch_peer(connection)
+        send_message(connection, {"intake_file_kind": path, "terminal_selection": identity})
+        reply = receive_message(connection, 7)
+    if not isinstance(reply, dict) or reply.keys() != {"kind"} or reply["kind"] not in ("elf", "script"):
+        raise ValueError("Protected intake did not identify a supported executable")
+    return reply["kind"]
+
+
+def intake_file_kind(path, identity, uid):
+    if (uid == os.getuid() or not isinstance(identity, str) or not FILE_IDENTITY.fullmatch(identity)
+            or not isinstance(path, str)):
+        raise ValueError("Invalid protected intake selection")
+    policy = read_policy()
+    filesystem, volume, _, _, download = policy
+    if uid not in download["uids"] or graphical_intake_directory(uid, policy) is None:
+        raise ValueError("Caller is not enrolled for graphical intake")
+    intake = download["intakes"][str(uid)]
+    with intake_source(filesystem, volume, intake, path, uid) as (stream, metadata):
+        if file_identity(metadata) != identity:
+            raise ValueError("Protected intake selection changed")
+        header = stream.read(32)
+        if file_identity(os.fstat(stream.fileno())) != identity:
+            raise ValueError("Protected intake selection changed")
+        if header.startswith(b"#!"):
+            return "script"
+        if graphical_elf(header):
+            return "elf"
+    raise ValueError("Unsupported protected intake executable")
+
+
 @contextmanager
 def open_graphical_download(folder, relative):
     libc = ctypes.CDLL(None, use_errno=True)
@@ -791,7 +826,7 @@ def terminal_nonmember(uid, group):
 
 
 def match_graphical_intake(path, *, ordinary=False, scripts=False, descriptor=False, activation_path=None, terminal=False,
-                           bash_operand=False, documents=False, shell_fallback=False):
+                           bash_operand=False, documents=False, shell_fallback=False, file_manager=False):
     try:
         launch_group = grp.getgrnam("openedr-launch")
     except KeyError:
@@ -878,7 +913,8 @@ def match_graphical_intake(path, *, ordinary=False, scripts=False, descriptor=Fa
                 if route == ORDINARY_DESKTOP_SCRIPT and not scripts:
                     return INTAKE_NOT_ENROLLED
                 if terminal and route == INTAKE_NOT_ENROLLED:
-                    return LAUNCH_FAILED
+                    if not file_manager or metadata.st_mode & 0o111:
+                        return LAUNCH_FAILED
                 if route in TERMINAL_DOWNLOAD_ROUTES:
                     identity = file_identity(metadata)
                     if (metadata.st_uid != uid or metadata.st_nlink != 1 or os.fstat(root).st_uid != uid
@@ -935,10 +971,10 @@ def run_desktop_document(token, path, *, parent_pid=None):
 
 
 def terminal_route(path, resolved, *, descriptor=False, activation_path=None, bash_operand=False,
-                   shell_fallback=False):
+                   shell_fallback=False, file_manager=False):
     route = match_graphical_intake(path, ordinary=True, scripts=True, descriptor=descriptor,
                                   activation_path=activation_path, terminal=True, bash_operand=bash_operand,
-                                  shell_fallback=shell_fallback)
+                                  shell_fallback=shell_fallback, file_manager=file_manager)
     if route in TERMINAL_FILE_ROUTES:
         if resolved != Path(activation_path or path):
             alias = match_graphical_intake(str(resolved), ordinary=True, scripts=True, descriptor=True, terminal=True,
@@ -950,7 +986,8 @@ def terminal_route(path, resolved, *, descriptor=False, activation_path=None, ba
     return route
 
 
-def identify_terminal_selection(path, *, descriptor=False, activation_path=None, shell=False, bash_operand=False):
+def identify_terminal_selection(path, *, descriptor=False, activation_path=None, shell=False, bash_operand=False,
+                                file_manager=False):
     try:
         path = str(Path(path).absolute())
         if activation_path is not None:
@@ -959,7 +996,8 @@ def identify_terminal_selection(path, *, descriptor=False, activation_path=None,
             resolved, _, descriptor_fd, metadata,
         ):
             route = terminal_route(path, resolved, descriptor=descriptor, activation_path=activation_path,
-                                   bash_operand=bash_operand, shell_fallback=shell and not bash_operand)
+                                   bash_operand=bash_operand, shell_fallback=shell and not bash_operand,
+                                   file_manager=file_manager)
             if shell and route in TERMINAL_DOWNLOAD_ROUTES and (
                     not stat.S_ISREG(metadata.st_mode) or metadata.st_uid != os.getuid()
                     or not bash_operand and not metadata.st_mode & stat.S_IXUSR):
@@ -974,8 +1012,16 @@ def identify_terminal_selection(path, *, descriptor=False, activation_path=None,
         return LAUNCH_FAILED, None
 
 
-def select_terminal(path, *, descriptor=False, activation_path=None):
-    route, identity = identify_terminal_selection(path, descriptor=descriptor, activation_path=activation_path)
+def select_terminal(path, *, descriptor=False, activation_path=None, file_manager=False):
+    route, identity = identify_terminal_selection(path, descriptor=descriptor, activation_path=activation_path,
+                                                  file_manager=file_manager)
+    if file_manager and route == 0:
+        try:
+            kind = query_intake_file_kind(str(Path(path).absolute()), identity)
+        except (OSError, ValueError, RuntimeError, RecursionError):
+            return LAUNCH_FAILED
+        if kind == "script":
+            route = PROTECTED_INTAKE_SCRIPT
     if identity is not None:
         print(identity)
     return INTAKE_NOT_ENROLLED if route == TERMINAL_UNENROLLED else route
@@ -1329,6 +1375,32 @@ def open_account_download(path, *, route=None, identity=None):
         yield directory, stream, file_identity(before)
 
 
+def inspect_managed_file(path, identity=None):
+    limit = 4096
+    try:
+        if identity is not None and not FILE_IDENTITY.fullmatch(identity):
+            raise ValueError("Invalid inspection identity")
+        with open_account_download(str(Path(path).absolute()), identity=identity) as (_, source, observed):
+            contents = source.read(limit + 1)
+            route = desktop_download_route(contents[:32], source.fileno())
+            if route not in (ORDINARY_GRAPHICAL_DOWNLOAD, ORDINARY_DESKTOP_SCRIPT):
+                raise ValueError("Expected a managed executable or script")
+            if observed != file_identity(os.fstat(source.fileno())):
+                raise ValueError("The file changed during inspection")
+    except (OSError, ValueError, RuntimeError):
+        print("OpenEDR could not inspect the selected managed executable", file=sys.stderr)
+        return LAUNCH_FAILED
+    print("OpenEDR read-only inspection")
+    if route == ORDINARY_DESKTOP_SCRIPT:
+        print_output(contents[:limit].decode("utf-8", "replace") + "\n")
+    else:
+        for offset in range(0, min(len(contents), limit), 16):
+            print(f"{offset:04x}  {contents[offset:offset + 16].hex(' ')}")
+    if len(contents) > limit:
+        print(f"Preview limited to the first {limit} bytes.")
+    return 0
+
+
 def capture_ruby_selection(path, directory, stream, identity, sources, *, direct):
     if path.suffix not in PROJECT_FORMATS["ruby"].scripts:
         return None
@@ -1501,6 +1573,13 @@ def service(connection, *, intake_only=False, audit_sink=None):
             except (OSError, ValueError, RuntimeError):
                 pass
         send_message(connection, {"directory": directory})
+        return
+    if intake_only and request.keys() == {"intake_file_kind", "terminal_selection"}:
+        try:
+            kind = intake_file_kind(request["intake_file_kind"], request["terminal_selection"], uid)
+        except (OSError, ValueError, RuntimeError, RecursionError, subprocess.SubprocessError):
+            kind = None
+        send_message(connection, {"kind": kind})
         return
     download = "download" in request
     intake_path = request.get("intake_path")
@@ -2216,6 +2295,10 @@ def client_main(args=None, *, input_enabled=True, expected_document=None, report
         return run_desktop_document(args[1], args[2])
     if len(args) == 4 and args[0] == "--run-desktop-graphical-document":
         return run_desktop_document(args[2], args[3], parent_pid=args[1])
+    if len(args) in (2, 3) and args[0] == "--inspect-managed-file":
+        return inspect_managed_file(args[-1], args[1] if len(args) == 3 else None)
+    if len(args) == 2 and args[0] == "--match-file-manager-open":
+        return select_terminal(args[1], file_manager=True)
     if len(args) == 2 and args[0] == "--match-terminal-open":
         return select_terminal(args[1])
     if len(args) in (2, 3) and args[0] == "--match-terminal-descriptor":

@@ -50,7 +50,7 @@ The packaged core collector keeps a 16 MiB active log and three numbered backups
 
 ### Upgrade or remove the Debian packages
 
-Install the newer versioned core package with `apt install`. If you use the optional Bash or Nautilus package, upgrade the matching packages together. Check the endpoint's protection and confirm an enrolled account can still launch through the broker after the upgrade.
+Install the newer versioned core package with `apt install`. If you use an optional Bash, Nautilus, Dolphin, or Thunar bundle, upgrade its matching packages with the core package. Check the endpoint's protection and confirm an enrolled account can still launch through the broker after the upgrade.
 
 Before removing a managed endpoint, restore any OpenEDR login shells and site-managed SSH or scheduled workload configuration. Restore the previous Downloads location where enrollment changed it. Unload the [workspace AppArmor profiles](#deny-stock-interpreter-reads-in-enrolled-workspaces) and remove their boot configuration. Withdraw each account with `sudo all-os-openedr-enroll-intake withdraw USER`. Reboot after native IMA withdrawal so the updated rules replace the running ones. The package refuses removal while managed accounts, a pending native IMA reboot, or a workspace profile still require attention.
 
@@ -841,6 +841,36 @@ The command checks native and intake kernel protection before adding the folder.
 This desktop route covers local ELF executables and executable shebang scripts. The account's kernel policy also covers direct unsigned user-owned native launches. The matching Nautilus bundle checks both the original selection and any substituted activation path. A desktop launcher, symbolic link, or redirected activation in a managed folder stops the selection with a local message. To open an app there, select the executable or script itself. Direct ordinary documents in Downloads keep their registered applications. Other desktop environments require separate qualification. Restore the saved launch policy before withdrawing the native execution boot policy.
 
 In the matching Nautilus bundle, OpenEDR checks each eligible file in a selection before any selected item opens. Matching applications enter containment and ordinary documents keep their registered applications. The existing confirmation dialog includes the contained applications when Nautilus asks whether to open a large selection. A policy check failure stops the selection and shows an error.
+
+#### Use Thunar for managed application launches
+
+On Debian 13 amd64 with Xfce, install the core package and the matching
+all-os-openedr-thunar-debian13-amd64-VERSION.tar.gz optional bundle. Verify
+the bundle with the release checksum, extract it to an empty directory,
+and verify its SHA256SUMS before installing the three matching packages
+from the packages directory. The archive also includes corresponding
+Debian source and license notices.
+
+Enroll the account and its application workspace through the offline
+containment setup. Restart Thunar after installation. Open a supported
+ELF or executable shebang script from the enrolled workspace. The local
+selector checks the selection and the launch broker verifies its identity.
+The application runs in an Xfce terminal. Ordinary documents keep their
+registered handlers. Thunar applies its usual Open or Execute preference
+for managed executable scripts. Open shows a bounded read-only text
+preview. Choose **Inspect with All OS OpenEDR** to view managed ELF files
+as hexadecimal bytes. Other Open With handlers are refused for managed
+executables. For the protected intake, the broker
+checks the file type without giving Thunar access to the contents.
+Thunar honors the script preference there as well. Use an approved
+protected-intake viewer to inspect files the endpoint protects from
+ordinary readers. A broker connection failure appears in the
+containment terminal and leaves the application unopened. This route
+supports terminal applications and works while Wazuh is offline.
+
+To remove the integration, restore Debian's matching Thunar, Thunar data,
+and libthunarx packages together. Keep the endpoint kernel policy in place
+during the file manager upgrade or rollback.
 
 #### Use Dolphin for managed application launches
 

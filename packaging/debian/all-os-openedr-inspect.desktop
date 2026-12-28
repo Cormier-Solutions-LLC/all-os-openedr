@@ -1,0 +1,7 @@
+[Desktop Entry]
+Type=Application
+Name=Inspect with All OS OpenEDR
+Exec=/usr/lib/all-os-openedr/all-os-openedr-desktop-download --inspect-file %f
+Terminal=true
+Icon=utilities-terminal
+MimeType=application/x-executable;application/x-pie-executable;application/x-shellscript;text/x-python;application/x-perl;
