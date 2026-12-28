@@ -3720,6 +3720,29 @@ with client, display:
     display.sendall(struct.pack("=6I", 2, 12 << 16, 4, 1, (12 << 16) | 1, 2))
     wait_for_display(client)
     assert display.recv(12) == struct.pack("=3I", 1, 12 << 16, 2)
+slow_display = Mock()
+slow_display.recv.return_value = struct.pack("=6I", 2, 12 << 16, 4, 1, (12 << 16) | 1, 2)
+with patch("all_os_openedr.nested_display.time.monotonic", side_effect=[0, 6]):
+    wait_for_display(slow_display)
+assert slow_display.settimeout.call_args_list[-2].args == (6,)
+assert slow_display.settimeout.call_args_list[-1].args == (None,)
+unresponsive_display = Mock()
+with patch("all_os_openedr.nested_display.time.monotonic", side_effect=[0, 12]):
+    try:
+        wait_for_display(unresponsive_display)
+    except TimeoutError:
+        pass
+    else:
+        raise AssertionError("Accepted a nested Wayland display after its startup deadline")
+unresponsive_display.recv.assert_not_called()
+invalid_display = Mock()
+invalid_display.recv.return_value = bytes(24)
+try:
+    wait_for_display(invalid_display)
+except ValueError:
+    pass
+else:
+    raise AssertionError("Accepted a malformed nested Wayland startup response")
 with redirect_stdout(StringIO()) as rendered:
     print_output("cafÃ©\t\x1b]0;title\x07\r\n")
 assert rendered.getvalue() == "cafÃ©\t?]0;title??\n"

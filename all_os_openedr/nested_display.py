@@ -18,6 +18,7 @@ DISPLAY_NAME = re.compile(r"wayland-[a-zA-Z0-9_-]{1,63}")
 PEER = struct.Struct("=iII")
 WAYLAND_MESSAGE = struct.Struct("=III")
 START_TIMEOUT = 5
+WAYLAND_START_TIMEOUT = 12
 XWAYLAND = Path("/usr/bin/Xwayland")
 X11_SETUP = struct.Struct("<BxHHHHxx")
 X11_REPLY = struct.Struct("<BBHHH")
@@ -63,8 +64,8 @@ def validate_host_display(fd, uid):
         connection.detach()
 
 
-def read_startup_reply(connection, size):
-    deadline = time.monotonic() + START_TIMEOUT
+def read_startup_reply(connection, size, *, timeout=START_TIMEOUT):
+    deadline = time.monotonic() + timeout
     response = bytearray()
     while len(response) < size:
         remaining = deadline - time.monotonic()
@@ -84,7 +85,7 @@ def wait_for_display(connection):
     size = WAYLAND_MESSAGE.size
     connection.settimeout(START_TIMEOUT)
     connection.sendall(WAYLAND_MESSAGE.pack(1, size << 16, 2))
-    response = read_startup_reply(connection, 2 * size)
+    response = read_startup_reply(connection, 2 * size, timeout=WAYLAND_START_TIMEOUT)
     first, second = WAYLAND_MESSAGE.iter_unpack(response)
     if first[:2] != (2, size << 16) or second != (1, (size << 16) | 1, 2):
         raise ValueError("Unexpected nested display response")
