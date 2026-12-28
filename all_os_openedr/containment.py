@@ -77,6 +77,17 @@ JAVA_LIBRARIES = tuple(str(DEBIAN_AMD64_LIBRARIES / name) for name in
 FISH_EXECUTABLE = Path("/usr/bin/fish")
 FISH_LIBRARIES = tuple(str(DEBIAN_AMD64_LIBRARIES / name) for name in
                        ("libpcre2-8.so.0", "libpcre2-32.so.0", "libgcc_s.so.1"))
+FISH_CONSOLE_SOURCE = b"""import fcntl
+import os
+import termios
+
+if os.getsid(0) != os.getpid():
+    os.setsid()
+fcntl.ioctl(0, termios.TIOCSCTTY, 0)
+fish = "/usr/bin/fish"
+prompt = "function fish_prompt; printf '%s' '[OpenEDR] fish> '; end; set -g fish_greeting"
+os.execv(fish, [fish, "--no-config", "--private", "--interactive", "--init-command", prompt])
+"""
 ZSH_EXECUTABLE = Path("/usr/bin/zsh")
 ZSH_LIBRARIES = tuple(str(DEBIAN_AMD64_LIBRARIES / name) for name in ("libcap.so.2", "libtinfo.so.6"))
 ZSH_CONSOLE_SOURCE = b"""import fcntl
@@ -559,7 +570,8 @@ def sandbox(snapshot, arguments, timeout, script, on_created, *, streams=None, d
     zsh = script is not None and script[0] == "zsh"
     java = script is not None and script[0] == "java"
     zsh_console = zsh and script[1] == ("console",)
-    if python or zsh_console:
+    fish_console = fish and script[1] == ("console",)
+    if python or zsh_console or fish_console:
         try:
             bindings = python_runtime_bindings()
         except (OSError, ValueError, RuntimeError):
@@ -717,7 +729,15 @@ def sandbox(snapshot, arguments, timeout, script, on_created, *, streams=None, d
             ]
         elif fish:
             permissions = "0444"
-            entrypoint = [str(FISH_EXECUTABLE), "--no-config", "--", PROGRAM]
+            entrypoint = [str(FISH_EXECUTABLE), "--no-config", "--private"]
+            if fish_console:
+                shell_setup = ["--setenv", "TERM", "dumb"]
+                entrypoint = [str(PYTHON_EXECUTABLE), "-I", "-S", "-B", "-u", PROGRAM]
+            elif script[1] == ("command",):
+                runtime += BASH_AMD64
+                entrypoint = sealed_inline_entrypoint(entrypoint, fd, "--command", "openedr-fish")
+            elif not source_stdin:
+                entrypoint.extend(("--", PROGRAM))
         elif zsh:
             permissions = "0444"
             if zsh_console:
