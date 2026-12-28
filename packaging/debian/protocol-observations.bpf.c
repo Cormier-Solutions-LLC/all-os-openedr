@@ -10,6 +10,7 @@
 
 #define HTTP_PORT 80
 #define FTP_PORT 21
+#define DNS_PORT 53
 #define PAYLOAD_LIMIT 4096
 #define TCP_PROTOCOL 6
 #define ACTOR_PACKETS 128
@@ -185,7 +186,7 @@ SEC("fentry/tcp_connect")
 int BPF_PROG(observe_connect, struct sock *socket)
 {
     __u16 port = bpf_ntohs(BPF_CORE_READ(socket, __sk_common.skc_dport));
-    if (port != HTTP_PORT && port != FTP_PORT)
+    if (port != HTTP_PORT && port != FTP_PORT && port != DNS_PORT)
         return 0;
     struct task_struct *task = (void *)bpf_get_current_task_btf();
     __u64 ids = bpf_get_current_pid_tgid();
@@ -284,7 +285,7 @@ static __always_inline int observe_packet(struct __sk_buff *skb, int incoming)
         tcp.doff < 5)
         return 1;
     __u16 peer_port = bpf_ntohs(incoming ? tcp.source : tcp.dest);
-    if (peer_port != FTP_PORT && peer_port != HTTP_PORT)
+    if (peer_port != FTP_PORT && peer_port != HTTP_PORT && (peer_port != DNS_PORT || incoming))
         return 1;
     offset += tcp.doff * 4;
     /* Packet hooks observe traffic before TCP validates close transitions. */

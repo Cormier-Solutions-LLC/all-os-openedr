@@ -9,6 +9,9 @@ from .network_trace import NetworkTrace, run_sensor
 PROGRAM = "/usr/share/all-os-openedr/network/dns-observations.bt"
 OUTPUT = Path("/var/log/all-os-openedr-dns/events.jsonl")
 QUESTION_TYPES = {1: "A", 28: "AAAA"}
+DNS_PORT = 53
+DNS_HEADER_BYTES = 12
+DNS_QUESTION_PREFIX_BYTES = DNS_HEADER_BYTES + 255 + 4
 NAME_BYTES = frozenset(b"abcdefghijklmnopqrstuvwxyz0123456789-_")
 
 
@@ -28,6 +31,76 @@ def dns_name(wire):
         labels.append("".join(chr(byte) if byte in NAME_BYTES else f"\\{byte:03d}" for byte in label))
         offset += size
     raise ValueError("Invalid uncompressed DNS question name")
+
+
+def tcp_question(prefix):
+    flags = int.from_bytes(prefix[2:4], "big")
+    if flags & 0xf800 or prefix[4:6] != b"\0\1":
+        return None
+    offset = DNS_HEADER_BYTES
+    while offset < len(prefix):
+        length = prefix[offset]
+        offset += 1
+        if length == 0:
+            if offset + 4 > len(prefix):
+                break
+            question = QUESTION_TYPES.get(int.from_bytes(prefix[offset:offset + 2], "big"))
+            if question and prefix[offset + 2:offset + 4] == b"\0\1":
+                return {"openedr_dns_name": dns_name(bytes(prefix[DNS_HEADER_BYTES:offset])),
+                        "openedr_dns_type": question}
+            return None
+        if length > 63:
+            break
+        offset += length
+    raise ValueError("Invalid DNS-over-TCP question")
+
+
+class DNSRequests:
+    """Read length-prefixed client messages without retaining their trailing records."""
+
+    def __init__(self):
+        self.prefix = bytearray()
+        self.remaining = 0
+        self.decoded = False
+
+    def feed(self, incoming, data):
+        if incoming:
+            return
+        data = memoryview(data)
+        while data:
+            if not self.remaining:
+                consumed = min(len(data), 2 - len(self.prefix))
+                self.prefix.extend(data[:consumed])
+                data = data[consumed:]
+                if len(self.prefix) < 2:
+                    return
+                self.remaining = int.from_bytes(self.prefix, "big")
+                self.prefix.clear()
+                if self.remaining < DNS_HEADER_BYTES:
+                    raise ValueError("Invalid DNS-over-TCP frame length")
+            consumed = min(len(data), self.remaining)
+            keep = min(consumed, DNS_QUESTION_PREFIX_BYTES - len(self.prefix))
+            self.prefix.extend(data[:keep])
+            data = data[consumed:]
+            self.remaining -= consumed
+            if not self.decoded and (not self.remaining or len(self.prefix) == DNS_QUESTION_PREFIX_BYTES):
+                self.decoded = True
+                fields = tcp_question(self.prefix)
+                if fields is not None:
+                    yield fields
+            if not self.remaining:
+                self.prefix.clear()
+                self.decoded = False
+
+    def skip(self, incoming, count):
+        if incoming:
+            return
+        if not self.decoded or count > self.remaining:
+            raise ValueError("DNS-over-TCP capture missed a frame boundary or question")
+        self.remaining -= count
+        if not self.remaining:
+            self.prefix.clear()
+            self.decoded = False
 
 
 class DNSTrace(NetworkTrace):
@@ -51,7 +124,7 @@ class DNSTrace(NetworkTrace):
             "openedr_network_local_ip": str(local),
             "openedr_network_local_port": port,
             "openedr_network_remote_ip": str(resolver),
-            "openedr_network_remote_port": 53,
+            "openedr_network_remote_port": DNS_PORT,
             "openedr_dns_name": dns_name(bytes.fromhex(name)),
             "openedr_dns_type": question_type,
         }
