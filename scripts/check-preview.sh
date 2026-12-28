@@ -2768,9 +2768,15 @@ with TemporaryDirectory() as directory, socket.socket(socket.AF_UNIX, socket.SOC
             patch.object(sandbox_audit.platform, "machine", return_value="x86_64"), \
             patch.object(sandbox_audit.pwd, "getpwnam", return_value=SimpleNamespace(pw_uid=999)), \
             patch.object(sandbox_audit, "exclusive_log", return_value=nullcontext()), \
+            patch.object(sandbox_audit, "write_activity") as record, \
             patch.object(sandbox_audit.subprocess, "run", return_value=SimpleNamespace(returncode=0, stdout=b"")), \
             patch.object(sandbox_audit.subprocess, "Popen", return_value=nullcontext(tracer)) as spawn:
         assert sandbox_audit.main() == 1  # An unexpected clean tracer exit must trigger recovery.
+        assert sandbox_audit.main(["--record-stop"]) == 0
+    markers = [call.args[0] for call in record.call_args_list]
+    assert [event["openedr_event"] for event in markers] == list(containment_lookup.AUDIT_BOUNDARIES)
+    assert all(event["openedr_uid"] == 999 and event["openedr_kernel_monotonic_ns"] > 0 for event in markers)
+    assert len({event["openedr_event_id"] for event in markers}) == 2 and spawn.call_count == 1
     assert spawn.call_args.args[0][-2:] == [sandbox_audit.SCRIPT, "999"]
     environment = spawn.call_args.kwargs["env"]
     assert "NOTIFY_SOCKET" not in environment and environment[sandbox_audit.PROBES_ATTACHED] == "1"
