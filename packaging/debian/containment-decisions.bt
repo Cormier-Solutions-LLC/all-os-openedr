@@ -41,8 +41,9 @@ rawtracepoint:sys_exit
   if ($operation != 2 && $operation != 9 && $operation != 41 && $operation != 53 &&
       $operation != 76 && $operation != 77 &&
       $operation != 82 && $operation != 83 && $operation != 84 && $operation != 85 &&
-      $operation != 87 && $operation != 257 && $operation != 258 && $operation != 263 &&
-      $operation != 264 && $operation != 316 && $operation != 437) {
+      $operation != 87 && $operation != 101 && $operation != 257 && $operation != 258 &&
+      $operation != 263 && $operation != 264 && $operation != 310 && $operation != 311 &&
+      $operation != 316 && $operation != 437) {
     return;
   }
   $outcome = (int64)arg1;
@@ -57,6 +58,10 @@ rawtracepoint:sys_exit
     if ($outcome >= 0) {
       $outcome = 0;
     }
+  }
+  if (($operation == 101 || $operation == 310 || $operation == 311) && $outcome >= 0) {
+    // Report success without retaining return data or the number of bytes transferred.
+    $outcome = 0;
   }
   $session = curtask->sessionid;
   $count = @samples[$session];

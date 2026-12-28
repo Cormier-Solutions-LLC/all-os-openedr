@@ -562,6 +562,8 @@ sudo all-os-openedr-containment-evidence LAUNCH_ID --processes
 
 The tree has the same process, depth, and event caps as the manager lookup. It reads at most 65,536 recent matching lifecycle records within the existing per-file byte limits. `partial` also marks a recorded gap in the selected collector stream. Ambiguous or missing roots return exit status 1 with a status in the JSON response.
 
+Containment audit records include `ptrace`, `process_vm_readv`, and `process_vm_writev` under the `process` activity class. They include the originating process, the operation and its result, and the errno for a failure. Target process IDs, addresses, and transferred data are omitted.
+
 With both lifecycle and containment audit collection enabled, use `--timeline` to inspect process starts, execs, exits, and redacted audit activity in kernel timestamp order. The launch decision appears separately with both source statuses. The command assigns a process ID to an audit event only when its PID and timestamp match exactly one observed lifetime. A child's recorded fork can confirm that its identified parent was still running at the time of the fork. Operations past the last observation count under `unattributed_activity`, including some operations from processes that are still running. The existing per-source result caps and evidence gap indicators apply.
 
 ```sh

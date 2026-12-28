@@ -2673,6 +2673,18 @@ for probe, family, code in ((b"41", "ipv4", b"2"), (b"41", "ipv6", b"3"), (b"53"
     observed = parse_sandbox_activity(b"17 302 1065000 %s 0 %s\n" % (probe, code), "endpoint", boot, 999)
     assert observed[family_field] == family and observed["openedr_containment_activity_class"] == "network"
 assert family_field not in parse_sandbox_activity(b"17 302 1065000 53 -1 0\n", "endpoint", boot, 999)
+for probe, operation in ((b"101", "ptrace"), (b"310", "process_vm_readv"), (b"311", "process_vm_writev")):
+    denied_access = parse_sandbox_activity(b"17 302 1065000 %s -1 0\n" % probe, "endpoint", boot, 999)
+    assert denied_access["openedr_containment_activity_class"] == "process"
+    assert denied_access["openedr_containment_activity_operation"] == operation
+    assert denied_access["openedr_containment_activity_result"] == "failed"
+    assert denied_access["openedr_containment_activity_errno"] == 1
+    permitted_access = parse_sandbox_activity(b"17 302 1065000 %s 0 0\n" % probe, "endpoint", boot, 999)
+    assert permitted_access["openedr_containment_activity_result"] == "succeeded"
+    assert "openedr_containment_activity_errno" not in permitted_access
+    assert "openedr_containment_activity_file_access" not in permitted_access and family_field not in permitted_access
+    assert parse_sandbox_activity(b"17 302 1065000 %s 7 0\n" % probe, "endpoint", boot, 999) is None
+    assert parse_sandbox_activity(b"17 302 1065000 %s -1 2\n" % probe, "endpoint", boot, 999) is None
 opened = parse_sandbox_activity(b"17 302 1067000 257 3\n", "endpoint", boot, 999)
 assert opened["openedr_containment_activity_class"] == "file"
 assert opened["openedr_containment_activity_result"] == "succeeded"
