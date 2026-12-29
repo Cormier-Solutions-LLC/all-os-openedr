@@ -86,6 +86,16 @@ internal static class Product
     static string StopState(JsonElement row, string key) => OptionalHealthState(row, key,
         "clear", "pending", "superseded", "policy_unverified");
 
+    static string Sensors(JsonElement row) => HealthState(row, "sensors", "ready", "degraded");
+
+    static string Forwarder(JsonElement row) => HealthState(row, "forwarder", "connected", "disconnected", "pending", "state_stale",
+                "service_inactive", "service_unavailable", "state_invalid", "state_changing", "state_unavailable");
+
+    static string IntegrityPolicy(JsonElement row) => HealthState(row, "integrityPolicy", "enforcing", "intake_read_enforcing", "not_enforced", "approved_probe_failed",
+                "probes_unavailable", "probe_failed", "execution_volume_unavailable", "execution_volume_unconfigured",
+                "intake_read_required", "intake_read_unverified", "intake_read_probe_failed",
+                "intake_read_checks_incomplete", "intake_read_not_enforced");
+
     static string? ReportedAt(JsonElement row)
     {
         var stamp = row.GetProperty("reportedAt").GetString();
@@ -118,20 +128,24 @@ internal static class Product
             var launchBroker = BrokerHealth(row, "launchBroker");
             var intakeBroker = BrokerHealth(row, "intakeBroker");
             var workspaceProtection = WorkspaceProtection(row);
+            var sensors = row.TryGetProperty("sensors", out _) ? Sensors(row) : "unknown";
+            var forwarder = row.TryGetProperty("forwarder", out _) ? Forwarder(row) : "unknown";
+            var integrityPolicy = row.TryGetProperty("integrityPolicy", out _) ? IntegrityPolicy(row) : "unknown";
             var nativeApprovals = NativeApprovals(row);
             var signedStops = StopState(row, "signedStops");
             var localStops = StopState(row, "localStops");
             Require(reportedAt != null || (healthFreshness == "unknown"
                 && agentHealth == "unknown" && localProtection == "unknown"
                 && launchBroker == "unknown" && intakeBroker == "unknown"
+                && sensors == "unknown" && forwarder == "unknown" && integrityPolicy == "unknown"
                 && workspaceProtection == "unknown" && nativeApprovals == "unknown"
                 && signedStops == "unknown" && localStops == "unknown"), InvalidEvidence);
             if (output == null)
                 reports.Add(new { agentId, reportedAt, healthFreshness, agentHealth, localProtection, launchBroker, intakeBroker,
-                    workspaceProtection, nativeApprovals, signedStops, localStops });
+                    workspaceProtection, nativeApprovals, signedStops, localStops, sensors, forwarder, integrityPolicy });
             else
                 reports.Add(new { reportedAt, healthFreshness, agentHealth, localProtection, launchBroker, intakeBroker,
-                    workspaceProtection, nativeApprovals, signedStops, localStops });
+                    workspaceProtection, nativeApprovals, signedStops, localStops, sensors, forwarder, integrityPolicy });
         }
         var report = new { schema = 1, agents = reports };
         return output == null ? report : Export(report, output);
@@ -177,13 +191,9 @@ internal static class Product
             nativeApprovals = NativeApprovals(root),
             signedStops = StopState(root, "signedStops"),
             localStops = StopState(root, "localStops"),
-            sensors = State("sensors", "ready", "degraded"),
-            forwarder = State("forwarder", "connected", "disconnected", "pending", "state_stale",
-                "service_inactive", "service_unavailable", "state_invalid", "state_changing", "state_unavailable"),
-            integrityPolicy = State("integrityPolicy", "enforcing", "intake_read_enforcing", "not_enforced", "approved_probe_failed",
-                "probes_unavailable", "probe_failed", "execution_volume_unavailable", "execution_volume_unconfigured",
-                "intake_read_required", "intake_read_unverified", "intake_read_probe_failed",
-                "intake_read_checks_incomplete", "intake_read_not_enforced"),
+            sensors = Sensors(root),
+            forwarder = Forwarder(root),
+            integrityPolicy = IntegrityPolicy(root),
             enrollment = State("enrollment"), agentVersion = State("agentVersion")
         };
         Require(reportedAt != null || (report.healthFreshness == "unknown"
