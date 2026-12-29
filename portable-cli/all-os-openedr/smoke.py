@@ -85,6 +85,16 @@ with tempfile.TemporaryDirectory() as token_directory, ThreadingHTTPServer(("127
         fleet = call("fleet", origin, "008,007")
         assert [(row["agentId"], row["healthFreshness"]) for row in fleet["agents"]] == [
             ("008", "unknown"), ("007", "stale")]
+        single = call("status", origin, "007")
+        for field in ("sensors", "forwarder", "integrityPolicy"):
+            assert fleet["agents"][0][field] == "unknown"
+            assert fleet["agents"][1][field] == single[field] != "unknown"
+        with patch.object(index, "fleet_health", return_value={"schema": 1, "agents": [
+            {key: value for key, value in fleet["agents"][1].items()
+             if key not in {"sensors", "forwarder", "integrityPolicy"}}
+        ]}):
+            older = call("fleet", origin, "007")["agents"][0]
+            assert older["sensors"] == older["forwarder"] == older["integrityPolicy"] == "unknown"
         assert [row["workspaceProtection"] for row in fleet["agents"]] == ["unknown", "kernel_rule_mismatch"]
         assert [row["nativeApprovals"] for row in fleet["agents"]] == ["unknown", "denied_approval_present"]
         assert [row["signedStops"] for row in fleet["agents"]] == ["unknown", "pending"]
@@ -103,7 +113,13 @@ with tempfile.TemporaryDirectory() as token_directory, ThreadingHTTPServer(("127
                        == row["signedStops"] == row["localStops"]
                        == row["launchBroker"] == row["intakeBroker"] == "unknown"
                        for row in call("fleet", origin, "008,007")["agents"])
-        for row in (dict(fleet["agents"][0], nativeApprovals="consistent"),
+        for row in (dict(fleet["agents"][0], sensors="ready"),
+                    dict(fleet["agents"][0], forwarder="connected"),
+                    dict(fleet["agents"][0], integrityPolicy="enforcing"),
+                    dict(fleet["agents"][1], sensors="fixture-private"),
+                    dict(fleet["agents"][1], forwarder=["connected"]),
+                    dict(fleet["agents"][1], integrityPolicy="fixture-private"),
+                    dict(fleet["agents"][0], nativeApprovals="consistent"),
                     dict(fleet["agents"][1], nativeApprovals="fixture-private"),
                     dict(fleet["agents"][0], signedStops="pending"),
                     dict(fleet["agents"][1], signedStops="fixture-private"),

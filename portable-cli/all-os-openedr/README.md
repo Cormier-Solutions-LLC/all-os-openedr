@@ -50,6 +50,12 @@ The `signedStops` field describes stop requests for the active signed revision. 
 
 The `launchBroker` and `intakeBroker` fields report the ordinary launch and protected intake broker states from the same health sample. `filesystem_isolation_failed` identifies a failed sandbox filesystem check, `broker_unavailable` identifies an inaccessible broker socket, and `not_configured` means the broker has no enrolled configuration. Older samples show `unknown`. Use `healthFreshness` to interpret the observation. A replayed older observation does not supersede a newer one.
 
+Fleet and fleet-export include the same `sensors`, `forwarder` and `integrityPolicy`
+values as status for each indexed sample. Check `healthFreshness` first.
+Missing fields in older fleet reports appear as `unknown`. Exports now include
+these three additional fields, so a new export can have a different digest
+even when the sample has not changed.
+
 The fleet command includes the requested IDs. For a private file, fleet-export
 keeps the same row order and health fields and omits the IDs. Keep the input
 order separately. Even without IDs, timestamps and status may be sensitive.
@@ -83,7 +89,7 @@ and install into a new private directory. These examples use the preview
 version, with no remote tool feed or global installation.
 
     dotnet pack -c Release -o ./bin/feed
-    dotnet tool install Portfolio.Cli.all-os-openedr --version 0.3.0-preview.1 --tool-path ./bin/tools --source ./bin/feed
+    dotnet tool install Portfolio.Cli.all-os-openedr --version 0.4.0-preview.1 --tool-path ./bin/tools --source ./bin/feed
     ./bin/tools/all-os-openedr discover --json --non-interactive
     dotnet tool uninstall Portfolio.Cli.all-os-openedr --tool-path ./bin/tools
 
